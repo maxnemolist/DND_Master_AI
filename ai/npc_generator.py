@@ -32,7 +32,7 @@ class NPCGenerator:
     returns empty lists.
     """
 
-    MODEL = os.getenv("REALM_NPC_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
+    MODEL = os.getenv("REALM_NPC_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     def __init__(
         self,
