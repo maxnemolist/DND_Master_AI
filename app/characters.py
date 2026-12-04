@@ -662,12 +662,60 @@ def _extract_race_from_text(text):
 def _extract_header_value(text, labels):
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     wanted = {_normalise_key(label) for label in labels}
+    other_headers = {
+        "раса", "вид", "класс", "классиуровень", "подкласс", "уровень",
+        "мировоззрение", "очкиопыта", "опыт", "имя", "имяперсонажа",
+        "имяигрока", "номерdci", "предыстория", "background", "race",
+        "class", "alignment", "experience",
+    }
     for index, line in enumerate(lines):
-        if _normalise_key(line).rstrip(":") not in wanted:
+        normalised = _normalise_key(line).rstrip(":")
+        if normalised not in wanted:
             continue
-        for following in lines[index + 1:index + 4]:
-            if _normalise_key(following) not in wanted and not re.fullmatch(r"[\W_]+", following):
-                return following
+        for following in lines[index + 1:index + 9]:
+            following_key = _normalise_key(following).rstrip(":")
+            if following_key in other_headers or not following_key:
+                continue
+            if re.fullmatch(r"[\W_]+", following):
+                continue
+            return following
+    return ""
+
+
+_BACKGROUND_NAMES = (
+    "Гильдейский ремесленник", "Герой народа", "Беспризорник",
+    "Благородный", "Чужеземец", "Аколит", "Аферист", "Артист",
+    "Отшельник", "Мудрец", "Солдат", "Моряк", "Преступник",
+    "Шарлатан", "Ремесленник", "Изобретатель", "Ученый", "Учёный",
+    "Исследователь", "Придворный", "Странник", "Охотник",
+)
+
+
+def _extract_background_from_text(text, race=""):
+    if race:
+        race_pattern = re.compile(
+            re.escape(race.split("(")[0].strip())
+            + r"(?:\s*\([^()]*\))?\s+([^\n]+)",
+            re.IGNORECASE,
+        )
+        for line in (text or "").splitlines():
+            match = race_pattern.search(line)
+            if match:
+                tokens = match.group(1).strip().split()
+                if tokens:
+                    candidate = tokens[0].strip(",;:")
+                    if _normalise_key(candidate) not in {
+                        "нейтральнодобрый", "истинно", "хаотично",
+                        "законнодобрый", "нейтральный", "злой",
+                    } and not re.fullmatch(r"\d+", candidate):
+                        return candidate
+
+    for background in sorted(_BACKGROUND_NAMES, key=len, reverse=True):
+        if re.search(
+            rf"(?<![а-яё]){re.escape(background)}(?![а-яё])",
+            text or "", re.IGNORECASE,
+        ):
+            return background
     return ""
 
 
@@ -705,57 +753,13 @@ def _extract_character_header(fields, text, pages):
 
     level = _integer(level_raw, minimum=1, maximum=20)
     background = _field_value(fields, "text_2qgox", "background", "предыстория", "fill_1")
-    if not background:
-        background = _extract_header_value(text, ("предыстория", "background"))
     race = _field_value(fields, "text_3bfkv", "race", "раса", "вид", "fill_2")
     if not race:
         race = _extract_race_from_text(text)
-
     if not background:
-        # Some OCR/text exports collapse the top header row into a single
-        # line, e.g. "Гифф Солдат Нейтрально-добрый".
-        alignment_tokens = {
-            "нейтрально-добрый", "истинно нейтральный", "нейтральный",
-            "хаотично нейтральный", "законно добрый", "хаотично добрый",
-            "нейтрально злой", "законно злой", "хаотично злой",
-        }
-        if race:
-            race_pattern = re.compile(
-                re.escape(race.split("(")[0].strip())
-                + r"(?:\s*\([^()]*\))?\s+([^\n]+)",
-                re.IGNORECASE,
-            )
-            for line in (text or "").splitlines():
-                match = race_pattern.search(line)
-                if not match:
-                    continue
-                tail = match.group(1).strip()
-                tokens = tail.split()
-                if tokens:
-                    candidate = tokens[0].strip(",;:")
-                    if _normalise_key(candidate) not in {
-                        _normalise_key(item) for item in alignment_tokens
-                    } and not re.fullmatch(r"\d+", candidate):
-                        background = candidate
-                        break
-
-        if not background:
-            # Other flattened sheets put background after the class/subclass
-            # in the same header line: "Монах (Уровень 3) Мудрец".
-            for line in (text or "").splitlines():
-                match = re.search(
-                    r"(?i)(?:монах|воин|плут|варвар|бард|жрец|друид|паладин|следопыт|"
-                    r"чародей|колдун|волшебник|изобретатель)"
-                    r"[^\n]*?\)\s*(?:уровень\s*)?\d{1,2}\s+([а-яё-]{3,30})",
-                    line,
-                )
-                if match:
-                    candidate = match.group(1).strip()
-                    if _normalise_key(candidate) not in {
-                        _normalise_key(item) for item in alignment_tokens
-                    }:
-                        background = candidate
-                        break
+        background = _extract_header_value(text, ("предыстория", "background"))
+    if not background:
+        background = _extract_background_from_text(text, race)
     name = _field_value(fields, "text_1imkp", "имя персонажа", "charactername", "name")
     if not name and pages:
         words = _page_words_to_dict(pages[0].get("words"))
@@ -852,6 +856,39 @@ def _extract_raster_stat_row(text):
             if 1 <= ac <= 40 and 1 <= maximum <= 999:
                 return ac, maximum
     return None, None
+
+
+def _extract_alignment_and_experience(fields, text):
+    alignment = _field_value(
+        fields, "text1", "мировоззрение", "alignment",
+    )
+    known_alignments = (
+        "Истинно нейтральный", "Нейтрально-добрый", "Законно-добрый",
+        "Хаотично-добрый", "Законно-нейтральный", "Хаотично-нейтральный",
+        "Нейтрально-злой", "Законно-злой", "Хаотично-злой",
+    )
+    if not alignment:
+        for value in sorted(known_alignments, key=len, reverse=True):
+            if re.search(rf"(?<![а-яё]){re.escape(value)}(?![а-яё])", text or "", re.I):
+                alignment = value
+                break
+
+    experience = _field_value(fields, "опыт", "очки опыта", "experience", "xp")
+    if not experience:
+        match = re.search(
+            r"(?:очки\s+опыта|опыт|experience|xp)\s*[:=]?\s*(\d{1,7})",
+            text or "", re.IGNORECASE,
+        )
+        if match:
+            experience = match.group(1)
+    if not experience and alignment:
+        for line in (text or "").splitlines():
+            if alignment.casefold() in line.casefold():
+                match = re.search(r"(?<!\d)(\d{1,7})(?!\d)", line)
+                if match:
+                    experience = match.group(1)
+                    break
+    return alignment, experience
 
 
 def parse_character(pdf_data):
@@ -1056,6 +1093,8 @@ def parse_character(pdf_data):
             "Linux Mint: sudo apt install tesseract-ocr tesseract-ocr-rus"
         )
 
+    alignment, experience = _extract_alignment_and_experience(fields, text)
+
     return {
         "name": name,
         "class": char_class,
@@ -1063,8 +1102,8 @@ def parse_character(pdf_data):
         "background": background,
         "race": race,
         "level": str(level) if level is not None else "",
-        "experience": _field_value(fields, "опыт", "xp", "experience"),
-        "alignment": _field_value(fields, "text1", "мировоззрение", "alignment"),
+        "experience": experience,
+        "alignment": alignment,
         "hp": str(current_hp) if current_hp is not None else "",
         "max_hp": str(max_hp) if max_hp is not None else "",
         "armor_class": str(armor_class) if armor_class is not None else "",
