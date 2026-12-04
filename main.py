@@ -998,8 +998,8 @@ def import_pdf_from_url(url, vk_user_id, peer_id):
         hp_display = character.get("hp") or "не распознаны"
         if character.get("max_hp"):
             hp_display += f"/{character['max_hp']}"
-        class_display = character.get("class") or fields.get("text_2qgox_class") or "не распознан"
-        subclass_display = character.get("subclass") or fields.get("text_3bfkv_subclass") or "не распознан"
+        class_display = character.get("class") or "не распознан"
+        subclass_display = character.get("subclass") or "не распознан"
         summary_lines = [
             "📜 Предварительный импорт персонажа",
             "",
