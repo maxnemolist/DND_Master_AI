@@ -1013,7 +1013,7 @@ def is_payment_intent(player_message):
 
 
 def handle_economy_command(user_id, peer_id, text):
-    """Explicit, deterministic wallet/trade commands; never trust AI narration."""
+    """Deterministic wallet/trade commands; game rewards are controlled by the bot DM."""
     from app import economy
 
     active = characters.get_active_character(user_id)
@@ -1029,21 +1029,9 @@ def handle_economy_command(user_id, peer_id, text):
         if sub == "установить":
             send_message(
                 peer_id,
-                "Начальный баланс назначает бот-мастер при создании кампании. "
-                "Игроки не могут менять его вручную."
+                "Начальный баланс и награды назначает бот-мастер. "
+                "Игроки не могут менять золото вручную."
             )
-            return
-        if sub == "установить":
-            amount = parse_bounded_int(parts[2], 0) if len(parts) >= 3 else None
-            if amount is None:
-                send_message(peer_id, "Укажи целую сумму от 0 до 2147483647: /кошелёк установить 507")
-                return
-            try:
-                economy.set_balance(user_id, character_id, amount)
-            except ValueError as exc:
-                send_message(peer_id, str(exc))
-                return
-            send_message(peer_id, f"Баланс {active['name']} установлен: {amount} зм.")
             return
         balance = economy.get_or_migrate_balance(user_id, character_id)
         if balance is None:
@@ -1056,29 +1044,7 @@ def handle_economy_command(user_id, peer_id, text):
         if sub == "предложение":
             send_message(
                 peer_id,
-                "Предложения и цены назначает бот-мастер по ходу игры. "
-                "Попроси торговца предложить товар через /мастер."
-            )
-            return
-        if sub == "предложение":
-            if len(parts) < 3:
-                send_message(peer_id, "Формат: /торговля предложение NPC|предмет|цена_в_зм")
-                return
-            fields = [x.strip() for x in parts[2].split("|")]
-            if len(fields) != 3 or not fields[2].isdigit():
-                send_message(peer_id, "Формат: /торговля предложение Старик|Шёпот ветра|7")
-                return
-            try:
-                offer_id = economy.create_offer(
-                    user_id, character_id, fields[0], fields[1], int(fields[2])
-                )
-            except ValueError as exc:
-                send_message(peer_id, str(exc))
-                return
-            send_message(
-                peer_id,
-                f"Предложение #{offer_id}: {fields[0]} — {fields[1]} за {int(fields[2])} зм. "
-                f"Для покупки: /торговля купить {offer_id}.",
+                "Предложения и цены назначает бот-мастер. Попроси торговца предложить товар через /мастер."
             )
             return
         if sub == "список":
@@ -1086,7 +1052,7 @@ def handle_economy_command(user_id, peer_id, text):
             if not offers:
                 send_message(peer_id, "Нет активных торговых предложений.")
             else:
-                send_message(peer_id, "\n".join(
+                send_message(peer_id, "\\n".join(
                     f"#{o['id']} — {o['item_name']} у {o['npc_name']}: {o['price_gp']} зм."
                     for o in offers
                 ))
@@ -1101,14 +1067,13 @@ def handle_economy_command(user_id, peer_id, text):
             return
         send_message(
             peer_id,
-            "Команды торговли:\n"
-            "/кошелёк — баланс\n"
-            "/кошелёк установить СУММА — задать проверенный начальный баланс\n"
-            "/торговля предложение NPC|предмет|цена — записать предложение\n"
-            "/торговля список — активные предложения\n"
-            "/торговля купить ID — проверить баланс, списать золото и выдать предмет",
+            "Команды торговли:\\n"
+            "/кошелёк — посмотреть баланс\\n"
+            "/торговля список — предложения торговцев\\n"
+            "/торговля купить ID — проверить баланс, списать золото и получить предмет"
         )
         return
+
 
 
 def main():
