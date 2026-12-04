@@ -1680,6 +1680,7 @@ def format_character(character):
         + (f" ({subclass})" if subclass else "")
         + f" · ур. {level}",
         f"Предыстория: {background}",
+        f"Мировоззрение: {data.get('alignment') or 'не указано'} · Опыт: {data.get('experience') or 'не указан'}",
         "",
         f"❤️ Хиты: {current_hp if current_hp is not None else (data.get('hp') or 'не указаны')}"
         + (f"/{max_hp}" if max_hp else ""),
