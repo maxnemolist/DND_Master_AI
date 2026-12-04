@@ -274,7 +274,8 @@ def handle_roll_command(user_id, peer_id, text):
         return
 
     total = die + bonus
-    success = (die == 20) or (die != 1 and total >= dc)
+    # D&D 2024: natural 1/20 are not automatic failure/success on ability checks.
+    success = total >= dc
     result = "УСПЕХ" if success else "ПРОВАЛ"
 
     if pending:
