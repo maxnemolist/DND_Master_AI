@@ -286,7 +286,7 @@ class RealmVKService:
                 db.close()
 
             client = OllamaClient(
-                base_url=(os.getenv("OLLAMA_HOST") or OllamaClient.DEFAULT_URL)
+                base_url=(os.getenv("OLLAMA_HOST") or OllamaClient.DEFAULT_URL).strip()
             )
             self._clients.append(client)
             session.ollama_client = client
