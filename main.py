@@ -818,6 +818,20 @@ def handle_character_command(user_id, peer_id, text):
 
 
 
+_PAYMENT_INTENT_RE = re.compile(
+    r"\b(?:покупаю|куплю|купить|покупка|приобретаю|приобрести|"
+    r"плачу|заплачу|оплачиваю|оплатить|продаю|продать)\b"
+    r"|\b(?:отдаю|передаю)\b.{0,50}"
+    r"\b(?:зм|золот\w*|монет\w*|деньг\w*|серебр\w*|медн\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def is_payment_intent(player_message):
+    """Only intercept explicit purchases/sales or transfers of currency."""
+    return bool(_PAYMENT_INTENT_RE.search(player_message or ""))
+
+
 def handle_economy_command(user_id, peer_id, text):
     """Explicit, deterministic wallet/trade commands; never trust AI narration."""
     from app import economy
@@ -992,7 +1006,7 @@ def main():
                 player_message = parts[1].strip()
                 save_history(peer_id, "user", player_message)
 
-                if re.search(r"\b(отдаю|плачу|заплачу|покупаю|куплю|передаю)\b", player_message, re.IGNORECASE):
+                if is_payment_intent(player_message):
                     answer = (
                         "Платёж пока не проведён: мастер не может самостоятельно менять баланс. "
                         "Запиши предложение командой /торговля предложение NPC|предмет|цена_в_зм, "
@@ -1047,8 +1061,8 @@ def main():
                     print(f"Ошибка Ollama: {error}")
                     send_message(peer_id, "Мастер временно недоступен. Попробуйте позже.")
 
-        except requests.RequestException as error:
-            print(f"Ошибка соединения: {error}")
+        except (requests.RequestException, RuntimeError) as error:
+            print(f"Ошибка соединения с VK: {error}")
             time.sleep(3)
 
 
