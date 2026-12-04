@@ -63,7 +63,7 @@ class StoryDirector:
       2. Generate structured coherence report JSON (think=False)
     """
 
-    MODEL = os.getenv("REALM_DIRECTOR_MODEL", "qwen3.5:4b")
+    MODEL = os.getenv("REALM_DIRECTOR_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     BRAINSTORM_NUM_PREDICT = 1024
     """Output-token cap for the brainstorm call (3 short options ≈ 300-500
