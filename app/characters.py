@@ -704,10 +704,14 @@ def _extract_background_from_text(text, race=""):
                 tokens = match.group(1).strip().split()
                 if tokens:
                     candidate = tokens[0].strip(",;:")
-                    if _normalise_key(candidate) not in {
-                        "нейтральнодобрый", "истинно", "хаотично",
-                        "законнодобрый", "нейтральный", "злой",
-                    } and not re.fullmatch(r"\d+", candidate):
+                    if (
+                        not candidate.startswith("(")
+                        and _normalise_key(candidate) not in {
+                            "нейтральнодобрый", "истинно", "хаотично",
+                            "законнодобрый", "нейтральный", "злой",
+                        }
+                        and not re.fullmatch(r"\d+", candidate)
+                    ):
                         return candidate
 
     for background in sorted(_BACKGROUND_NAMES, key=len, reverse=True):
