@@ -2,12 +2,14 @@ import os
 import time
 import random
 import re
+import json
 import tempfile
 import requests
 
 from dotenv import load_dotenv
 from app import characters, world, party, vk_sessions, vk_combat
 from ai.client import OllamaClient
+from engine.dice import roll as roll_dice
 
 load_dotenv()
 
@@ -19,6 +21,11 @@ except ValueError:
 VERSION = "5.199"
 
 API_URL = "https://api.vk.com/method"
+DIGITAL_ROLL_LABELS = {
+    "skill": "🎲 Автобросок d20",
+    "attack": "🎲 Автобросок атаки",
+    "damage": "🎲 Автобросок урона",
+}
 MODEL = (os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL).strip()
 _ai_client = None
 
@@ -306,7 +313,15 @@ def handle_roll_command(user_id, peer_id, text):
                 if len(values) != 1 or values[0] < 0:
                     raise ValueError("Для урона укажи одну неотрицательную сумму костей.")
                 answer = vk_combat.process_damage_roll(peer_id, user_id, values[0])
-            send_message(peer_id, answer)
+            pending_after = vk_combat._get_pending(peer_id)
+            keyboard = (
+                make_digital_roll_keyboard("damage")
+                if pending_after
+                and pending_after[0] == int(user_id)
+                and pending_after[1] == "damage"
+                else None
+            )
+            send_message(peer_id, answer, keyboard=keyboard)
         except (ValueError, StopIteration) as error:
             send_message(peer_id, str(error))
         except Exception as error:
@@ -406,6 +421,69 @@ def handle_roll_command(user_id, peer_id, text):
             print(f"Ошибка описания результата броска: {error}")
             send_message(peer_id, "Результат проверки рассчитан, но мастер не смог описать последствия.")
 
+def handle_digital_roll_command(user_id, peer_id, kind):
+    """Roll digitally only after the player explicitly presses the fallback button."""
+    if kind == "skill":
+        pending = get_pending_check(user_id, peer_id)
+        active = characters.get_active_character(user_id)
+        if not pending or not active:
+            send_message(peer_id, "Нет ожидающей проверки для цифрового броска. Начни действие заново.")
+            return
+        skill_key, dc, character_id, reason = pending
+        if int(active["id"]) != int(character_id):
+            send_message(peer_id, "Активный персонаж изменился. Выбери нужного персонажа и повтори действие.")
+            return
+        if skill_key not in SKILL_FIELDS:
+            send_message(peer_id, "Не удалось определить навык этой проверки.")
+            return
+        die_result = roll_dice("1d20")
+        send_message(peer_id, f"🎲 Цифровой бросок d20: **{die_result.rolls[0]}**.")
+        handle_roll_command(user_id, peer_id, f"/бросок {die_result.rolls[0]}")
+        return
+
+    pending = vk_combat._get_pending(peer_id)
+    if not pending or pending[0] != int(user_id):
+        send_message(peer_id, "Эта кнопка уже неактуальна или бросок ожидает другой игрок.")
+        return
+
+    stage = pending[1]
+    payload = pending[2]
+
+    if kind == "attack":
+        if stage != "attack":
+            send_message(peer_id, "Бросок атаки уже обработан. Используй актуальную кнопку урона, если она появилась.")
+            return
+        count = 2 if payload.get("needs_two_rolls") else 1
+        dice = [roll_dice("1d20").rolls[0] for _ in range(count)]
+        values = " ".join(str(value) for value in dice)
+        label = "d20" if count == 1 else "2d20 (преимущество/помеха)"
+        send_message(peer_id, f"🎲 Цифровой бросок атаки — {label}: {values}.")
+        handle_roll_command(user_id, peer_id, f"/бросок атака {values}")
+        return
+
+    if kind == "damage":
+        if stage != "damage":
+            send_message(peer_id, "Сейчас нет ожидающего цифрового броска урона.")
+            return
+        expression = str(payload.get("damage_expr") or "")
+        try:
+            result = roll_dice(expression)
+        except ValueError:
+            send_message(peer_id, "Не удалось прочитать формулу урона. Сообщи результат физического броска.")
+            return
+        rolls_text = " + ".join(str(value) for value in result.rolls)
+        if result.modifier:
+            rolls_text += f" {result.modifier:+d}"
+        send_message(
+            peer_id,
+            f"🎲 Цифровой бросок урона {expression}: {rolls_text} = {result.total}.",
+        )
+        handle_roll_command(user_id, peer_id, f"/бросок урон {result.total}")
+        return
+
+    send_message(peer_id, "Неизвестный тип цифрового броска.")
+
+
 def vk_api(method, **params):
     response = requests.post(
         f"{API_URL}/{method}",
@@ -423,13 +501,64 @@ def get_longpoll():
     return vk_api("groups.getLongPollServer", group_id=GROUP_ID)
 
 
-def send_message(peer_id, message):
-    vk_api(
-        "messages.send",
-        peer_id=peer_id,
-        random_id=random.randint(1, 2**31 - 1),
-        message=message[:4000]
+def make_digital_roll_keyboard(kind):
+    """Build an inline VK text button as an opt-in digital-dice fallback."""
+    label = DIGITAL_ROLL_LABELS.get(kind)
+    if not label:
+        raise ValueError(f"Unknown digital roll kind: {kind}")
+    return {
+        "inline": True,
+        "one_time": False,
+        "buttons": [[{
+            "action": {
+                "type": "text",
+                "label": label,
+                "payload": json.dumps(
+                    {"action": "digital_roll", "kind": kind},
+                    ensure_ascii=False,
+                ),
+            },
+            "color": "primary",
+        }]],
+    }
+
+
+def parse_message_payload(message):
+    """Return decoded VK button payload when one is present."""
+    payload = message.get("payload")
+    if isinstance(payload, dict):
+        return payload
+    if isinstance(payload, str) and payload.strip():
+        try:
+            decoded = json.loads(payload)
+            return decoded if isinstance(decoded, dict) else None
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+def digital_roll_kind_from_message(message):
+    """Resolve the opt-in roll action from payload, with label fallback."""
+    payload = parse_message_payload(message)
+    if payload and payload.get("action") == "digital_roll":
+        kind = payload.get("kind")
+        return kind if kind in DIGITAL_ROLL_LABELS else None
+    text = (message.get("text") or "").strip()
+    return next(
+        (kind for kind, label in DIGITAL_ROLL_LABELS.items() if text == label),
+        None,
     )
+
+
+def send_message(peer_id, message, keyboard=None):
+    params = {
+        "peer_id": peer_id,
+        "random_id": random.randint(1, 2**31 - 1),
+        "message": message[:4000],
+    }
+    if keyboard is not None:
+        params["keyboard"] = json.dumps(keyboard, ensure_ascii=False)
+    vk_api("messages.send", **params)
 
 
 def save_history(peer_id, role, content):
@@ -607,12 +736,22 @@ def handle_battle_command(user_id, peer_id, text):
             return
         target, separator, weapon = argument.partition("|")
         try:
+            answer = vk_combat.prepare_attack(
+                peer_id, user_id, target.strip(),
+                weapon.strip() if separator and weapon.strip() else None,
+            )
+            pending_roll = vk_combat._get_pending(peer_id)
+            roll_kind = None
+            if pending_roll and pending_roll[0] == int(user_id) and pending_roll[1] == "attack":
+                roll_kind = "attack"
+                if pending_roll[2].get("needs_two_rolls"):
+                    answer += "\nМожно бросить физические кубики или нажать кнопку цифрового броска (2d20)."
+                else:
+                    answer += "\nМожно бросить физический кубик или нажать кнопку цифрового броска."
             send_message(
                 peer_id,
-                vk_combat.prepare_attack(
-                    peer_id, user_id, target.strip(),
-                    weapon.strip() if separator and weapon.strip() else None,
-                ),
+                answer,
+                keyboard=make_digital_roll_keyboard(roll_kind) if roll_kind else None,
             )
         except Exception as error:
             send_message(peer_id, str(error))
@@ -1091,6 +1230,11 @@ def main():
                 if user_id == -GROUP_ID:
                     continue
 
+                digital_kind = digital_roll_kind_from_message(msg)
+                if digital_kind:
+                    handle_digital_roll_command(user_id, peer_id, digital_kind)
+                    continue
+
                 pdf_url = find_pdf_attachment(msg)
                 if pdf_url:
                     party.register_member(peer_id, user_id)
@@ -1187,7 +1331,9 @@ def main():
                             f"🎲 Проверка: {skill_name} "
                             f"(бонус {bonus}, КС {dc}).\n"
                             f"{reason}\n"
-                            f"Брось физический d20 и отправь: /бросок 12"
+                            f"Брось физический d20 и отправь: /бросок 12 "
+                            "или нажми кнопку, чтобы бросить цифровой кубик.",
+                            keyboard=make_digital_roll_keyboard("skill"),
                         )
                         continue
 
@@ -1196,14 +1342,16 @@ def main():
                         answer = "Мастер задумался. Попробуйте ещё раз."
 
                     pending_request = detect_pending_check_from_answer(answer, active)
+                    keyboard = None
                     if pending_request:
                         skill_key, dc, character_id, reason = pending_request
                         save_pending_check(
                             user_id, peer_id, skill_key, dc, character_id, reason
                         )
+                        keyboard = make_digital_roll_keyboard("skill")
 
                     save_history(peer_id, "assistant", answer)
-                    send_message(peer_id, answer)
+                    send_message(peer_id, answer, keyboard=keyboard)
                 except Exception as error:
                     print(f"Ошибка AI API: {error}")
                     send_message(peer_id, "Мастер временно недоступен. Попробуйте позже.")
