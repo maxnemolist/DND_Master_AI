@@ -324,6 +324,11 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     max_hp = int(state.get("max_hp") or data.get("max_hp") or 0)
     current_hp = int(state.get("current_hp") if state.get("current_hp") is not None else 0)
 
+    if max_hp < 1:
+        max_hp = _number(data.get("hp"), "максимум ХП", 1, 999)
+    if current_hp < 0 or current_hp > max_hp:
+        current_hp = max_hp
+
     # Persist corrected PDF-import values, including the legacy case where
     # AC was copied into HP but maximum HP was already present separately.
     def persist_hp_state(stored):
@@ -337,10 +342,6 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         int(member["user_id"]), int(member["id"]), persist_hp_state
     )
 
-    if max_hp < 1:
-        max_hp = _number(data.get("hp"), "максимум ХП", 1, 999)
-    if current_hp < 0 or current_hp > max_hp:
-        current_hp = max_hp
     try:
         ac = _number(data.get("armor_class"), "класс защиты", 1, 40)
     except ValueError as exc:
