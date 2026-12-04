@@ -129,6 +129,11 @@ class SkillCheckTests(unittest.TestCase):
             result = detect_required_check(100, 200, "Я внимательно осматриваю комнату.")
         self.assertEqual(result[0], "восприятие")
 
+    def test_skill_check_is_detected_even_without_selected_character(self):
+        with patch("main.characters.get_active_character", return_value=None):
+            result = detect_required_check(100, 200, "Я крадусь мимо стражника.")
+        self.assertEqual(result, ("скрытность", 15, None, "Попытка остаться незамеченным"))
+
     def test_dm_skill_roll_request_is_saved_as_pending_check(self):
         active = {"id": 42}
         result = detect_pending_check_from_answer(
