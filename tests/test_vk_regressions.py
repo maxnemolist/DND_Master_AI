@@ -66,6 +66,23 @@ class DigitalDiceButtonTests(unittest.TestCase):
         handle_roll.assert_not_called()
         self.assertIn("Активный персонаж изменился", send.call_args.args[1])
 
+    def test_stale_skill_button_cannot_roll_a_new_check(self):
+        with (
+            patch("main.get_pending_check", return_value=("скрытность", 15, 7, "крадётся")),
+            patch("main.characters.get_active_character", return_value={"id": 7}),
+            patch("main.roll_dice") as dice,
+            patch("main.handle_roll_command") as handle_roll,
+            patch("main.send_message") as send,
+        ):
+            handle_digital_roll_command(
+                100, 200, "skill",
+                {"action": "digital_roll", "kind": "skill",
+                 "skill_key": "восприятие", "dc": 12, "character_id": 7},
+            )
+        dice.assert_not_called()
+        handle_roll.assert_not_called()
+        self.assertIn("предыдущей проверке", send.call_args.args[1])
+
     def test_digital_attack_roll_obeys_pending_player_and_roll_count(self):
         pending = (100, "attack", {"needs_two_rolls": True})
         with (
@@ -93,6 +110,28 @@ class DigitalDiceButtonTests(unittest.TestCase):
         dice.assert_not_called()
         handle_roll.assert_not_called()
         self.assertIn("другой игрок", send.call_args.args[1])
+
+    def test_stale_attack_button_cannot_roll_for_a_different_target(self):
+        pending = (100, "attack", {
+            "needs_two_rolls": False,
+            "attacker": "Hero",
+            "target": "Orc",
+            "weapon": "Longsword",
+        })
+        with (
+            patch("main.vk_combat._get_pending", return_value=pending),
+            patch("main.roll_dice") as dice,
+            patch("main.handle_roll_command") as handle_roll,
+            patch("main.send_message") as send,
+        ):
+            handle_digital_roll_command(
+                100, 200, "attack",
+                {"action": "digital_roll", "kind": "attack",
+                 "attacker": "Hero", "target": "Goblin", "weapon": "Longsword"},
+            )
+        dice.assert_not_called()
+        handle_roll.assert_not_called()
+        self.assertIn("предыдущей атаке", send.call_args.args[1])
 
     def test_digital_damage_uses_weapon_damage_expression(self):
         dice_result = type("Dice", (), {
