@@ -179,6 +179,8 @@ def list_offers(vk_user_id: int, character_id: int) -> list[dict[str, Any]]:
 def purchase(vk_user_id: int, character_id: int, offer_id: int) -> tuple[bool, str]:
     if not _owned_character(vk_user_id, character_id):
         return False, "Персонаж не найден."
+    # Existing characters may still carry their balance in the legacy JSON.
+    get_or_migrate_balance(vk_user_id, character_id)
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         offer = db.execute(
