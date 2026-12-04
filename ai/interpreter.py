@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from pathlib import Path
 
 from ai.client import LLMParseError, OllamaClient
@@ -49,7 +50,7 @@ class Interpreter:
     Never decides game mechanics — only classifies player intent.
     """
 
-    MODEL = "qwen3.5:4b"
+    MODEL = os.getenv("REALM_INTERPRETER_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     NUM_PREDICT = 448
     """Generation cap — one flat JSON action object + pending_intents (M7)."""
