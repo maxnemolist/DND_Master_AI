@@ -9,7 +9,7 @@ This version keeps the existing VK Long Poll bot and PDF character-card workflow
 - RealmAI SQLite stores the persistent game world and interaction memory in `data/realmai.db`.
 - A small mapping in the existing `campaign.db` links each VK `peer_id` to its RealmAI campaign.
 - Existing characters, PDF imports, `/персонаж`, `/факт`, `/бросок` and physical d20 flow are preserved.
-- Combat and spell actions are deliberately routed to the original handler. This avoids applying RealmAI's automatic dice rolls or partial SRD mechanics to a 2024 character sheet.
+- VK combat is connected to the existing RealmAI combat engine through a text-command adapter. Players roll physical attack and damage dice; the bot controls initiative, NPC turns, damage and combat state. Full spellcasting and some class features are not yet exposed in VK.
 
 ## Requirements
 
@@ -55,29 +55,28 @@ The default AI provider is VEGA (`https://api.vega.chat/api/v1`) and the default
 
 ## Commands kept from the VK bot
 
-- `/помощь` — show player commands; master commands are shown to configured masters
-- `/сессия начать` / `/сессия завершить` — open or close a VK game session (master only)
+- `/помощь` — show all player commands
+- `/сессия начать` / `/сессия завершить` — open or close the game session; any player can start or end the table session
 - `/сессия статус` — show session status
-- `/мастер <действие>` — ask the game master while a session is open
-- `/бой начать NPC1, NPC2` — start an encounter (master only)
+- `/мастер <действие>` — send an action to the AI game master; the first action opens a session automatically
+- `/бой начать NPC1, NPC2` — ask the bot to start an encounter
 - `/бой статус` — show initiative, HP and AC
 - `/бой атака ИМЯ_NPC` — request an attack with the equipped main-hand weapon
 - `/бросок атака 15` — submit the physical d20 result (two values when advantage/disadvantage applies)
 - `/бросок урон 6` — submit the physical weapon-damage dice total
 - `/бой защита` / `/бой пропустить` — defend or end the current turn
-- `/бой завершить` — end an encounter early (master only)
+- `/бой завершить` — ask the bot to end an encounter early
 - `/персонаж` — list characters
 - `/персонаж импорт` — import a PDF sheet
 - `/персонаж выбрать ID` — select a character
 - `/факт список` — show canon facts
-- `/факт добавить категория: описание` — add a confirmed fact
 - `/бросок 13` — submit a physical d20 result for an outstanding check
 
-## VK master access and session lifecycle
+## Bot as the game master
 
-Set `VK_MASTER_IDS` in the local `.env` to a comma-separated list of trusted VK user IDs. Only these IDs can open/close game sessions, start/end encounters, add confirmed world facts, set player HP/gold, or create trade offers. Do not put this list in a public commit with real personal IDs; the example file contains a placeholder.
+The VK community bot is the only Dungeon Master. No human VK account needs a master role, and `VK_MASTER_IDS` is not used. Players can start a session or request an encounter; the bot handles the game narrative, NPCs and supported combat mechanics. The first `/мастер <действие>` message also opens the session automatically, so players do not need to configure a human game master.
 
-A VK group chat session must be opened with `/сессия начать` before players can use `/мастер`. Use `/сессия завершить` to close it. The session flag is stored in `campaign.db` and survives bot restarts.
+Players cannot directly set HP, maximum HP, gold, merchant prices or confirmed world facts. Those are controlled by the bot's game logic. The session flag is stored in `campaign.db` and survives bot restarts.
 
 ## VK combat adapter
 
@@ -88,19 +87,18 @@ The first VK adapter supports initiative, main-hand weapon attacks, damage, Dodg
 ## Character, wallet and trade commands
 
 - `/персонаж состояние` — view current HP, wallet balance and purchased items
-- `/персонаж хп ЧИСЛО` — set current HP
-- `/персонаж хпмакс ЧИСЛО` — set maximum HP
+- `/персонаж предмет добавить НАЗВАНИЕ` / `убрать НАЗВАНИЕ` — manage your inventory list
 - `/кошелёк` — view the wallet
-- `/кошелёк установить СУММА` — set the starting balance
-- `/торговля предложение NPC|предмет|цена` — create a pending offer
-- `/торговля список` — list pending offers
-- `/торговля купить ID` — buy an item, debit gold and add it to the purchased-items list
+- `/торговля список` — list merchant offers created by the game
+- `/торговля купить ID` — buy an offered item, debit gold and add it to the purchased-items list
+
+HP, maximum HP, gold and merchant offers are not manually editable by players; the bot controls those through game events.
 
 Gold is held in one wallet table. On first access, an existing `game_state.gold` value is imported once if a wallet balance does not already exist. Character PDF data and the original `campaign.db` are preserved.
 
 ## Important scope boundary
 
-This is the first safe integration pass. RealmAI's current rules modules are an SRD/5e subset, not a complete D&D 2024 implementation. The project therefore uses its AI and exploration pipeline while combat/spell actions stay on the prior VK path. It does not silently convert incomplete PDF character data into mechanical character records, and it does not replace physical dice with bot-generated rolls.
+This is the first safe integration pass. RealmAI's current rules modules are an SRD/5e subset, not a complete D&D 2024 implementation. The project uses the AI and exploration pipeline and the new VK combat adapter for supported weapon attacks, NPC turns, HP and death handling. Full spellcasting, movement, reactions, weapon mastery and all class features are not yet implemented in the VK interface. It does not silently convert incomplete PDF character data into mechanical character records, and it does not replace player attack/damage dice with bot-generated rolls.
 
 For full 2024 combat integration, the character sheet schema, weapon mastery, classes/subclasses, feats, spellcasting and external dice pause/resume need to be implemented and tested as a separate phase.
 
