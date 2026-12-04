@@ -10,6 +10,7 @@ from engine.character import (
     CharacterClass,
     Race,
     Size,
+    CharacterClass,
     RACIAL_SIZE,
     RACIAL_SPEED,
     RACIAL_ABILITY_BONUSES,
@@ -21,6 +22,10 @@ from engine.combat import (
     attack_damage_dice,
     resolve_attack_with_rolls,
 )
+from engine.character.classes import (
+    CLASS_HIT_DIE, CLASS_SAVING_THROWS, CLASS_SKILL_CHOICES, CLASS_FEATURES,
+)
+from engine.spells import CLASS_SPELLCASTING_ABILITY, get_spell_slots
 from engine.inventory import (
     EquipmentSlot,
     add_item,
@@ -119,6 +124,43 @@ class PhysicalCombatRollTests(unittest.TestCase):
                 self.hero, self.goblin, self.weapon, [10], damage_roll_total=99,
             )
 
+
+
+class CatalogCoverageTests(unittest.TestCase):
+    def test_every_dnd_su_race_has_complete_runtime_profile_and_alias(self) -> None:
+        for race in Race:
+            with self.subTest(race=race.value):
+                self.assertIn(race, RACIAL_ABILITY_BONUSES)
+                self.assertIn(race, RACIAL_SIZE)
+                self.assertIn(race, RACIAL_SPEED)
+                self.assertIn(race, RACIAL_FEATURES)
+                self.assertEqual(
+                    vk_combat._enum_from_alias(race.value, vk_combat._RACE_ALIASES, "расу"),
+                    race,
+                )
+
+    def test_every_dnd_su_class_has_combat_profile_and_alias(self) -> None:
+        for char_class in CharacterClass:
+            with self.subTest(char_class=char_class.value):
+                self.assertIn(char_class, CLASS_HIT_DIE)
+                self.assertIn(char_class, CLASS_SAVING_THROWS)
+                self.assertIn(char_class, CLASS_SKILL_CHOICES)
+                self.assertIn(char_class, CLASS_FEATURES)
+                self.assertIn(char_class, CLASS_SPELLCASTING_ABILITY)
+                self.assertIsNotNone(vk_combat._enum_from_alias(
+                    char_class.value, vk_combat._CLASS_ALIASES, "класс"
+                ))
+                self.assertIsNotNone(default_weapon_for_class(char_class))
+
+    def test_standard_caster_progressions_are_not_conflated(self) -> None:
+        self.assertEqual(get_spell_slots(CharacterClass.BARD, 1), {1: 2})
+        self.assertEqual(get_spell_slots(CharacterClass.DRUID, 1), {1: 2})
+        self.assertEqual(get_spell_slots(CharacterClass.SORCERER, 1), {1: 2})
+        self.assertEqual(get_spell_slots(CharacterClass.ARTIFICER, 1), {1: 2})
+        self.assertEqual(get_spell_slots(CharacterClass.PALADIN, 1), {})
+        self.assertEqual(get_spell_slots(CharacterClass.PALADIN, 2), {1: 2})
+        self.assertEqual(get_spell_slots(CharacterClass.WARLOCK, 1), {1: 1})
+        self.assertEqual(get_spell_slots(CharacterClass.WARLOCK, 3), {2: 2})
 
 
 class GiffRaceCompatibilityTests(unittest.TestCase):
