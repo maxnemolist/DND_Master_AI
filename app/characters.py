@@ -148,7 +148,7 @@ def parse_character(pdf_data):
 
     def bounded_widget_number(value, minimum, maximum):
         import re
-        match = re.fullmatch(r"\\s*(\\d{1,3})\\s*", str(value or ""))
+        match = re.fullmatch(r"\s*(\d{1,3})\s*", str(value or ""))
         if not match:
             return ""
         number = int(match.group(1))
