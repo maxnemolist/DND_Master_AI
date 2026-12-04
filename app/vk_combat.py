@@ -28,7 +28,6 @@ from engine.combat import (
     CombatSide,
     CombatState,
     advance_turn,
-    apply_condition,
     attack_damage_dice,
     attack_requires_two_d20,
     check_combat_end,
@@ -268,12 +267,6 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
         raise ValueError("Бой уже идёт. Используй /бой статус.")
     members, _ = _load_party_into_session(peer_id, session)
 
-    available_npcs = {
-        npc.name.casefold(): npc
-        for npc in session.npcs.values()
-        if isinstance(npc, NPCDisposition.__class__) is False
-    }
-    # Keep only actual NPC objects and their canonical names.
     available_npcs = {
         npc.name.casefold(): npc
         for npc in session.npcs.values()
