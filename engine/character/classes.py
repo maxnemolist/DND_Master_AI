@@ -240,3 +240,229 @@ CLASS_FEATURES: dict[CharacterClass, list[Feature]] = {
         ),
     ],
 }
+
+
+# Extended catalog from dnd.su. Official classes use their standard 5e hit dice
+# and saving throws. Homebrew/sidekick entries receive an explicitly generic
+# combat profile so imported characters can participate without inventing
+# subclass features or modifying the ability scores from their character sheet.
+CLASS_HIT_DIE.update({
+    CharacterClass.BARD: "1d8",
+    CharacterClass.DRUID: "1d8",
+    CharacterClass.ARTIFICER: "1d8",
+    CharacterClass.WARLOCK: "1d8",
+    CharacterClass.MONK: "1d8",
+    CharacterClass.PALADIN: "1d10",
+    CharacterClass.SORCERER: "1d6",
+    CharacterClass.WARRIOR_SIDEKICK: "1d10",
+    CharacterClass.SPELLCASTER_SIDEKICK: "1d6",
+    CharacterClass.EXPERT_SIDEKICK: "1d8",
+    CharacterClass.ALCHEMIST: "1d8",
+    CharacterClass.ALTERNATE_BARBARIAN: "1d12",
+    CharacterClass.ALTERNATE_FIGHTER: "1d10",
+    CharacterClass.ALTERNATE_MONK: "1d8",
+    CharacterClass.ALTERNATE_ROGUE: "1d8",
+    CharacterClass.WARLORD: "1d10",
+    CharacterClass.JAEGER: "1d10",
+    CharacterClass.STARGAZER: "1d8",
+    CharacterClass.BLOOD_HUNTER: "1d10",
+    CharacterClass.MAGUS: "1d8",
+    CharacterClass.MYSTIC: "1d8",
+    CharacterClass.LINGERING_SOUL: "1d8",
+    CharacterClass.SAVANT: "1d8",
+    CharacterClass.RUNEKEEPER: "1d8",
+    CharacterClass.SHAMAN: "1d8",
+})
+
+CLASS_SAVING_THROWS.update({
+    CharacterClass.BARD: (Ability.DEX, Ability.CHA),
+    CharacterClass.DRUID: (Ability.INT, Ability.WIS),
+    CharacterClass.ARTIFICER: (Ability.CON, Ability.INT),
+    CharacterClass.WARLOCK: (Ability.WIS, Ability.CHA),
+    CharacterClass.MONK: (Ability.STR, Ability.DEX),
+    CharacterClass.PALADIN: (Ability.WIS, Ability.CHA),
+    CharacterClass.SORCERER: (Ability.CON, Ability.CHA),
+    CharacterClass.WARRIOR_SIDEKICK: (Ability.STR, Ability.CON),
+    CharacterClass.SPELLCASTER_SIDEKICK: (Ability.WIS, Ability.CHA),
+    CharacterClass.EXPERT_SIDEKICK: (Ability.DEX, Ability.INT),
+    CharacterClass.ALCHEMIST: (Ability.CON, Ability.INT),
+    CharacterClass.ALTERNATE_BARBARIAN: (Ability.STR, Ability.CON),
+    CharacterClass.ALTERNATE_FIGHTER: (Ability.STR, Ability.CON),
+    CharacterClass.ALTERNATE_MONK: (Ability.STR, Ability.DEX),
+    CharacterClass.ALTERNATE_ROGUE: (Ability.DEX, Ability.INT),
+    CharacterClass.WARLORD: (Ability.STR, Ability.CHA),
+    CharacterClass.JAEGER: (Ability.DEX, Ability.WIS),
+    CharacterClass.STARGAZER: (Ability.WIS, Ability.CHA),
+    CharacterClass.BLOOD_HUNTER: (Ability.DEX, Ability.INT),
+    CharacterClass.MAGUS: (Ability.STR, Ability.INT),
+    CharacterClass.MYSTIC: (Ability.INT, Ability.WIS),
+    CharacterClass.LINGERING_SOUL: (Ability.WIS, Ability.CHA),
+    CharacterClass.SAVANT: (Ability.INT, Ability.WIS),
+    CharacterClass.RUNEKEEPER: (Ability.CON, Ability.INT),
+    CharacterClass.SHAMAN: (Ability.WIS, Ability.CHA),
+})
+
+_ALL_SKILLS = list(Skill)
+CLASS_SKILL_CHOICES.update({
+    CharacterClass.BARD: ClassSkillConfig(choose=3, options=_ALL_SKILLS),
+    CharacterClass.DRUID: ClassSkillConfig(choose=2, options=[
+        Skill.ANIMAL_HANDLING, Skill.ARCANA, Skill.INSIGHT, Skill.MEDICINE,
+        Skill.NATURE, Skill.PERCEPTION, Skill.RELIGION, Skill.SURVIVAL,
+    ]),
+    CharacterClass.ARTIFICER: ClassSkillConfig(choose=2, options=[
+        Skill.ARCANA, Skill.HISTORY, Skill.INVESTIGATION, Skill.MEDICINE,
+        Skill.NATURE, Skill.PERCEPTION, Skill.SLEIGHT_OF_HAND,
+    ]),
+    CharacterClass.WARLOCK: ClassSkillConfig(choose=2, options=[
+        Skill.ARCANA, Skill.DECEPTION, Skill.HISTORY, Skill.INTIMIDATION,
+        Skill.INVESTIGATION, Skill.NATURE, Skill.RELIGION,
+    ]),
+    CharacterClass.MONK: ClassSkillConfig(choose=2, options=[
+        Skill.ACROBATICS, Skill.ATHLETICS, Skill.HISTORY, Skill.INSIGHT,
+        Skill.RELIGION, Skill.STEALTH,
+    ]),
+    CharacterClass.PALADIN: ClassSkillConfig(choose=2, options=[
+        Skill.ATHLETICS, Skill.INSIGHT, Skill.INTIMIDATION, Skill.MEDICINE,
+        Skill.PERSUASION, Skill.RELIGION,
+    ]),
+    CharacterClass.SORCERER: ClassSkillConfig(choose=2, options=[
+        Skill.ARCANA, Skill.DECEPTION, Skill.INSIGHT, Skill.INTIMIDATION,
+        Skill.PERSUASION, Skill.RELIGION,
+    ]),
+})
+# Sidekicks and non-core Homebrew classes use a flexible skill shortlist. The
+# imported character sheet remains the source of actual proficiency choices.
+for _class in (
+    CharacterClass.WARRIOR_SIDEKICK, CharacterClass.SPELLCASTER_SIDEKICK,
+    CharacterClass.EXPERT_SIDEKICK, CharacterClass.ALCHEMIST,
+    CharacterClass.ALTERNATE_BARBARIAN, CharacterClass.ALTERNATE_FIGHTER,
+    CharacterClass.ALTERNATE_MONK, CharacterClass.ALTERNATE_ROGUE,
+    CharacterClass.WARLORD, CharacterClass.JAEGER, CharacterClass.STARGAZER,
+    CharacterClass.BLOOD_HUNTER, CharacterClass.MAGUS, CharacterClass.MYSTIC,
+    CharacterClass.LINGERING_SOUL, CharacterClass.SAVANT,
+    CharacterClass.RUNEKEEPER, CharacterClass.SHAMAN,
+):
+    CLASS_SKILL_CHOICES.setdefault(
+        _class, ClassSkillConfig(choose=2, options=_ALL_SKILLS)
+    )
+    CLASS_FEATURES.setdefault(_class, [])
+
+# Level-1 features for the additional official Player's Handbook/Tasha classes.
+CLASS_FEATURES.update({
+    CharacterClass.BARD: [
+        Feature(
+            name="Bardic Inspiration",
+            source=_CS,
+            source_name="Bard",
+            description="Grant an ally a bonus die to an ability check, attack roll, or saving throw.",
+            effects=[MechanicalEffect(effect_type="bardic_inspiration", value="1d6")],
+        ),
+        Feature(
+            name="Spellcasting",
+            source=_CS,
+            source_name="Bard",
+            description="Charisma-based spellcasting.",
+            effects=[MechanicalEffect(effect_type="spellcasting", value="CHA")],
+        ),
+    ],
+    CharacterClass.DRUID: [
+        Feature(
+            name="Druidic",
+            source=_CS,
+            source_name="Druid",
+            description="You know the secret language of druids.",
+            effects=[MechanicalEffect(effect_type="language", value="Druidic")],
+        ),
+        Feature(
+            name="Spellcasting",
+            source=_CS,
+            source_name="Druid",
+            description="Wisdom-based spellcasting.",
+            effects=[MechanicalEffect(effect_type="spellcasting", value="WIS")],
+        ),
+    ],
+    CharacterClass.ARTIFICER: [
+        Feature(
+            name="Magical Tinkering",
+            source=_CS,
+            source_name="Artificer",
+            description="Imbue a tiny nonmagical object with a minor magical property.",
+            effects=[MechanicalEffect(effect_type="magical_tinkering", value=1)],
+        ),
+        Feature(
+            name="Spellcasting",
+            source=_CS,
+            source_name="Artificer",
+            description="Intelligence-based spellcasting.",
+            effects=[MechanicalEffect(effect_type="spellcasting", value="INT")],
+        ),
+    ],
+    CharacterClass.WARLOCK: [
+        Feature(
+            name="Otherworldly Patron",
+            source=_CS,
+            source_name="Warlock",
+            description="You have made a pact with an otherworldly being.",
+            effects=[MechanicalEffect(effect_type="otherworldly_patron", value=1)],
+        ),
+        Feature(
+            name="Pact Magic",
+            source=_CS,
+            source_name="Warlock",
+            description="Charisma-based pact magic.",
+            effects=[MechanicalEffect(effect_type="spellcasting", value="CHA")],
+        ),
+    ],
+    CharacterClass.MONK: [
+        Feature(
+            name="Unarmored Defense",
+            source=_CS,
+            source_name="Monk",
+            description="While unarmored, AC equals 10 + DEX modifier + WIS modifier.",
+            effects=[MechanicalEffect(effect_type="unarmored_defense", value="WIS")],
+        ),
+        Feature(
+            name="Martial Arts",
+            source=_CS,
+            source_name="Monk",
+            description="You can use Dexterity for unarmed strikes and monk weapons.",
+            effects=[MechanicalEffect(effect_type="martial_arts", value="1d4")],
+        ),
+    ],
+    CharacterClass.PALADIN: [
+        Feature(
+            name="Divine Sense",
+            source=_CS,
+            source_name="Paladin",
+            description="Sense nearby celestials, fiends, and undead.",
+            effects=[MechanicalEffect(effect_type="divine_sense", value=1)],
+        ),
+        Feature(
+            name="Lay on Hands",
+            source=_CS,
+            source_name="Paladin",
+            description="A healing pool equal to five times your paladin level.",
+            effects=[MechanicalEffect(effect_type="lay_on_hands", value=5)],
+        ),
+    ],
+    CharacterClass.SORCERER: [
+        Feature(
+            name="Spellcasting",
+            source=_CS,
+            source_name="Sorcerer",
+            description="Charisma-based spellcasting.",
+            effects=[MechanicalEffect(effect_type="spellcasting", value="CHA")],
+        ),
+        Feature(
+            name="Sorcerous Origin",
+            source=_CS,
+            source_name="Sorcerer",
+            description="Your innate source of magic grants additional features.",
+            effects=[MechanicalEffect(effect_type="sorcerous_origin", value=1)],
+        ),
+    ],
+})
+
+# Keep the derived hit-die lookup in sync with all catalogued classes.
+for _class, _die in CLASS_HIT_DIE.items():
+    _HIT_DIE_MAX.setdefault(_class, int(_die.split("d", 1)[1]))
