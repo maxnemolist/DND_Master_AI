@@ -15,7 +15,7 @@ This version keeps the existing VK Long Poll bot and PDF character-card workflow
 
 - Python 3.12 or newer
 - Ollama running locally
-- `qwen3.5:4b` pulled in Ollama
+- `qwen3.5:4b` pulled in Ollama (used by the VK interpreter, narrator and campaign summarizer by default)
 - A VK community token with message access and a configured Long Poll server
 
 ## Install / update
@@ -42,6 +42,21 @@ python main.py
 ```
 
 The bot creates `data/realmai.db` for RealmAI state. Your existing `campaign.db` is kept and continues to store VK characters, messages, confirmed facts and pending physical checks.
+
+## Regression checks
+
+The repository includes focused regression tests for VK action routing and D&D skill-check rules. Run them after updating:
+
+```bash
+python -m compileall -q main.py app ai bot db engine memory world
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions runs the same compile and regression checks on pushes and pull requests to `main`.
+
+## Model configuration
+
+The default VK configuration uses `qwen3.5:4b` for interpretation, narration and memory summaries so a second 9B model is not silently required. You can override the memory summarizer with `REALM_SUMMARIZER_MODEL` in `.env`; make sure that model is pulled in Ollama before enabling it.
 
 ## Commands kept from the VK bot
 
