@@ -31,7 +31,7 @@ class WorldGenerator:
     NPC hints) to produce varied, story-coherent locations.
     """
 
-    MODEL = os.getenv("REALM_WORLD_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
+    MODEL = os.getenv("REALM_WORLD_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     NUM_PREDICT_CAP = 1536
     """Hard output-token cap for the location call.
