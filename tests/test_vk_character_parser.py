@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app import characters, world
+from app import characters, world, party
 from app.checks import infer_skill_check, resolve_ability_check
 
 
@@ -78,6 +78,41 @@ def test_legacy_card_uses_original_ac_field_and_max_hp():
     assert state["max_hp"] == 81
     assert "Хиты: 19/81" in card
     assert "Класс защиты: 13" in card
+
+
+def test_hp_commands_and_party_roster_use_live_hp_and_correct_ac(tmp_path, monkeypatch):
+    monkeypatch.setattr(characters, "DB_PATH", str(tmp_path / "campaign.db"))
+    characters.init_characters()
+    characters.init_active_characters()
+    party.init_party()
+
+    parsed = characters.parse_character({
+        "fields": MAGNUS_FIELDS,
+        "text": "",
+        "sha256": "magnus-test",
+    })
+    character_id, _ = characters.save_character(101, parsed)
+    assert character_id is not None
+    assert characters.select_character(101, character_id)
+
+    ok, message = characters.set_current_hp(101, character_id, 12)
+    assert ok is True
+    assert "12/81" in message
+
+    active = characters.get_active_character(101)
+    assert active["data"]["game_state"]["current_hp"] == 12
+    card = characters.format_character({
+        "id": character_id,
+        "name": active["name"],
+        "data": active["data"],
+    })
+    assert "Хиты: 12/81" in card
+    assert "Класс защиты: 13" in card
+
+    party.register_member(501, 101)
+    context = party.format_party_context(501)
+    assert "HP 12/81" in context
+    assert "КЗ 13" in context
 
 
 def test_pending_character_imports_are_isolated_by_vk_user(tmp_path, monkeypatch):
