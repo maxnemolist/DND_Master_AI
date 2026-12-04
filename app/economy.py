@@ -111,7 +111,7 @@ def get_or_migrate_balance(vk_user_id: int, character_id: int) -> int | None:
         legacy_gold = int(legacy_gold)
         if legacy_gold < 0:
             return None
-    except (TypeError, ValueError, json.JSONDecodeError):
+    except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
         return None
 
     set_balance(vk_user_id, character_id, legacy_gold)
