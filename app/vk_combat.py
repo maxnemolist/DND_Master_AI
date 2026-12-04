@@ -573,6 +573,26 @@ def combat_status(peer_id: int) -> str:
     return _initiative_text(state, peer_id)
 
 
+
+def is_combat_active(peer_id: int) -> bool:
+    try:
+        _, _, state = _combat_state(peer_id)
+        return bool(state.is_active)
+    except Exception:
+        return False
+
+
+def skip_turn(peer_id: int, user_id: int) -> str:
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    if not actor.action_budget.action_used:
+        consume_action(actor)
+    record_combat_event(state, f"{actor.name} пропускает ход.")
+    return _finish_player_turn(
+        peer_id, service, session, f"⏭ {actor.name} пропускает ход."
+    )
+
+
 def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
     state = session.combat_state
     if state is None:
