@@ -367,7 +367,21 @@ def _parse_hp_value(value):
 def get_game_state(character):
     data = character["data"]
     state = data.setdefault("game_state", {})
-    current, maximum = _parse_hp_value(data.get("hp"))
+    current, legacy_maximum = _parse_hp_value(data.get("hp"))
+    fields = data.get("fields") or {}
+
+    # New imports keep current and maximum HP in separate fields. Older
+    # imports occasionally stored max HP in armor_class by mistake; recover
+    # it from the original form widget without altering the saved record.
+    maximum = (
+        _safe_int(data.get("max_hp"), 1, 999)
+        or _safe_int(fields.get("text_9efgi"), 1, 999)
+        or legacy_maximum
+    )
+    old_ac = _safe_int(data.get("armor_class"), 31, 999)
+    if maximum is None and old_ac is not None:
+        maximum = old_ac
+
     if "max_hp" not in state and maximum is not None:
         state["max_hp"] = maximum
     if "current_hp" not in state and current is not None:
