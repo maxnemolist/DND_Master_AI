@@ -100,9 +100,34 @@ CLASS_SPELLCASTING_ABILITY: dict[CharacterClass, Ability | None] = {
     CharacterClass.WIZARD: Ability.INT,
     CharacterClass.CLERIC: Ability.WIS,
     CharacterClass.RANGER: Ability.WIS,
+    CharacterClass.BARD: Ability.CHA,
+    CharacterClass.DRUID: Ability.WIS,
+    CharacterClass.ARTIFICER: Ability.INT,
+    CharacterClass.WARLOCK: Ability.CHA,
+    CharacterClass.PALADIN: Ability.CHA,
+    CharacterClass.SORCERER: Ability.CHA,
+    CharacterClass.SPELLCASTER_SIDEKICK: Ability.WIS,
+    CharacterClass.ALCHEMIST: Ability.INT,
+    CharacterClass.STARGAZER: Ability.WIS,
+    CharacterClass.MAGUS: Ability.INT,
+    CharacterClass.MYSTIC: Ability.INT,
+    CharacterClass.LINGERING_SOUL: Ability.CHA,
+    CharacterClass.RUNEKEEPER: Ability.INT,
+    CharacterClass.SHAMAN: Ability.WIS,
     CharacterClass.FIGHTER: None,
     CharacterClass.ROGUE: None,
     CharacterClass.BARBARIAN: None,
+    CharacterClass.MONK: None,
+    CharacterClass.WARRIOR_SIDEKICK: None,
+    CharacterClass.EXPERT_SIDEKICK: None,
+    CharacterClass.ALTERNATE_BARBARIAN: None,
+    CharacterClass.ALTERNATE_FIGHTER: None,
+    CharacterClass.ALTERNATE_MONK: None,
+    CharacterClass.ALTERNATE_ROGUE: None,
+    CharacterClass.WARLORD: None,
+    CharacterClass.JAEGER: None,
+    CharacterClass.BLOOD_HUNTER: None,
+    CharacterClass.SAVANT: None,
 }
 
 # Full caster spell slots (Wizard, Cleric) — SRD 5e table
@@ -153,6 +178,15 @@ HALF_CASTER_SLOTS: dict[int, dict[int, int]] = {
     20: {1: 4, 2: 3, 3: 3, 4: 3, 5: 2},
 }
 
+# Warlock pact slots: a small number of slots, all at the same spell level.
+WARLOCK_PACT_SLOTS: dict[int, dict[int, int]] = {
+    1: {1: 1}, 2: {1: 2}, 3: {2: 2}, 4: {2: 2},
+    5: {3: 2}, 6: {3: 2}, 7: {4: 2}, 8: {4: 2},
+    9: {5: 2}, 10: {5: 2}, 11: {5: 3}, 12: {5: 3},
+    13: {5: 3}, 14: {5: 3}, 15: {5: 3}, 16: {5: 3},
+    17: {5: 4}, 18: {5: 4}, 19: {5: 4}, 20: {5: 4},
+}
+
 # Cantrip damage scaling: character level thresholds
 _CANTRIP_SCALE: list[tuple[int, int]] = [
     (17, 4),
@@ -182,10 +216,13 @@ def get_spell_slots(char_class: CharacterClass, level: int) -> dict[int, int]:
     if ability is None:
         return {}
 
-    if char_class == CharacterClass.RANGER:
+    if char_class == CharacterClass.WARLOCK:
+        return dict(WARLOCK_PACT_SLOTS[level])
+
+    if char_class in {CharacterClass.RANGER, CharacterClass.PALADIN, CharacterClass.ARTIFICER}:
         return dict(HALF_CASTER_SLOTS[level])
 
-    # Full casters: Wizard, Cleric
+    # Standard full casters use the full-caster progression.
     return dict(FULL_CASTER_SLOTS[level])
 
 
