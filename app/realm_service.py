@@ -105,6 +105,7 @@ class RealmVKService:
         history: list[tuple[str, str]],
         world_facts: str,
         character_text: str,
+        opening_prompt: str = "",
     ) -> Location | None:
         """Generate and persist a first scene when a VK campaign is empty.
 
@@ -122,22 +123,25 @@ class RealmVKService:
             for role, content in history[-8:]
         )
         user_content = (
-            "Создай первую стартовую локацию для кампании D&D. "
-            "Сделай сцену конкретной и пригодной для игры прямо сейчас.\n\n"
-            "ПОДТВЕРЖДЁННЫЕ ФАКТЫ МИРА (не противоречь им):\n"
-            + (world_facts.strip() or "Пока нет подтверждённых фактов.")
-            + "\n\nКАРТОЧКА ПЕРСОНАЖА:\n"
-            + (character_text.strip() or "Карточка персонажа пока не задана.")
-            + "\n\nПРЕДЫДУЩАЯ ИСТОРИЯ:\n"
-            + (history_text or "Это начало новой сцены; ранее описанных событий нет.")
-            + "\n\nВерни только JSON со свойствами: name, description, arrival_hook, "
-              "connections, npcs_present, items_available.\n"
+            "Создай первую стартовую сцену новой кампании D&D. Сделай её "
+            "конкретной и пригодной для игры прямо сейчас.\\n\\n"
+            "ЗАПРОС ИГРОКА К НАЧАЛУ ПРИКЛЮЧЕНИЯ (следуй ему в первую очередь):\\n"
+            + (opening_prompt.strip() or "Начни с подходящей стартовой сцены.")
+            + "\\n\\nПОДТВЕРЖДЁННЫЕ ФАКТЫ ЭТОЙ КАМПАНИИ (не противоречь им):\\n"
+            + (world_facts.strip() or "Это новая кампания; подтверждённых фактов пока нет.")
+            + "\\n\\nСОСТАВ ПАРТИИ И КАРТОЧКИ:\\n"
+            + (character_text.strip() or "Карточки персонажей пока не заданы.")
+            + "\\n\\nИСТОРИЯ ЭТОЙ КАМПАНИИ:\\n"
+            + (history_text or "Приключение только начинается; старых сцен в этой кампании нет.")
+            + "\\n\\nВерни только JSON со свойствами: name, description, arrival_hook, "
+              "connections, npcs_present, items_available.\\n"
             "name — короткое имя места на русском; description — 2-4 предложения "
-            "на русском с конкретными видимыми деталями; arrival_hook — 1-2 предложения, "
-            "обращение к игроку на 'ты'; connections — 1-3 возможных выхода; "
-            "npcs_present и items_available — пустые списки на старте, если эти "
-            "персонажи и предметы уже не установлены подтверждёнными фактами. "
-            "Не добавляй скрытые угрозы, награды или факты биографии."
+            "на русском с конкретными видимыми деталями и точным соблюдением запроса игрока; "
+            "arrival_hook — 1-2 предложения; connections — 1-3 возможных выхода; "
+            "npcs_present и items_available могут содержать уместных второстепенных NPC "
+            "и видимые предметы, созданные именно для этой новой сцены. "
+            "Не описывай действия, решения, мысли или реплики персонажей игроков. "
+            "Не придумывай им прошлое, поступки и биографии."
         )
         messages = [
             {
@@ -211,6 +215,46 @@ class RealmVKService:
         if exits:
             lines.append("Видимые пути отсюда: " + ", ".join(exits) + ".")
         return "\n\n".join(lines)
+
+
+    def start_new_campaign(
+        self,
+        *,
+        peer_id: int,
+        opening_prompt: str,
+        party_context: str = "",
+    ) -> str:
+        """Create a separate campaign and generate its opening scene.
+
+        Existing campaigns remain in the database. Only the peer-to-campaign
+        binding and in-memory active session move to the new campaign.
+        """
+        with self._lock:
+            self._sessions.pop(peer_id, None)
+            db = self.db_factory()
+            try:
+                campaign = Campaign(name=f"VK campaign {peer_id}")
+                CampaignRepository(db).save(campaign)
+                db.commit()
+                self._bind_peer(peer_id, campaign.id)
+            finally:
+                db.close()
+
+        session = self._load_or_create_session(peer_id)
+        location = self._create_starting_location(
+            session,
+            history=[],
+            world_facts="",
+            character_text=party_context,
+            opening_prompt=opening_prompt,
+        )
+        if location is None:
+            return (
+                "Новая кампания создана, но стартовую сцену не удалось сгенерировать. "
+                "Проверь, что Ollama запущена и модель доступна, затем повтори запрос "
+                "командой «/мастер новое приключение: …»."
+            )
+        return self._describe_current_scene(location)
 
     def _load_or_create_session(self, peer_id: int) -> GameSession:
         with self._lock:
