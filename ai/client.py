@@ -74,8 +74,16 @@ class AIClient:
         """Call Chat Completions and return assistant text."""
         if self._simulation_mode:
             temperature = 0.0
+        effective_model = model or self._model
+        if effective_model in {"qwen3.5:4b", "qwen3.5:9b"}:
+            logger.warning(
+                "Ignoring legacy local Ollama model %s; using VEGA model %s",
+                effective_model, self._model,
+            )
+            effective_model = self._model
+
         payload: dict[str, Any] = {
-            "model": model or self._model,
+            "model": effective_model,
             "messages": messages,
             "temperature": temperature,
             "stream": False,
@@ -144,11 +152,11 @@ class AIClient:
         if not isinstance(content, str):
             content = str(content or "")
         logger.info("AI model=%s time=%.1fs response_chars=%d",
-                    model or self._model, elapsed, len(content))
+                    effective_model, elapsed, len(content))
         if os.getenv("REALM_LLM_DEBUG"):
             prompt_chars = sum(len(str(m.get("content", ""))) for m in messages)
             logger.debug("AI io model=%s prompt_chars=%d response_chars=%d",
-                         model or self._model, prompt_chars, len(content))
+                         effective_model, prompt_chars, len(content))
         if not content.strip():
             raise AIProviderUnavailableError(
                 f"Модель {model or self._model} вернула пустой ответ "
