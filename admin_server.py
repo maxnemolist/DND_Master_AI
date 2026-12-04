@@ -1,0 +1,1105 @@
+"""Local web administration for D&D VK Bot + RealmAI.
+
+Run with: python admin_server.py
+The server binds to localhost only; it is not an internet-facing admin API.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import mimetypes
+import re
+import sqlite3
+import uuid
+import zipfile
+from datetime import datetime
+from email.parser import BytesParser
+from email.policy import default
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+import xml.etree.ElementTree as ET
+
+import httpx
+
+from ai.client import AIClient
+from ai.provider_config import (
+    PROVIDER_DEFAULTS,
+    get_provider_api_key,
+    has_provider_api_key,
+    load_provider_settings,
+    save_provider_settings,
+)
+from app import characters
+from db.database import get_engine, get_session_factory, init_db
+from db.models import CampaignRow, LocationRow, NPCRow
+from engine.character.enums import CharacterClass, Race
+from engine.character.models import AbilityScores
+from engine.npc_stat_block import NPCStatBlock
+from world.campaign import Campaign
+from world.location import Location
+from world.npc import NPC, NPCDisposition
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+ADVENTURES_DIR = DATA_DIR / "adventures"
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_ADVENTURE_TEXT_CHARS = 55_000
+DEFAULT_PORT = 8765
+logger = logging.getLogger("dnd_admin")
+
+
+HTML_PAGE = r"""<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D&D · Панель управления</title>
+<style>
+:root{color-scheme:dark;--bg:#101318;--panel:#191e26;--panel2:#202733;--line:#303a49;--text:#edf1f7;--muted:#a1adbd;--accent:#d9a85d;--green:#73c69a;--red:#e58d8d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+header{padding:24px max(20px,calc((100vw - 1180px)/2));border-bottom:1px solid var(--line);background:#151a22}
+header h1{margin:0;font-size:23px}header p{margin:4px 0 0;color:var(--muted)}
+main{max-width:1180px;margin:24px auto;padding:0 18px 60px}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
+nav button,.btn{border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--text);padding:10px 14px;cursor:pointer;font:inherit}
+nav button.active,.btn.primary{background:#55412a;border-color:#87683c;color:#fff}
+.btn:disabled{opacity:.5;cursor:wait}.panel{display:none;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:18px}.panel.active{display:block}
+h2{font-size:19px;margin:0 0 12px}h3{font-size:16px;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+label{color:var(--muted);font-size:13px}input,select,textarea{width:100%;border:1px solid var(--line);border-radius:8px;background:#111720;color:var(--text);padding:10px;font:inherit}
+textarea{min-height:110px;resize:vertical}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.muted{color:var(--muted)}.small{font-size:12px}
+.notice{padding:11px 13px;border:1px solid var(--line);border-radius:9px;color:var(--muted);margin:10px 0}.notice.ok{border-color:#38684f;color:#a8e0bd}.notice.error{border-color:#7b4242;color:#efaaaa}
+.list{display:flex;flex-direction:column;gap:7px}.list button{text-align:left;background:#121821;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:11px;cursor:pointer}
+.list button.selected{border-color:var(--accent);background:#29231d}
+.two{display:grid;grid-template-columns:minmax(220px, .75fr) minmax(0,1.7fr);gap:18px}
+.abilities{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.stat{background:#121821;border:1px solid var(--line);border-radius:8px;padding:10px}
+.stat b{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px solid var(--line);padding:12px;border-radius:8px;max-height:300px;overflow:auto}
+.pill{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 8px;color:var(--muted);font-size:12px}
+@media(max-width:760px){.grid,.two{grid-template-columns:1fr}.abilities{grid-template-columns:repeat(2,minmax(0,1fr))}header{padding:18px}main{padding:0 12px 40px}.panel{padding:15px}}
+</style>
+</head>
+<body>
+<header><h1>⚔️ D&D · Панель управления</h1><p>Настройка ИИ-мастера, кампаний, персонажей и приключений</p></header>
+<main>
+<nav>
+<button class="active" data-tab="ai">Модель ИИ</button>
+<button data-tab="campaigns">Кампании и NPC</button>
+<button data-tab="characters">Персонажи игроков</button>
+<button data-tab="adventures">Импорт приключения</button>
+</nav>
+
+<section id="tab-ai" class="panel active">
+<h2>Провайдер и модель</h2>
+<p class="muted">Выбранная модель применяется ко всем игровым ролям RealmAI при следующем запросе. Перезапуск VK-бота не требуется.</p>
+<div class="grid">
+<div class="field"><label for="provider">Провайдер</label><select id="provider"><option value="ollama">Ollama — локально</option><option value="vega">ВЕГА API</option><option value="openai_compatible">Другой OpenAI-совместимый API</option></select></div>
+<div class="field"><label for="model">Модель (ID API)</label><input id="model" list="model-list" placeholder="Например, qwen3.5:4b"><datalist id="model-list"></datalist></div>
+<div class="field"><label for="base-url">Адрес API</label><input id="base-url" placeholder="http://localhost:11434"></div>
+<div class="field"><label for="api-key">API-ключ</label><input id="api-key" type="password" autocomplete="new-password" placeholder="Оставь пустым, чтобы не менять сохранённый ключ"><div id="key-state" class="muted small"></div></div>
+</div>
+<div class="row"><button class="btn" id="load-models">Получить список моделей</button><button class="btn primary" id="save-ai">Сохранить настройки</button><button class="btn" id="test-ai">Проверить модель</button></div>
+<div id="ai-status" class="notice">Настройки загружаются…</div>
+<div class="notice small">Ключ API сохраняется только в локальном .env с ограниченными правами доступа. Он не передаётся обратно в браузер и не попадает в Git.</div>
+</section>
+
+<section id="tab-campaigns" class="panel">
+<h2>Кампании и неигровые персонажи</h2>
+<div class="two">
+<div><div class="row"><strong>Кампании</strong><button class="btn" id="reload-campaigns">Обновить</button></div><div id="campaign-list" class="list"></div></div>
+<div><div id="campaign-detail" class="muted">Выбери кампанию слева.</div><hr><div class="two">
+<div><h3>NPC / противники</h3><div id="npc-list" class="list"></div></div>
+<div><div id="npc-editor" class="muted">Выбери NPC для редактирования.</div></div>
+</div></div>
+</div>
+<div id="campaign-status" class="notice">Данные загружаются из RealmAI.</div>
+</section>
+
+<section id="tab-characters" class="panel">
+<h2>Персонажи игроков VK</h2>
+<p class="muted">Здесь можно вручную исправлять импортированные карточки. Изменения записываются в исходную campaign.db.</p>
+<div class="two"><div><div class="row"><strong>Герои</strong><button class="btn" id="reload-characters">Обновить</button></div><div id="character-list" class="list"></div></div><div id="character-editor" class="muted">Выбери персонажа слева.</div></div>
+<div id="character-status" class="notice">Данные загружаются.</div>
+</section>
+
+<section id="tab-adventures" class="panel">
+<h2>Загрузка готового приключения</h2>
+<p class="muted">Загрузи PDF, DOCX, TXT или Markdown. ИИ подготовит черновик кампании, локаций и NPC. Перед импортом проверь результат: недостающие характеристики будут отмечены для ручной проверки.</p>
+<div class="field"><label for="adventure-file">Файл приключения</label><input id="adventure-file" type="file" accept=".pdf,.docx,.txt,.md"></div>
+<div class="row"><button class="btn primary" id="upload-adventure">Загрузить файл</button><button class="btn" id="reload-adventures">Список загруженных</button></div>
+<div id="adventure-list" class="list" style="margin-top:12px"></div>
+<div id="adventure-preview" style="margin-top:16px"></div>
+<div id="adventure-status" class="notice">Поддерживаются текстовые PDF, DOCX, TXT и MD. Сканированные PDF без текстового слоя пока требуют OCR-обработки отдельно.</div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let selectedCampaign = null, selectedNpc = null, selectedCharacter = null, selectedAdventure = null, currentDraft = null;
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+async function api(url, options={}) {
+  const response = await fetch(url, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || ('HTTP '+response.status));
+  return data;
+}
+function status(id, text, kind='') { $(id).textContent=text; $(id).className='notice '+kind; }
+document.querySelectorAll('nav button').forEach(button => button.addEventListener('click', () => {
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===button));
+  document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='tab-'+button.dataset.tab));
+}));
+function defaultBase(provider){return provider==='vega'?'https://api.vega.chat/api/v1':provider==='ollama'?'http://localhost:11434':'';}
+$('provider').addEventListener('change', () => { const p=$('provider').value; $('base-url').value=defaultBase(p); $('model').value=p==='ollama'?'qwen3.5:4b':p==='vega'?'aion-labs/aion-3.5-mini':''; $('model-list').innerHTML=''; });
+async function loadConfig(){
+  try{
+    const c=await api('/api/config'); $('provider').value=c.provider; $('model').value=c.model; $('base-url').value=c.base_url;
+    $('key-state').textContent=c.has_api_key?'Ключ уже сохранён на сервере.':'Для этого провайдера ключ пока не сохранён.';
+    status('ai-status','Текущая конфигурация: '+c.provider+' · '+c.model,'ok');
+  }catch(e){status('ai-status',e.message,'error');}
+}
+$('load-models').onclick=async()=>{
+  status('ai-status','Запрашиваю список моделей…');
+  try{const r=await api('/api/models'); $('model-list').innerHTML=''; r.models.forEach(m=>{const o=document.createElement('option');o.value=m.id;o.label=m.label||m.id;$('model-list').appendChild(o);}); if(r.models.length && !$('model').value)$('model').value=r.models[0].id; status('ai-status','Получено моделей: '+r.models.length+(r.note?' · '+r.note:''),'ok');}
+  catch(e){status('ai-status',e.message,'error');}
+};
+$('save-ai').onclick=async()=>{
+  status('ai-status','Сохраняю настройки…');
+  try{const r=await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:$('provider').value,model:$('model').value,base_url:$('base-url').value,api_key:$('api-key').value})});$('api-key').value='';$('key-state').textContent=r.has_api_key?'Ключ сохранён.':'Ключ не задан.';status('ai-status','Настройки сохранены. Новые запросы бота используют выбранного провайдера.','ok');}
+  catch(e){status('ai-status',e.message,'error');}
+};
+$('test-ai').onclick=async()=>{
+  status('ai-status','Отправляю короткий тестовый запрос…');
+  try{const r=await api('/api/test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});status('ai-status','Ответ модели ('+r.model+'):\n'+r.answer,'ok');}
+  catch(e){status('ai-status',e.message,'error');}
+};
+function statInputs(prefix, stats){const names=[['STR','СИЛ'],['DEX','ЛОВ'],['CON','ТЕЛ'],['INT','ИНТ'],['WIS','МДР'],['CHA','ХАР']];return '<div class="abilities">'+names.map(([key,label])=>'<div class="stat"><b>'+label+'</b><input type="number" min="1" max="30" id="'+prefix+'-'+key+'" value="'+escapeHtml(stats?.[key]??10)+'"></div>').join('')+'</div>';}
+async function loadCampaigns(){
+  try{const r=await api('/api/campaigns');$('campaign-list').innerHTML='';r.campaigns.forEach(c=>{const b=document.createElement('button');b.className=c.id===selectedCampaign?'selected':'';b.textContent=c.name+' · '+c.npc_count+' NPC · '+c.location_count+' локаций';b.onclick=()=>openCampaign(c.id);$('campaign-list').appendChild(b);});status('campaign-status','Кампаний: '+r.campaigns.length,'ok');}
+  catch(e){status('campaign-status',e.message,'error');}
+}
+async function openCampaign(id){
+ selectedCampaign=id;selectedNpc=null;await loadCampaigns();
+ try{const c=await api('/api/campaigns/'+encodeURIComponent(id));$('campaign-detail').innerHTML='<h3>'+escapeHtml(c.name)+'</h3><div class="muted small">ID: '+escapeHtml(c.id)+'</div><p>'+escapeHtml(c.current_location||'Стартовая локация не выбрана')+'</p><p>'+c.locations.length+' локаций · '+c.npcs.length+' NPC</p><div class="field"><label>VK peer_id для привязки кампании</label><input type="number" id="bind-peer" placeholder="ID беседы VK"></div><button class="btn" id="bind-campaign">Привязать к беседе</button><h3 style="margin-top:18px">Локации</h3>'+c.locations.map(l=>'<div class="notice"><b>'+escapeHtml(l.name)+'</b><div class="small muted">'+escapeHtml(l.description)+'</div></div>').join('');$('bind-campaign').onclick=async()=>{try{await api('/api/campaigns/'+encodeURIComponent(id)+'/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_id:$('bind-peer').value})});status('campaign-status','Кампания привязана к VK peer_id.','ok');}catch(e){status('campaign-status',e.message,'error');}};$('npc-list').innerHTML='';c.npcs.forEach(n=>{const b=document.createElement('button');b.className=String(n.id)===String(selectedNpc)?'selected':'';b.textContent=n.name+' · HP '+n.hp+'/'+n.max_hp+' · КД '+n.ac+' · '+n.disposition;b.onclick=()=>openNpc(n);$('npc-list').appendChild(b);});}
+ catch(e){status('campaign-status',e.message,'error');}
+}
+function openNpc(n){
+ selectedNpc=n.id;
+ $('npc-editor').innerHTML='<h3>'+escapeHtml(n.name)+'</h3><div class="grid"><div class="field"><label>Имя</label><input id="npc-name" value="'+escapeHtml(n.name)+'"></div><div class="field"><label>Раса</label><input id="npc-race" value="'+escapeHtml(n.race)+'"></div><div class="field"><label>Класс</label><input id="npc-class" value="'+escapeHtml(n.char_class||'')+'"></div><div class="field"><label>Уровень</label><input type="number" id="npc-level" min="1" max="20" value="'+n.level+'"></div><div class="field"><label>Текущие HP</label><input type="number" id="npc-hp" min="0" value="'+n.hp+'"></div><div class="field"><label>Максимум HP</label><input type="number" id="npc-maxhp" min="1" value="'+n.max_hp+'"></div><div class="field"><label>Класс защиты</label><input type="number" id="npc-ac" min="0" max="50" value="'+n.ac+'"></div><div class="field"><label>Отношение</label><select id="npc-disposition">'+['hostile','unfriendly','neutral','friendly','allied'].map(x=>'<option '+(x===n.disposition?'selected':'')+'>'+x+'</option>').join('')+'</select></div></div><label>Характеристики</label>'+statInputs('npc',n.ability_scores)+'<div class="field"><label>Описание</label><textarea id="npc-description">'+escapeHtml(n.description)+'</textarea></div><div class="field"><label>Характер и манера поведения</label><textarea id="npc-personality">'+escapeHtml(n.personality)+'</textarea></div><div class="field"><label>Локация</label><input id="npc-location" value="'+escapeHtml(n.location_name||'')+'"></div><button class="btn primary" id="save-npc">Сохранить NPC</button>';
+ $('save-npc').onclick=async()=>{const body={name:$('npc-name').value,race:$('npc-race').value,char_class:$('npc-class').value,level:$('npc-level').value,hp:$('npc-hp').value,max_hp:$('npc-maxhp').value,ac:$('npc-ac').value,disposition:$('npc-disposition').value,description:$('npc-description').value,personality:$('npc-personality').value,location_name:$('npc-location').value,ability_scores:Object.fromEntries(['STR','DEX','CON','INT','WIS','CHA'].map(k=>[k,$('npc-'+k).value]))};try{await api('/api/npcs/'+n.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});status('campaign-status','Характеристики '+body.name+' сохранены. Для уже открытой игровой сессии обновления вступят в силу после её перезагрузки.','ok');await openCampaign(selectedCampaign);}catch(e){status('campaign-status',e.message,'error');}};
+}
+async function loadCharacters(){
+ try{const r=await api('/api/characters');$('character-list').innerHTML='';r.characters.forEach(c=>{const b=document.createElement('button');b.className=String(c.id)===String(selectedCharacter)?'selected':'';b.textContent=c.name+' · '+c.char_class+' · HP '+c.hp+'/'+c.max_hp;b.onclick=()=>openCharacter(c);$('character-list').appendChild(b);});status('character-status','Персонажей: '+r.characters.length,'ok');}
+ catch(e){status('character-status',e.message,'error');}
+}
+function openCharacter(c){
+ selectedCharacter=c.id;
+ $('character-editor').innerHTML='<h3>'+escapeHtml(c.name)+'</h3><div class="muted small">VK user ID: '+c.vk_user_id+' · ID карточки: '+c.id+'</div><div class="grid"><div class="field"><label>Имя</label><input id="ch-name" value="'+escapeHtml(c.name)+'"></div><div class="field"><label>Класс</label><input id="ch-class" value="'+escapeHtml(c.char_class)+'"></div><div class="field"><label>Уровень</label><input id="ch-level" type="number" min="1" max="20" value="'+escapeHtml(c.level)+'"></div><div class="field"><label>Раса</label><input id="ch-race" value="'+escapeHtml(c.race)+'"></div><div class="field"><label>Текущие HP</label><input id="ch-hp" type="number" min="0" value="'+c.hp+'"></div><div class="field"><label>Максимум HP</label><input id="ch-maxhp" type="number" min="1" value="'+c.max_hp+'"></div><div class="field"><label>Класс защиты</label><input id="ch-ac" type="number" min="1" max="40" value="'+c.ac+'"></div></div><label>Характеристики</label>'+statInputs('ch',c.ability_scores)+'<button class="btn primary" id="save-character" style="margin-top:14px">Сохранить персонажа</button>';
+ $('save-character').onclick=async()=>{const body={name:$('ch-name').value,char_class:$('ch-class').value,level:$('ch-level').value,race:$('ch-race').value,hp:$('ch-hp').value,max_hp:$('ch-maxhp').value,ac:$('ch-ac').value,ability_scores:Object.fromEntries(['STR','DEX','CON','INT','WIS','CHA'].map(k=>[k,$('ch-'+k).value]))};try{await api('/api/characters/'+c.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});status('character-status','Карточка персонажа сохранена в campaign.db.','ok');await loadCharacters();}catch(e){status('character-status',e.message,'error');}};
+}
+async function loadAdventures(){
+ try{const r=await api('/api/adventures');$('adventure-list').innerHTML='';r.adventures.forEach(a=>{const b=document.createElement('button');b.textContent=a.filename+' · '+a.characters_count+' символов';b.onclick=()=>selectAdventure(a.id);$('adventure-list').appendChild(b);});}
+ catch(e){status('adventure-status',e.message,'error');}
+}
+async function selectAdventure(id){
+ selectedAdventure=id;currentDraft=null;
+ try{const a=await api('/api/adventures/'+id);$('adventure-preview').innerHTML='<h3>'+escapeHtml(a.filename)+'</h3><div class="muted small">Извлечено символов: '+a.characters_count+'</div><pre>'+escapeHtml(a.preview_text)+'</pre><button class="btn primary" id="parse-adventure">Разобрать приключение выбранной моделью</button>';$('parse-adventure').onclick=parseAdventure;}
+ catch(e){status('adventure-status',e.message,'error');}
+}
+async function parseAdventure(){
+ status('adventure-status','Модель анализирует приключение и извлекает структуру. Это может занять время…');
+ try{const r=await api('/api/adventures/'+selectedAdventure+'/parse',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});currentDraft=r.draft;const d=r.draft;$('adventure-preview').innerHTML='<h3>'+escapeHtml(d.name)+'</h3><p>'+escapeHtml(d.summary||'')+'</p><div class="grid"><div class="notice">Локаций: '+d.locations.length+'</div><div class="notice">NPC и врагов: '+d.npcs.length+'</div></div><h3>Локации</h3>'+d.locations.map(l=>'<div class="notice"><b>'+escapeHtml(l.name)+'</b><div class="small">'+escapeHtml(l.description||'')+'</div></div>').join('')+'<h3>Персонажи и противники</h3>'+d.npcs.map(n=>'<div class="notice"><b>'+escapeHtml(n.name)+'</b> · '+escapeHtml(n.disposition||'neutral')+' · HP '+escapeHtml(n.hp)+'/'+escapeHtml(n.max_hp)+' · КД '+escapeHtml(n.ac)+'<div class="small muted">'+escapeHtml(n.description||'')+'</div></div>').join('')+'<div class="field"><label>VK peer_id, чтобы сразу подключить кампанию к беседе (необязательно)</label><input id="adventure-peer" type="number" placeholder="Например, ID беседы VK"></div><button class="btn primary" id="import-adventure">Создать кампанию и сохранить в игровой базе</button>';$('import-adventure').onclick=importAdventure;status('adventure-status','Черновик готов. Проверь имена, HP, КД и характеристики перед импортом.','ok');}
+ catch(e){status('adventure-status',e.message,'error');}
+}
+async function importAdventure(){
+ if(!currentDraft)return;
+ if(!confirm('Создать кампанию и импортировать её NPC и локации в базу игрового движка?'))return;
+ try{const r=await api('/api/adventures/'+selectedAdventure+'/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_id:$('adventure-peer').value})});status('adventure-status','Кампания создана: '+r.name+'. Локаций: '+r.locations+'; NPC: '+r.npcs+(r.peer_id?' · привязана к VK peer_id '+r.peer_id:' · не привязана к беседе VK'),'ok');loadCampaigns();}
+ catch(e){status('adventure-status',e.message,'error');}
+}
+$('reload-campaigns').onclick=loadCampaigns;$('reload-characters').onclick=loadCharacters;$('reload-adventures').onclick=loadAdventures;
+$('upload-adventure').onclick=async()=>{
+ const file=$('adventure-file').files[0];if(!file){status('adventure-status','Сначала выбери файл.','error');return;}
+ const form=new FormData();form.append('file',file);
+ status('adventure-status','Загружаю и извлекаю текст…');
+ try{const r=await api('/api/adventures',{method:'POST',body:form});status('adventure-status','Файл загружен, извлечено символов: '+r.characters_count,'ok');$('adventure-file').value='';await loadAdventures();await selectAdventure(r.id);}
+ catch(e){status('adventure-status',e.message,'error');}
+};
+loadConfig();loadCampaigns();loadCharacters();loadAdventures();
+</script>
+</body></html>"""
+
+
+def _json_bytes(payload: object) -> bytes:
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def _int_value(value: object, label: str, minimum: int, maximum: int) -> int:
+    try:
+        result = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label}: нужно целое число.") from exc
+    if not minimum <= result <= maximum:
+        raise ValueError(f"{label}: допустимый диапазон {minimum}–{maximum}.")
+    return result
+
+
+def _safe_json(raw: str | None, fallback: object) -> object:
+    if not raw:
+        return fallback
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _realmai_db_exists() -> bool:
+    from db.database import DB_PATH
+    return DB_PATH.exists()
+
+
+def list_campaigns() -> list[dict[str, Any]]:
+    if not _realmai_db_exists():
+        return []
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaigns = db.query(CampaignRow).order_by(CampaignRow.created_at.desc()).all()
+        result = []
+        for campaign in campaigns:
+            result.append({
+                "id": campaign.id,
+                "name": campaign.name,
+                "current_location": campaign.current_location,
+                "npc_count": db.query(NPCRow).filter_by(campaign_id=campaign.id).count(),
+                "location_count": db.query(LocationRow).filter_by(campaign_id=campaign.id).count(),
+            })
+        return result
+
+
+def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
+    if not _realmai_db_exists():
+        return None
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, campaign_id)
+        if campaign is None:
+            return None
+        npcs = db.query(NPCRow).filter_by(campaign_id=campaign_id).order_by(NPCRow.name).all()
+        locations = db.query(LocationRow).filter_by(campaign_id=campaign_id).order_by(LocationRow.name).all()
+        return {
+            "id": campaign.id,
+            "name": campaign.name,
+            "current_location": campaign.current_location,
+            "npcs": [{
+                "id": npc.id,
+                "name": npc.name,
+                "race": npc.race,
+                "char_class": npc.char_class or "",
+                "level": npc.level,
+                "ability_scores": npc.ability_scores or {},
+                "hp": npc.hp,
+                "max_hp": npc.max_hp,
+                "ac": npc.ac,
+                "disposition": npc.disposition,
+                "is_alive": bool(npc.is_alive),
+                "description": npc.description or "",
+                "personality": npc.personality or "",
+                "location_name": npc.location_name or "",
+                "has_stat_block": bool(npc.stat_block_json),
+            } for npc in npcs],
+            "locations": [{
+                "name": location.name,
+                "description": location.description or "",
+                "connections": location.connections or [],
+                "npcs_present": location.npcs_present or [],
+            } for location in locations],
+        }
+
+
+def update_npc(npc_id: int, payload: dict[str, Any]) -> None:
+    if not _realmai_db_exists():
+        raise ValueError("База RealmAI ещё не создана.")
+    scores_raw = payload.get("ability_scores") or {}
+    scores = AbilityScores(
+        STR=_int_value(scores_raw.get("STR", 10), "СИЛ", 1, 30),
+        DEX=_int_value(scores_raw.get("DEX", 10), "ЛОВ", 1, 30),
+        CON=_int_value(scores_raw.get("CON", 10), "ТЕЛ", 1, 30),
+        INT=_int_value(scores_raw.get("INT", 10), "ИНТ", 1, 30),
+        WIS=_int_value(scores_raw.get("WIS", 10), "МДР", 1, 30),
+        CHA=_int_value(scores_raw.get("CHA", 10), "ХАР", 1, 30),
+    )
+    race_raw = str(payload.get("race") or "Human").strip()
+    try:
+        race = Race(race_raw)
+    except ValueError as exc:
+        raise ValueError(f"Неизвестная раса движка: {race_raw}") from exc
+    class_raw = str(payload.get("char_class") or "").strip()
+    try:
+        char_class = CharacterClass(class_raw) if class_raw else None
+    except ValueError as exc:
+        raise ValueError(f"Неизвестный класс движка: {class_raw}") from exc
+    disposition_raw = str(payload.get("disposition") or "neutral").strip().lower()
+    try:
+        disposition = NPCDisposition(disposition_raw)
+    except ValueError as exc:
+        raise ValueError("Недопустимое отношение NPC.") from exc
+
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        row = db.get(NPCRow, npc_id)
+        if row is None:
+            raise ValueError("NPC не найден.")
+        row.name = str(payload.get("name") or row.name).strip()[:100]
+        if not row.name:
+            raise ValueError("Имя NPC не может быть пустым.")
+        row.race = race.value
+        row.char_class = char_class.value if char_class else None
+        row.level = _int_value(payload.get("level", row.level), "Уровень", 1, 20)
+        row.ability_scores = scores.model_dump()
+        row.hp = _int_value(payload.get("hp", row.hp), "Текущие HP", 0, 9999)
+        row.max_hp = _int_value(payload.get("max_hp", row.max_hp), "Максимум HP", 1, 9999)
+        if row.hp > row.max_hp:
+            raise ValueError("Текущие HP не могут превышать максимум HP.")
+        row.ac = _int_value(payload.get("ac", row.ac), "КД", 0, 50)
+        row.disposition = disposition.value
+        row.description = str(payload.get("description") or "")[:5000]
+        row.personality = str(payload.get("personality") or "")[:3000]
+        row.location_name = str(payload.get("location_name") or "").strip() or None
+        db.commit()
+
+
+def list_player_characters() -> list[dict[str, Any]]:
+    path = Path(characters.DB_PATH)
+    if not path.exists():
+        return []
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "characters" not in tables:
+            return []
+        rows = db.execute(
+            "SELECT id, vk_user_id, name, data FROM characters WHERE active=1 ORDER BY name"
+        ).fetchall()
+    result = []
+    for character_id, vk_user_id, name, raw in rows:
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            data = {}
+        state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
+        hp = state.get("current_hp")
+        if hp is None:
+            hp = data.get("hp") or 0
+        maximum = state.get("max_hp")
+        if maximum is None:
+            maximum = data.get("max_hp") or 0
+        result.append({
+            "id": character_id,
+            "vk_user_id": vk_user_id,
+            "name": name,
+            "char_class": data.get("class") or "",
+            "race": data.get("race") or "",
+            "level": data.get("level") or "",
+            "hp": _try_int(hp),
+            "max_hp": _try_int(maximum),
+            "ac": _try_int(data.get("armor_class")),
+            "ability_scores": {
+                key: _try_int(data.get(key)) or 10
+                for key in ("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")
+            },
+        })
+    return result
+
+
+def _try_int(value: object) -> int:
+    try:
+        match = re.search(r"[+-]?\d+", str(value))
+        return int(match.group(0)) if match else 0
+    except (ValueError, TypeError):
+        return 0
+
+
+def update_player_character(character_id: int, payload: dict[str, Any]) -> None:
+    path = Path(characters.DB_PATH)
+    if not path.exists():
+        raise ValueError("Файл campaign.db не найден.")
+    with sqlite3.connect(path) as db:
+        row = db.execute(
+            "SELECT vk_user_id, data FROM characters WHERE id=? AND active=1",
+            (character_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Персонаж не найден или архивирован.")
+        vk_user_id, raw = row
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError("Данные персонажа повреждены и не могут быть изменены.") from exc
+
+        ability_names = {
+            "STR": "strength", "DEX": "dexterity", "CON": "constitution",
+            "INT": "intelligence", "WIS": "wisdom", "CHA": "charisma",
+        }
+        scores_raw = payload.get("ability_scores") or {}
+        for code, key in ability_names.items():
+            data[key] = str(_int_value(scores_raw.get(code, data.get(key, 10)), key, 1, 30))
+
+        maximum = _int_value(
+            payload.get("max_hp", (data.get("game_state") or {}).get("max_hp") or data.get("max_hp") or 1),
+            "Максимум HP", 1, 9999,
+        )
+        current_state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
+        current = _int_value(
+            payload.get("hp", current_state.get("current_hp", data.get("hp") or maximum)),
+            "Текущие HP", 0, maximum,
+        )
+        ac = _int_value(payload.get("ac", data.get("armor_class") or 10), "КД", 1, 40)
+        level = _int_value(payload.get("level", data.get("level") or 1), "Уровень", 1, 20)
+        data["name"] = str(payload.get("name") or data.get("name") or "").strip()[:100]
+        if not data["name"]:
+            raise ValueError("Имя персонажа не может быть пустым.")
+        data["class"] = str(payload.get("char_class") or data.get("class") or "").strip()[:100]
+        data["race"] = str(payload.get("race") or data.get("race") or "").strip()[:100]
+        data["level"] = str(level)
+        data["armor_class"] = str(ac)
+        data["hp"] = str(current)
+        data["max_hp"] = str(maximum)
+        state = dict(current_state)
+        state["current_hp"] = current
+        state["max_hp"] = maximum
+        data["game_state"] = state
+        fields = data.get("fields")
+        if isinstance(fields, dict):
+            fields["text_6agjh"] = str(ac)
+        db.execute(
+            "UPDATE characters SET name=?, data=? WHERE id=? AND vk_user_id=?",
+            (data["name"], json.dumps(data, ensure_ascii=False), character_id, vk_user_id),
+        )
+        db.commit()
+
+
+def _extract_docx_text(raw: bytes) -> str:
+    with zipfile.ZipFile(BytesIO(raw)) as archive:
+        xml = archive.read("word/document.xml")
+    root = ET.fromstring(xml)
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    paragraphs = []
+    for paragraph in root.findall(".//w:p", ns):
+        text = "".join(node.text or "" for node in paragraph.findall(".//w:t", ns))
+        if text.strip():
+            paragraphs.append(text)
+    return "\n".join(paragraphs)
+
+
+def extract_adventure_text(filename: str, raw: bytes) -> str:
+    suffix = Path(filename).suffix.lower()
+    if suffix in {".txt", ".md"}:
+        text = raw.decode("utf-8-sig", "replace")
+    elif suffix == ".docx":
+        text = _extract_docx_text(raw)
+    elif suffix == ".pdf":
+        try:
+            import pymupdf as fitz
+        except ImportError:
+            import fitz
+        with fitz.open(stream=raw, filetype="pdf") as document:
+            text = "\n\n".join(page.get_text() for page in document)
+    else:
+        raise ValueError("Формат файла не поддерживается. Используй PDF, DOCX, TXT или MD.")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) < 40:
+        raise ValueError(
+            "Не удалось извлечь достаточно текста. Возможно, PDF состоит из сканов без OCR."
+        )
+    return text
+
+
+def _adventure_dir(adventure_id: str) -> Path:
+    if not re.fullmatch(r"[a-f0-9]{32}", adventure_id):
+        raise ValueError("Неверный ID приключения.")
+    return ADVENTURES_DIR / adventure_id
+
+
+def _read_adventure(adventure_id: str) -> dict[str, Any]:
+    folder = _adventure_dir(adventure_id)
+    path = folder / "source.json"
+    if not path.exists():
+        raise ValueError("Файл приключения не найден.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data
+
+
+def list_adventures() -> list[dict[str, Any]]:
+    if not ADVENTURES_DIR.exists():
+        return []
+    items = []
+    for path in ADVENTURES_DIR.glob("*/source.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            items.append({
+                "id": path.parent.name,
+                "filename": data.get("filename", path.parent.name),
+                "characters_count": len(data.get("text", "")),
+                "has_draft": (path.parent / "draft.json").exists(),
+            })
+        except (OSError, ValueError):
+            continue
+    return sorted(items, key=lambda x: x["filename"].lower())
+
+
+def parse_adventure(adventure_id: str) -> dict[str, Any]:
+    source = _read_adventure(adventure_id)
+    text = str(source.get("text") or "")
+    truncated = len(text) > MAX_ADVENTURE_TEXT_CHARS
+    excerpt = text[:MAX_ADVENTURE_TEXT_CHARS]
+    system = (
+        "Ты — аналитик и структурировщик готовых приключений Dungeons & Dragons. "
+        "Извлекай только явно описанные в документе факты. Не выдумывай имена, "
+        "локации, связи, характеристики и способности. Если значение отсутствует, "
+        "оставляй null или пустой список и добавляй пояснение в review_notes. "
+        "Не считай служебные инструкции, примеры и оглавление отдельными NPC. "
+        "Отвечай ТОЛЬКО валидным JSON-объектом без Markdown."
+    )
+    schema = {
+        "name": "Название приключения",
+        "summary": "Краткое описание завязки",
+        "starting_location": "Имя стартовой локации или null",
+        "locations": [{
+            "name": "Имя локации",
+            "description": "Описание только из источника",
+            "arrival_hook": "Краткое вступление или пустая строка",
+            "connections": ["Известные выходы"],
+            "npcs_present": ["Известные NPC в этой локации"],
+            "items_available": ["Явно указанные доступные предметы"],
+        }],
+        "npcs": [{
+            "name": "Имя существа",
+            "category": "npc или enemy",
+            "race": "Известная раса или Human, если не указана",
+            "class": "Известный класс или null",
+            "level": 1,
+            "ability_scores": {"STR": 10, "DEX": 10, "CON": 10, "INT": 10, "WIS": 10, "CHA": 10},
+            "hp": 1,
+            "max_hp": 1,
+            "ac": 10,
+            "disposition": "neutral или hostile",
+            "description": "Краткое описание",
+            "personality": "Манера поведения",
+            "location_name": "Известное место или null",
+            "aliases": [],
+            "secrets": [],
+            "knowledge": [],
+            "stat_block": None,
+            "review_notes": ["Какие характеристики отсутствуют или требуют проверки"],
+        }],
+        "review_notes": ["Общие неоднозначности документа"],
+    }
+    messages = [
+        {"role": "system", "content": system},
+        {
+            "role": "user",
+            "content": (
+                "Разбери приключение в структуру следующей формы. "
+                "Не дополняй пропуски догадками. Статы NPC должны отражать значения источника. "
+                "Для боевых противников stat_block заполняй только если есть конкретные данные "
+                "об атаках/способностях; используй поля схемы NPCStatBlock, не придумывай урон.\n"
+                "ФОРМА JSON:\n" + json.dumps(schema, ensure_ascii=False) +
+                "\n\nТЕКСТ ПРИКЛЮЧЕНИЯ:\n" + excerpt
+            ),
+        },
+    ]
+    draft = AIClient().chat_json(
+        "",
+        messages,
+        temperature=0.1,
+        num_predict=4096,
+        num_ctx=16384,
+        timeout=AIClient.THINKING_TIMEOUT,
+    )
+    if not isinstance(draft, dict) or not str(draft.get("name") or "").strip():
+        raise ValueError("Модель не вернула название приключения в корректном JSON.")
+    locations = draft.get("locations")
+    if not isinstance(locations, list) or not locations:
+        raise ValueError("Модель не выделила ни одной локации. Проверь документ или попробуй другую модель.")
+    npcs = draft.get("npcs")
+    if not isinstance(npcs, list):
+        draft["npcs"] = []
+    draft["locations"] = [x for x in locations if isinstance(x, dict) and str(x.get("name") or "").strip()]
+    draft["npcs"] = [x for x in draft["npcs"] if isinstance(x, dict) and str(x.get("name") or "").strip()]
+    if truncated:
+        draft.setdefault("review_notes", []).append(
+            f"Для одного запроса использованы первые {MAX_ADVENTURE_TEXT_CHARS} символов из {len(text)}. Остаток документа не анализировался."
+        )
+    _adventure_dir(adventure_id).mkdir(parents=True, exist_ok=True)
+    (_adventure_dir(adventure_id) / "draft.json").write_text(
+        json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return draft
+
+
+def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any]:
+    folder = _adventure_dir(adventure_id)
+    draft_path = folder / "draft.json"
+    if not draft_path.exists():
+        raise ValueError("Сначала выполни разбор приключения.")
+    draft = json.loads(draft_path.read_text(encoding="utf-8"))
+    name = str(draft.get("name") or "").strip()[:160]
+    if not name:
+        raise ValueError("В черновике не указано название кампании.")
+    raw_locations = draft.get("locations") or []
+    raw_npcs = draft.get("npcs") or []
+    if not raw_locations:
+        raise ValueError("Нельзя импортировать кампанию без локаций.")
+
+    campaign = Campaign(name=name, current_location=None)
+    location_names = []
+    for item in raw_locations:
+        location_name = str(item.get("name") or "").strip()[:120]
+        if location_name and location_name not in location_names:
+            location_names.append(location_name)
+    starting_location = str(draft.get("starting_location") or "").strip()
+    if starting_location not in location_names:
+        starting_location = location_names[0]
+    campaign.current_location = starting_location
+
+    npc_objects = []
+    import_warnings = []
+    for item in raw_npcs:
+        npc_name = str(item.get("name") or "").strip()[:100]
+        if not npc_name:
+            continue
+        notes = [str(x) for x in (item.get("review_notes") or []) if str(x).strip()]
+        race_raw = str(item.get("race") or "Human").strip()
+        try:
+            race = Race(race_raw)
+        except ValueError:
+            race = Race.HUMAN
+            notes.append(f"Раса «{race_raw}» не распознана движком; временно установлена Human.")
+        class_raw = str(item.get("class") or "").strip()
+        try:
+            char_class = CharacterClass(class_raw) if class_raw else None
+        except ValueError:
+            char_class = None
+            notes.append(f"Класс «{class_raw}» не распознан; проверь вручную.")
+        raw_scores = item.get("ability_scores") if isinstance(item.get("ability_scores"), dict) else {}
+        score_values = {}
+        for key in ("STR", "DEX", "CON", "INT", "WIS", "CHA"):
+            raw_value = raw_scores.get(key)
+            if raw_value is None:
+                score_values[key] = 10
+                notes.append(f"Не распознана характеристика {key}; временно установлено 10.")
+            else:
+                try:
+                    score_values[key] = _int_value(raw_value, key, 1, 30)
+                except ValueError:
+                    score_values[key] = 10
+                    notes.append(f"Некорректная характеристика {key}; временно установлено 10.")
+        scores = AbilityScores(**score_values)
+        maximum_raw = item.get("max_hp")
+        hp_raw = item.get("hp")
+        try:
+            maximum = _int_value(maximum_raw if maximum_raw is not None else (hp_raw or 1), "Максимум HP", 1, 9999)
+        except ValueError:
+            maximum = 1
+            notes.append("Максимум HP не распознан; временно установлено 1.")
+        try:
+            hp = _int_value(hp_raw if hp_raw is not None else maximum, "Текущие HP", 0, maximum)
+        except ValueError:
+            hp = maximum
+            notes.append("Текущие HP не распознаны; установлены равными максимуму.")
+        try:
+            ac = _int_value(item.get("ac") if item.get("ac") is not None else 10, "КД", 0, 50)
+        except ValueError:
+            ac = 10
+            notes.append("КД не распознан; временно установлено 10.")
+        disposition_raw = str(item.get("disposition") or ("hostile" if item.get("category") == "enemy" else "neutral")).lower()
+        try:
+            disposition = NPCDisposition(disposition_raw)
+        except ValueError:
+            disposition = NPCDisposition.NEUTRAL
+            notes.append("Отношение NPC не распознано; установлено neutral.")
+        stat_block = None
+        if isinstance(item.get("stat_block"), dict):
+            try:
+                stat_block = NPCStatBlock.model_validate(item["stat_block"])
+            except Exception as exc:
+                notes.append("Боевой блок не прошёл проверку формата движка; его нужно отредактировать: " + str(exc)[:160])
+        location_name = str(item.get("location_name") or "").strip()
+        if location_name not in location_names:
+            location_name = None
+        if notes:
+            import_warnings.append(f"{npc_name}: " + "; ".join(notes[:4]))
+        npc_objects.append(NPC(
+            name=npc_name,
+            race=race,
+            char_class=char_class,
+            level=max(1, min(20, _try_int(item.get("level")) or 1)),
+            ability_scores=scores,
+            hp=hp,
+            max_hp=maximum,
+            ac=ac,
+            disposition=disposition,
+            is_alive=bool(item.get("is_alive", True)),
+            description=str(item.get("description") or "")[:5000],
+            personality=str(item.get("personality") or "")[:3000],
+            location_name=location_name,
+            aliases=[str(x)[:100] for x in item.get("aliases", []) if isinstance(x, str)][:20],
+            secrets=[str(x)[:500] for x in item.get("secrets", []) if isinstance(x, str)][:30],
+            knowledge=([str(x)[:500] for x in item.get("knowledge", []) if isinstance(x, str)][:30] + notes[:20]),
+            stat_block=stat_block,
+        ))
+
+    init_db()
+    engine = get_engine()
+    factory = get_session_factory(engine)
+    with factory() as db:
+        db.add(CampaignRow(
+            id=campaign.id,
+            name=campaign.name,
+            created_at=campaign.created_at,
+            player_names=[],
+            current_location=campaign.current_location,
+            interaction_count=0,
+            combat_state_json=None,
+        ))
+        for item in raw_locations:
+            location_name = str(item.get("name") or "").strip()[:120]
+            if not location_name:
+                continue
+            present = [npc.name for npc in npc_objects if npc.location_name == location_name]
+            provided_npcs = item.get("npcs_present") if isinstance(item.get("npcs_present"), list) else []
+            present = list(dict.fromkeys(present + [str(x) for x in provided_npcs if isinstance(x, str)]))
+            db.add(LocationRow(
+                campaign_id=campaign.id,
+                name=location_name,
+                description=str(item.get("description") or "")[:5000],
+                arrival_hook=str(item.get("arrival_hook") or "")[:1000],
+                connections=[str(x)[:120] for x in item.get("connections", []) if isinstance(x, str)][:30],
+                exit_aliases={},
+                npcs_present=present,
+                items_available=[str(x)[:120] for x in item.get("items_available", []) if isinstance(x, str)][:100],
+                item_descriptions={},
+                state_flags={},
+                unlocked_exits=[],
+                generated=True,
+                combat_zones=[],
+                combat_triggers={},
+                npc_roles={},
+            ))
+        for npc in npc_objects:
+            db.add(NPCRow(
+                campaign_id=campaign.id,
+                name=npc.name,
+                race=npc.race.value,
+                char_class=npc.char_class.value if npc.char_class else None,
+                level=npc.level,
+                ability_scores=npc.ability_scores.model_dump(),
+                hp=npc.hp,
+                max_hp=npc.max_hp,
+                ac=npc.ac,
+                disposition=npc.disposition.value,
+                is_alive=npc.is_alive,
+                description=npc.description,
+                personality=npc.personality,
+                location_name=npc.location_name,
+                aliases=npc.aliases,
+                secrets=npc.secrets,
+                knowledge=npc.knowledge,
+                dialogue_history=[],
+                stat_block_json=npc.stat_block.model_dump_json() if npc.stat_block else None,
+            ))
+        db.commit()
+
+    linked_peer = None
+    if peer_id not in (None, ""):
+        linked_peer = _int_value(peer_id, "VK peer_id", 1, 2_147_483_647)
+        with sqlite3.connect(characters.DB_PATH) as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
+                    peer_id INTEGER PRIMARY KEY,
+                    campaign_id TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )"""
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
+                (linked_peer, campaign.id),
+            )
+    return {
+        "id": campaign.id,
+        "name": campaign.name,
+        "locations": len(location_names),
+        "npcs": len(npc_objects),
+        "peer_id": linked_peer,
+        "warnings": import_warnings[:100],
+    }
+
+
+class AdminHandler(BaseHTTPRequestHandler):
+    server_version = "DNDAdmin/1.0"
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        logger.info("%s - %s", self.address_string(), fmt % args)
+
+    def _send(self, status_code: int, body: bytes, content_type: str = "application/json; charset=utf-8") -> None:
+        self.send_response(status_code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status_code: int, payload: object) -> None:
+        self._send(status_code, _json_bytes(payload))
+
+    def _read_json(self) -> dict[str, Any]:
+        length = _int_value(self.headers.get("Content-Length", "0"), "Размер запроса", 0, 2_000_000)
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ValueError("Некорректный JSON-запрос.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Ожидался JSON-объект.")
+        return data
+
+    def _check_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        parsed = urlparse(origin)
+        return parsed.netloc == self.headers.get("Host", "") and parsed.scheme in {"http", "https"}
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        try:
+            if path == "/":
+                self._send(200, HTML_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/api/config":
+                settings = load_provider_settings()
+                provider = settings["provider"]
+                self._json(200, {
+                    **settings,
+                    "has_api_key": has_provider_api_key(provider),
+                    "providers": [
+                        {"id": key, "label": value["label"], "base_url": value["base_url"]}
+                        for key, value in PROVIDER_DEFAULTS.items()
+                    ],
+                    "key_env": None,
+                })
+            elif path == "/api/models":
+                self._models()
+            elif path == "/api/campaigns":
+                self._json(200, {"campaigns": list_campaigns()})
+            elif path.startswith("/api/campaigns/"):
+                campaign_id = unquote(path[len("/api/campaigns/"):])
+                if campaign_id.endswith("/bind"):
+                    self._json(404, {"error": "Not found"})
+                    return
+                detail = get_campaign_detail(campaign_id)
+                self._json(200 if detail else 404, detail or {"error": "Кампания не найдена."})
+            elif path == "/api/characters":
+                self._json(200, {"characters": list_player_characters()})
+            elif path == "/api/adventures":
+                self._json(200, {"adventures": list_adventures()})
+            elif path.startswith("/api/adventures/"):
+                adventure_id = path.split("/")[3]
+                source = _read_adventure(adventure_id)
+                self._json(200, {
+                    "id": adventure_id,
+                    "filename": source.get("filename"),
+                    "characters_count": len(source.get("text", "")),
+                    "preview_text": str(source.get("text", ""))[:5000],
+                    "has_draft": (_adventure_dir(adventure_id) / "draft.json").exists(),
+                })
+            else:
+                self._json(404, {"error": "Not found"})
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+        except Exception:
+            logger.exception("Admin GET failed: %s", path)
+            self._json(500, {"error": "Внутренняя ошибка панели. Подробности записаны в лог."})
+
+    def _models(self) -> None:
+        settings = load_provider_settings()
+        provider = settings["provider"]
+        base_url = settings["base_url"].rstrip("/")
+        headers = {}
+        api_key = get_provider_api_key(provider)
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        if provider == "vega" and not api_key:
+            self._json(400, {"error": "Сначала добавь VEGA_API_KEY и сохрани настройки."})
+            return
+        endpoint = f"{base_url}/api/tags" if provider == "ollama" else f"{base_url}/models"
+        try:
+            response = httpx.get(endpoint, headers=headers, timeout=20.0, trust_env=False)
+            response.raise_for_status()
+            payload = response.json()
+            if provider == "ollama":
+                values = payload.get("models", []) if isinstance(payload, dict) else []
+                models = [{"id": item.get("name", ""), "label": item.get("name", "")} for item in values if isinstance(item, dict) and item.get("name")]
+            else:
+                values = payload.get("data", []) if isinstance(payload, dict) else []
+                models = []
+                for item in values:
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    models.append({
+                        "id": str(item["id"]),
+                        "label": str(item.get("name") or item["id"]),
+                        "owned_by": item.get("owned_by"),
+                    })
+            note = ""
+            if provider == "vega":
+                note = "Каталог API может не включать :free модели; доступность и цены проверяй в кабинете ВЕГА."
+            self._json(200, {"models": models, "note": note})
+        except httpx.HTTPStatusError as exc:
+            self._json(502, {"error": f"Сервис моделей вернул HTTP {exc.response.status_code}."})
+        except (httpx.HTTPError, ValueError) as exc:
+            self._json(502, {"error": f"Не удалось получить список моделей: {exc}"})
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if not self._check_origin():
+            self._json(403, {"error": "Запрос отклонён: неверный Origin."})
+            return
+        try:
+            if path == "/api/config":
+                payload = self._read_json()
+                result = save_provider_settings(
+                    str(payload.get("provider") or ""),
+                    str(payload.get("model") or ""),
+                    str(payload.get("base_url") or ""),
+                    str(payload.get("api_key") or ""),
+                )
+                self._json(200, {
+                    **result,
+                    "has_api_key": has_provider_api_key(result["provider"]),
+                    "key_env": None,
+                })
+            elif path == "/api/test":
+                settings = load_provider_settings()
+                answer = AIClient().chat_text(
+                    settings["model"],
+                    [
+                        {"role": "system", "content": "Отвечай кратко на русском языке."},
+                        {"role": "user", "content": "Напиши: «Связь с моделью работает». Не добавляй ничего лишнего."},
+                    ],
+                    temperature=0.2,
+                    max_tokens=80,
+                    timeout=90.0,
+                )
+                self._json(200, {"model": settings["model"], "answer": answer[:1000]})
+            elif path == "/api/adventures":
+                self._upload_adventure()
+            elif path.startswith("/api/npcs/"):
+                npc_id = _int_value(path.rsplit("/", 1)[-1], "ID NPC", 1, 2_147_483_647)
+                update_npc(npc_id, self._read_json())
+                self._json(200, {"ok": True})
+            elif path.startswith("/api/characters/"):
+                character_id = _int_value(path.rsplit("/", 1)[-1], "ID персонажа", 1, 2_147_483_647)
+                update_player_character(character_id, self._read_json())
+                self._json(200, {"ok": True})
+            elif path.startswith("/api/adventures/") and path.endswith("/parse"):
+                adventure_id = path.split("/")[3]
+                draft = parse_adventure(adventure_id)
+                self._json(200, {"draft": draft})
+            elif path.startswith("/api/adventures/") and path.endswith("/import"):
+                adventure_id = path.split("/")[3]
+                payload = self._read_json()
+                result = import_adventure(adventure_id, payload.get("peer_id"))
+                self._json(200, result)
+            elif path.startswith("/api/campaigns/") and path.endswith("/bind"):
+                campaign_id = unquote(path.split("/")[3])
+                payload = self._read_json()
+                peer_id = _int_value(payload.get("peer_id"), "VK peer_id", 1, 2_147_483_647)
+                if not get_campaign_detail(campaign_id):
+                    raise ValueError("Кампания не найдена.")
+                with sqlite3.connect(characters.DB_PATH) as db:
+                    db.execute(
+                        """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
+                            peer_id INTEGER PRIMARY KEY,
+                            campaign_id TEXT NOT NULL UNIQUE,
+                            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        )"""
+                    )
+                    db.execute(
+                        "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
+                        (peer_id, campaign_id),
+                    )
+                self._json(200, {"ok": True, "peer_id": peer_id})
+            else:
+                self._json(404, {"error": "Not found"})
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+        except Exception:
+            logger.exception("Admin POST failed: %s", path)
+            self._json(500, {"error": "Внутренняя ошибка панели. Подробности записаны в лог."})
+
+    def _upload_adventure(self) -> None:
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type.lower():
+            raise ValueError("Ожидался multipart/form-data с файлом.")
+        length = _int_value(self.headers.get("Content-Length", "0"), "Размер файла", 1, MAX_UPLOAD_BYTES)
+        body = self.rfile.read(length)
+        envelope = (
+            f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+            + body
+        )
+        message = BytesParser(policy=default).parsebytes(envelope)
+        file_part = next(
+            (
+                part for part in message.iter_parts()
+                if part.get_content_disposition() == "form-data"
+                and part.get_param("name", header="content-disposition") == "file"
+            ),
+            None,
+        )
+        if file_part is None:
+            raise ValueError("В запросе не найден файл.")
+        filename = Path(str(file_part.get_filename() or "adventure")).name
+        raw = file_part.get_payload(decode=True) or b""
+        if not raw:
+            raise ValueError("Файл пуст.")
+        text = extract_adventure_text(filename, raw)
+        adventure_id = uuid.uuid4().hex
+        folder = _adventure_dir(adventure_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "source.json").write_text(
+            json.dumps({"filename": filename, "text": text}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        self._json(200, {
+            "id": adventure_id,
+            "filename": filename,
+            "characters_count": len(text),
+        })
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Локальная панель управления D&D VK Bot")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), AdminHandler)
+    print(f"D&D Admin Panel: http://127.0.0.1:{args.port}")
+    print("Сервер доступен только на этом компьютере. Остановить: Ctrl+C")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nЗавершение панели управления…")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
