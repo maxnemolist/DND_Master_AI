@@ -2,6 +2,11 @@ import os
 import json
 import sqlite3
 import hashlib
+import csv
+import io
+import re
+import shutil
+import subprocess
 
 # PyMuPDF 2.x recommends the `pymupdf` import. Keep compatibility with
 # environments that still expose only the historical `fitz` name.
@@ -58,14 +63,217 @@ def init_characters():
         """)
 
 
+_SKILL_LEGACY_FIELDS = {
+    "атлетика": "text_61knsn",
+    "акробатика": "text_69srmm",
+    "ловкость рук": "text_70obrk",
+    "скрытность": "text_71pflk",
+    "восприятие": "text_63uhiv",
+    "выживание": "text_64odvk",
+    "медицина": "text_65hnhb",
+    "проницательность": "text_66djlf",
+    "уход за животными": "text_67cr",
+    "история": "text_55nptn",
+    "природа": "text_56ksru",
+    "расследование": "text_57bjob",
+    "религия": "text_58zoel",
+    "магия": "text_59mfqs",
+    "выступление": "text_74rkfi",
+    "запугивание": "text_75pauh",
+    "обман": "text_76vfsc",
+    "убеждение": "text_77nads",
+}
+
+_SKILL_ABBREVIATIONS = {
+    "акр": "акробатика", "ана": "расследование", "атл": "атлетика",
+    "вос": "восприятие", "выж": "выживание", "дрес": "уход за животными",
+    "зап": "запугивание", "инт": "проницательность", "ист": "история",
+    "леч": "медицина", "лов": "ловкость рук", "обм": "обман",
+    "пред": "выступление", "прир": "природа", "рел": "религия",
+    "скр": "скрытность", "тай": "магия", "убж": "убеждение",
+}
+
+_ABILITY_ALIASES = {
+    "strength": ("text_23ewgq", "сил", "сила", "силы", "strength"),
+    "dexterity": ("text_26ccgh", "лов", "ловкость", "ловкости", "dexterity"),
+    "constitution": ("text_28owjh", "тлс", "тел", "телосложение", "constitution"),
+    "intelligence": ("text_24rqar", "инт", "интеллект", "intelligence"),
+    "wisdom": ("text_25blbj", "муд", "мудрость", "wisdom"),
+    "charisma": ("text_27jhio", "хар", "харизма", "charisma"),
+}
+
+_ABILITY_DISPLAY = {
+    "strength": "СИЛ", "dexterity": "ЛОВ", "constitution": "ТЕЛ",
+    "intelligence": "ИНТ", "wisdom": "МДР", "charisma": "ХАР",
+}
+
+def _normalise_key(value):
+    return re.sub(
+        r"[^a-zа-я0-9]", "",
+        str(value or "").casefold().replace("ё", "е"),
+    )
+
+
+def _field_map(fields):
+    return {_normalise_key(key): str(value).strip() for key, value in (fields or {}).items()}
+
+
+def _field_value(fields, *aliases):
+    mapped = _field_map(fields)
+    for alias in aliases:
+        value = mapped.get(_normalise_key(alias), "")
+        if value:
+            return value
+    return ""
+
+
+def _integer(value, *, minimum=None, maximum=None):
+    match = re.search(r"(?<!\d)[+-]?\s*(\d{1,3})(?!\d)", str(value or ""))
+    if not match:
+        return None
+    raw = match.group(0).replace(" ", "")
+    try:
+        number = int(raw)
+    except ValueError:
+        return None
+    if minimum is not None and number < minimum:
+        return None
+    if maximum is not None and number > maximum:
+        return None
+    return number
+
+
+def _signed_text(value):
+    number = _integer(value, minimum=-99, maximum=999)
+    return str(number) if number is not None else ""
+
+
+def _page_words_to_dict(words):
+    result = []
+    for item in words or []:
+        if isinstance(item, dict):
+            text = str(item.get("text", "")).strip()
+            if not text:
+                continue
+            result.append({
+                "x0": float(item.get("x0", 0)),
+                "y0": float(item.get("y0", 0)),
+                "x1": float(item.get("x1", 0)),
+                "y1": float(item.get("y1", 0)),
+                "text": text,
+            })
+        else:
+            if len(item) < 5:
+                continue
+            text = str(item[4]).strip()
+            if not text:
+                continue
+            result.append({
+                "x0": float(item[0]), "y0": float(item[1]),
+                "x1": float(item[2]), "y1": float(item[3]),
+                "text": text,
+            })
+    return result
+
+
+def _tesseract_page(page, *, psm=6, scale=2.5):
+    """Optional OCR fallback for image-only character sheets.
+
+    Tesseract is an OS dependency, not a mandatory Python dependency. If it is
+    absent, text/form-based PDFs still work normally.
+    """
+    if not shutil.which("tesseract"):
+        return "", []
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    try:
+        result = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", "rus+eng", "--psm", str(psm), "tsv"],
+            input=pix.tobytes("png"),
+            capture_output=True,
+            timeout=45,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "", []
+    if result.returncode != 0:
+        return "", []
+
+    raw = result.stdout.decode("utf-8", "replace")
+    rows = csv.DictReader(io.StringIO(raw), delimiter="\t")
+    words = []
+    lines = {}
+    scale_x = pix.width / max(float(page.rect.width), 1.0)
+    scale_y = pix.height / max(float(page.rect.height), 1.0)
+    for row in rows:
+        if row.get("level") != "5":
+            continue
+        token = str(row.get("text") or "").strip()
+        if not token:
+            continue
+        try:
+            confidence = float(row.get("conf", "-1"))
+            x0, y0 = int(row["left"]), int(row["top"])
+            x1 = x0 + int(row["width"])
+            y1 = y0 + int(row["height"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if confidence < 12:
+            continue
+        words.append({
+            "x0": x0 / scale_x, "y0": y0 / scale_y,
+            "x1": x1 / scale_x, "y1": y1 / scale_y,
+            "text": token,
+        })
+        line_key = (
+            row.get("block_num"), row.get("par_num"), row.get("line_num")
+        )
+        lines.setdefault(line_key, []).append(token)
+    text = "\n".join(" ".join(tokens) for tokens in lines.values())
+    return text, words
+
+
 def extract_pdf(path):
     text_parts = []
     fields = {}
+    pages = []
+    ocr_used = False
+    ocr_unavailable = False
 
     # Always close the PDF handle, including on malformed/encrypted PDFs.
     with fitz.open(path) as document:
-        for page in document:
-            text_parts.append(page.get_text())
+        for page_index, page in enumerate(document):
+            page_text = page.get_text() or ""
+            page_words = _page_words_to_dict(page.get_text("words"))
+            ocr_text = ""
+            ocr_alt_text = ""
+            if len(page_text.strip()) < 50:
+                if shutil.which("tesseract"):
+                    ocr_text, ocr_words = _tesseract_page(page, psm=6)
+                    ocr_used = ocr_used or bool(ocr_text)
+                    if ocr_words:
+                        page_words = ocr_words
+                    # A second segmentation pass improves the dense ability-score
+                    # columns of modern raster exports. It is only needed on page 1.
+                    if page_index == 0:
+                        ocr_alt_text, _ = _tesseract_page(page, psm=4)
+                        ocr_used = ocr_used or bool(ocr_alt_text)
+                else:
+                    ocr_unavailable = True
+
+            combined_page_text = page_text.strip()
+            if ocr_text:
+                combined_page_text = (combined_page_text + "\n" + ocr_text).strip()
+            if ocr_alt_text:
+                combined_page_text = (combined_page_text + "\n" + ocr_alt_text).strip()
+            text_parts.append(combined_page_text)
+            pages.append({
+                "width": float(page.rect.width),
+                "height": float(page.rect.height),
+                "words": page_words,
+                "ocr_text": ocr_text,
+                "ocr_alt_text": ocr_alt_text,
+            })
+
             widgets = page.widgets()
             if widgets:
                 for widget in widgets:
@@ -80,108 +288,691 @@ def extract_pdf(path):
     return {
         "text": "\n".join(text_parts),
         "fields": fields,
-        "sha256": digest.hexdigest()
+        "pages": pages,
+        "ocr_used": ocr_used,
+        "ocr_unavailable": ocr_unavailable,
+        "sha256": digest.hexdigest(),
     }
 
 
-def _extract_armor_class(fields, text=""):
-    """Read AC from common PDF field names or the visible PDF text.
-
-    PDF form widgets often use generated field IDs, so relying on one fixed
-    ID silently loses AC when a character sheet uses a different template.
-    """
-    import re
-
-    def valid_number(value):
-        match = re.search(r"(?<!\d)(\d{1,2})(?!\d)", str(value or ""))
-        if not match:
-            return ""
-        number = int(match.group(1))
-        return str(number) if 1 <= number <= 40 else ""
-
-    aliases = {
-        "text6agjh", "armorclass", "ac", "кз", "классзащиты",
-        "classarmor", "armourclass", "defenseclass", "defenceclass",
-    }
-    for key, value in (fields or {}).items():
-        normalized = re.sub(r"[^a-zа-я0-9]", "", str(key).casefold().replace("ё", "е"))
-        if normalized in aliases or normalized.endswith("armorclass"):
-            parsed = valid_number(value)
-            if parsed:
-                return parsed
-
-    lines = [line.strip() for line in str(text or "").splitlines()]
-    label = re.compile(
-        r"^(?:класс\s+защиты|кз|armor\s*class|armou?r\s*class|ac)"
-        r"\s*[:=–—-]?\s*(\d{1,2})?$",
-        re.IGNORECASE,
-    )
-    for index, line in enumerate(lines):
-        match = label.fullmatch(line)
-        if not match:
+def _find_label_word(words, aliases, *, x_max=None, y_min=0, y_max=None):
+    wanted = {_normalise_key(alias) for alias in aliases}
+    candidates = []
+    for word in words:
+        token = _normalise_key(word["text"])
+        if not token or not any(token == alias or token.startswith(alias) for alias in wanted if alias):
             continue
-        inline_value = match.group(1)
-        if inline_value:
-            parsed = valid_number(inline_value)
+        if x_max is not None and word["x0"] > x_max:
+            continue
+        if word["y0"] < y_min:
+            continue
+        if y_max is not None and word["y0"] > y_max:
+            continue
+        candidates.append(word)
+    return min(candidates, key=lambda word: (word["y0"], word["x0"])) if candidates else None
+
+
+def _near_label_number(page, aliases, *, y_direction="above", y_tolerance=55, x_tolerance=90):
+    words = _page_words_to_dict(page.get("words"))
+    if not words:
+        return None
+    width = float(page.get("width") or 595)
+    height = float(page.get("height") or 842)
+    label = _find_label_word(
+        words, aliases, x_max=width * 0.92, y_min=height * 0.08,
+        y_max=height * 0.85,
+    )
+    if label is None:
+        return None
+    lx = (label["x0"] + label["x1"]) / 2
+    ly = (label["y0"] + label["y1"]) / 2
+    candidates = []
+    for word in words:
+        token = word["text"].replace(" ", "")
+        if not re.fullmatch(r"[+-]?\d{1,3}", token):
+            continue
+        nx = (word["x0"] + word["x1"]) / 2
+        ny = (word["y0"] + word["y1"]) / 2
+        dx, dy = abs(nx - lx), ny - ly
+        if dx > x_tolerance or abs(dy) > y_tolerance:
+            continue
+        if y_direction == "above" and dy >= 0:
+            continue
+        if y_direction == "below" and dy <= 0:
+            continue
+        try:
+            number = int(token)
+        except ValueError:
+            continue
+        candidates.append((dx / max(width, 1) + abs(abs(dy) - 22) / max(height, 1), number))
+    return min(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
+def _spatial_ability_scores(page):
+    words = _page_words_to_dict(page.get("words"))
+    if not words:
+        return {}
+    width = float(page.get("width") or 595)
+    scores = {}
+    headings = {
+        "strength": ("сила", "сил"),
+        "dexterity": ("ловкость", "лов"),
+        "constitution": ("телосложение", "тел"),
+        "intelligence": ("интеллект", "инт"),
+        "wisdom": ("мудрость", "муд"),
+        "charisma": ("харизма", "хар"),
+    }
+    for ability, aliases in headings.items():
+        label = _find_label_word(words, aliases, x_max=width * 0.19, y_max=page.get("height", 842) * 0.68)
+        if label is None:
+            continue
+        ly = (label["y0"] + label["y1"]) / 2
+        candidates = []
+        for word in words:
+            if word["x0"] > width * 0.19:
+                continue
+            token = word["text"].replace(" ", "")
+            if not re.fullmatch(r"\d{1,2}", token):
+                continue
+            ny = (word["y0"] + word["y1"]) / 2
+            # The modifier is printed immediately below the heading; the raw
+            # ability score sits lower in the same left-hand panel.
+            if not ly + 20 <= ny <= ly + 65:
+                continue
+            number = int(token)
+            if 1 <= number <= 30:
+                candidates.append((abs((ny - ly) - 38), number))
+        if candidates:
+            scores[ability] = min(candidates, key=lambda item: item[0])[1]
+    return scores
+
+
+def _spatial_skills_and_saves(page):
+    words = _page_words_to_dict(page.get("words"))
+    if not words:
+        return {}, {}
+    width = float(page.get("width") or 595)
+    skills = {}
+    saves = {}
+
+    skill_aliases = {
+        "акробатика": ("акробатика",),
+        "анализ": ("анализ",),
+        "атлетика": ("атлетика",),
+        "восприятие": ("внимательность", "восприятие"),
+        "выживание": ("выживание",),
+        "выступление": ("выступление",),
+        "запугивание": ("запугивание",),
+        "история": ("история",),
+        "ловкость рук": ("ловкость",),
+        "магия": ("магия",),
+        "медицина": ("медицина",),
+        "обман": ("обман",),
+        "природа": ("природа",),
+        "проницательность": ("проницательность",),
+        "религия": ("религия",),
+        "скрытность": ("скрытность",),
+        "убеждение": ("убеждение",),
+        "уход за животными": ("уход",),
+    }
+    for key, aliases in skill_aliases.items():
+        labels = []
+        for word in words:
+            token = _normalise_key(word["text"])
+            if any(token.startswith(_normalise_key(alias)) for alias in aliases):
+                y = (word["y0"] + word["y1"]) / 2
+                if width * 0.21 <= word["x0"] <= width * 0.40 and 300 <= y <= page.get("height", 842) * 0.75:
+                    labels.append(word)
+        for label in labels:
+            ly = (label["y0"] + label["y1"]) / 2
+            candidates = []
+            for word in words:
+                if not width * 0.18 <= word["x0"] <= width * 0.235:
+                    continue
+                token = word["text"].replace(" ", "")
+                if not re.fullmatch(r"[+-]\d{1,2}|0", token):
+                    continue
+                ny = (word["y0"] + word["y1"]) / 2
+                if abs(ny - ly) <= 5:
+                    candidates.append((abs(ny - ly), word["x0"], token))
+            if candidates:
+                skills[key] = min(candidates)[2]
+                break
+
+    ability_words = {
+        "сила": ("сила",), "ловкость": ("ловкость",),
+        "телосложение": ("телосложение",), "интеллект": ("интеллект",),
+        "мудрость": ("мудрость",), "харизма": ("харизма",),
+    }
+    for ability, aliases in ability_words.items():
+        for label in words:
+            token = _normalise_key(label["text"])
+            if token not in aliases:
+                continue
+            ly = (label["y0"] + label["y1"]) / 2
+            if not 185 <= ly <= 285:
+                continue
+            candidates = []
+            for word in words:
+                if not width * 0.19 <= word["x0"] <= width * 0.235:
+                    continue
+                value = word["text"].replace(" ", "")
+                if not re.fullmatch(r"[+-]\d{1,2}|0", value):
+                    continue
+                ny = (word["y0"] + word["y1"]) / 2
+                if abs(ny - ly) <= 6:
+                    candidates.append((abs(ny - ly), value))
+            if candidates:
+                saves[ability] = min(candidates)[1]
+                break
+    return skills, saves
+
+
+def _extract_skills_from_fields(fields):
+    result = {}
+    mapped = _field_map(fields)
+    for skill, field_id in _SKILL_LEGACY_FIELDS.items():
+        value = mapped.get(_normalise_key(field_id))
+        if value:
+            parsed = _signed_text(value)
             if parsed:
-                return parsed
-        if index + 1 < len(lines):
-            parsed = valid_number(lines[index + 1])
-            if parsed and re.fullmatch(r"\d{1,2}", lines[index + 1]):
-                return parsed
+                result[skill] = parsed
+    for key, value in mapped.items():
+        if not key.startswith("знч"):
+            continue
+        abbreviation = key[3:]
+        skill = _SKILL_ABBREVIATIONS.get(abbreviation)
+        if skill and skill not in result:
+            parsed = _signed_text(value)
+            if parsed:
+                result[skill] = parsed
+    return result
+
+
+def _extract_skills_from_text(text):
+    result = {}
+    aliases = {
+        "акробатика": ("акробатика",),
+        "анализ": ("анализ",),
+        "атлетика": ("атлетика",),
+        "восприятие": ("восприятие", "внимательность"),
+        "выживание": ("выживание",),
+        "выступление": ("выступление", "представление"),
+        "запугивание": ("запугивание",),
+        "история": ("история",),
+        "ловкость рук": ("ловкость рук",),
+        "магия": ("магия", "тайные знания"),
+        "медицина": ("медицина", "лечение"),
+        "обман": ("обман",),
+        "природа": ("природа",),
+        "проницательность": ("проницательность", "интуиция"),
+        "религия": ("религия",),
+        "скрытность": ("скрытность",),
+        "убеждение": ("убеждение",),
+        "уход за животными": ("уход за животными", "дрессировка"),
+    }
+    for skill, variants in aliases.items():
+        for variant in variants:
+            pattern = re.compile(
+                rf"(?<![а-яa-z]){re.escape(variant)}[^\n]{{0,42}}?([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)",
+                re.IGNORECASE,
+            )
+            match = pattern.search(text or "")
+            if match:
+                result[skill] = match.group(1).replace(" ", "")
+                break
+    return result
+
+
+def _extract_saves_from_fields(fields):
+    result = {}
+    aliases = {
+        "сила": ("спбрсил", "спбрсила", "спбрstr"),
+        "ловкость": ("спбрлов", "спбрловкость", "спбрdex"),
+        "телосложение": ("спбртел", "спбртелосложение", "спбрcon"),
+        "интеллект": ("спбринт", "спбринтеллект", "спбрint"),
+        "мудрость": ("спбрмуд", "спбрмудрость", "спбрwis"),
+        "харизма": ("спбрхар", "спбрхаризма", "спбрcha"),
+    }
+    mapped = _field_map(fields)
+    for ability, names in aliases.items():
+        for name in names:
+            value = mapped.get(_normalise_key(name))
+            if value:
+                parsed = _signed_text(value)
+                if parsed:
+                    result[ability] = parsed
+                    break
+    return result
+
+
+def _extract_attacks(fields, text, pages):
+    attacks = []
+    names = (
+        ("text_95mtme", "атака1", "attack1"),
+        ("text_96nzoa", "атака2", "attack2"),
+        ("text_97iydj", "атака3", "attack3"),
+    )
+    bonuses = (
+        ("text_101ohoi", "баб1", "бонусатаки1"),
+        ("text_102yibj", "баб2", "бонусатаки2"),
+        ("text_103rlae", "баб3", "бонусатаки3"),
+    )
+    damages = (
+        ("text_107qvwl", "урон1", "damage1"),
+        ("text_108aybq", "урон2", "damage2"),
+        ("text_109slbn", "урон3", "damage3"),
+    )
+    for index in range(3):
+        name = _field_value(fields, *names[index])
+        if not name:
+            continue
+        attacks.append({
+            "name": name,
+            "attack_bonus": _signed_text(_field_value(fields, *bonuses[index])),
+            "damage": _field_value(fields, *damages[index]),
+        })
+    if attacks:
+        return attacks
+
+    # Non-fillable and raster exports commonly place each attack in one row.
+    for line in (text or "").splitlines():
+        damage_match = re.search(
+            r"(\d+\s*[кkдd]\s*\d+(?:\s*[+-]\s*\d+)?)\s*([а-яa-z]+)?",
+            line, re.IGNORECASE,
+        )
+        if not damage_match:
+            continue
+        prefix = line[:damage_match.start()].strip(" •\t-—")
+        bonus_matches = list(re.finditer(r"(?<!\w)[+-]\d{1,2}(?!\w)", prefix))
+        bonus = bonus_matches[-1].group(0) if bonus_matches else ""
+        name = prefix[:bonus_matches[-1].start()].strip(" •\t-—") if bonus_matches else prefix
+        if not name:
+            continue
+        attacks.append({
+            "name": name,
+            "attack_bonus": bonus,
+            "damage": (damage_match.group(1) + " " + (damage_match.group(2) or "")).strip(),
+        })
+    if attacks:
+        return attacks
+
+    # Last fallback: pair words on the same baseline in the Aternia-style sheet.
+    if pages:
+        words = _page_words_to_dict(pages[0].get("words"))
+        width = float(pages[0].get("width") or 595)
+        rows = {}
+        for word in words:
+            y = (word["y0"] + word["y1"]) / 2
+            if 365 <= y <= 440 and word["x0"] >= width * 0.36:
+                row = round(y / 5) * 5
+                rows.setdefault(row, []).append(word)
+        for _, row_words in sorted(rows.items()):
+            row_words.sort(key=lambda word: word["x0"])
+            name = " ".join(
+                word["text"] for word in row_words if width * 0.36 <= word["x0"] < width * 0.48
+            ).strip()
+            bonus = next(
+                (word["text"] for word in row_words
+                 if width * 0.47 <= word["x0"] < width * 0.54
+                 and re.fullmatch(r"[+-]?\d{1,2}", word["text"])),
+                "",
+            )
+            damage_words = [
+                word["text"] for word in row_words if word["x0"] >= width * 0.53
+            ]
+            damage = " ".join(damage_words)
+            if name and re.search(r"\d+\s*[кkдd]\s*\d+", damage, re.IGNORECASE):
+                attacks.append({"name": name, "attack_bonus": bonus, "damage": damage})
+    return attacks
+
+
+def _extract_race_from_text(text):
+    known = [
+        "Гифф", "Грунг", "Человек", "Эльф", "Дварф", "Дварф",
+        "Полурослик", "Гном", "Полуэльф", "Полуорк", "Тифлинг",
+        "Драконорождённый", "Драконорожденный", "Орк", "Аасимар",
+        "Генази", "Табакси", "Кенку", "Ящеролюд", "Гоблин",
+    ]
+    for race in known:
+        match = re.search(rf"(?<![а-яё]){re.escape(race)}(?:\s*\([^()\n]+\))?", text or "", re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
     return ""
 
 
-def parse_character(pdf_data):
-    fields = pdf_data["fields"]
-    text = pdf_data["text"]
+def _extract_header_value(text, labels):
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    wanted = {_normalise_key(label) for label in labels}
+    for index, line in enumerate(lines):
+        if _normalise_key(line).rstrip(":") not in wanted:
+            continue
+        for following in lines[index + 1:index + 4]:
+            if _normalise_key(following) not in wanted and not re.fullmatch(r"[\W_]+", following):
+                return following
+    return ""
 
-    name = fields.get("text_1imkp", "").strip()
+
+def _extract_character_header(fields, text, pages):
+    class_raw = _field_value(
+        fields, "text_2qgox_class", "class", "класс", "fill_49", "Класс и уровень",
+    )
+    subclass = _field_value(fields, "text_3bfkv_subclass", "subclass", "подкласс")
+    level_raw = _field_value(fields, "text_4deth", "level", "уровень")
+    if not class_raw:
+        for line in (text or "").splitlines():
+            candidate = line.strip()
+            if re.search(r"(?:уровень\s*\d+|\)\s*\d{1,2}\s*$)", candidate, re.IGNORECASE):
+                class_raw = candidate
+                break
+    if class_raw:
+        match = re.match(r"(.+?)\s*\((.+?)\)\s*(\d{1,2})?\s*$", class_raw)
+        if match:
+            class_name = match.group(1).strip()
+            inside = match.group(2).strip()
+            subclass = subclass or (inside if not re.match(r"уровень\s*\d+", inside, re.I) else "")
+            level_raw = level_raw or match.group(3) or re.search(r"\d{1,2}", inside).group(0) if re.search(r"\d{1,2}", inside) else level_raw
+        else:
+            class_name = class_raw
+    else:
+        class_name = ""
+
+    if not class_name:
+        match = re.search(r"(?im)^\s*([^\n()]{2,30})\s*\(\s*(?:уровень\s*)?(\d{1,2})\s*\)", text or "")
+        if match:
+            class_name = match.group(1).strip()
+            level_raw = level_raw or match.group(2)
+
+    level = _integer(level_raw, minimum=1, maximum=20)
+    background = _field_value(fields, "text_2qgox", "background", "предыстория", "fill_1")
+    if not background:
+        background = _extract_header_value(text, ("предыстория", "background"))
+    race = _field_value(fields, "text_3bfkv", "race", "раса", "вид", "fill_2")
+    if not race:
+        race = _extract_race_from_text(text)
+    name = _field_value(fields, "text_1imkp", "имя персонажа", "charactername", "name")
+    if not name and pages:
+        words = _page_words_to_dict(pages[0].get("words"))
+        page_height = float(pages[0].get("height") or 842)
+        candidates = [
+            word for word in words
+            if word["y0"] < page_height * 0.15
+            and word["x0"] < float(pages[0].get("width") or 595) * 0.48
+            and len(_normalise_key(word["text"])) >= 4
+            and _normalise_key(word["text"]) not in {
+                "dungeons", "dragons", "раса", "предыстория", "мировоззрение",
+                "имя", "персонажа", "персонаж", "уровень", "класс",
+            }
+        ]
+        if candidates:
+            name = min(candidates, key=lambda word: (word["y0"], word["x0"]))["text"]
     if not name:
         name = "Неизвестный персонаж"
 
-    # This fillable D&D sheet's widget IDs are not semantic:
-    # text_6agjh = Armor Class (КД), text_9efgi = Maximum HP.
-    # Older importer versions swapped their meanings and read AC as HP.
-    ac_widget = fields.get("text_6agjh", "").strip()
-    max_hp_widget = fields.get("text_9efgi", "").strip()
+    # OCR may return "Воин (Мастер боя) 7" while some official forms keep
+    # class and subclass in separate fields.
+    if class_name and not subclass:
+        m = re.search(r"\(([^()\n]+)\)", class_raw or "")
+        if m and not re.search(r"уровень", m.group(1), re.I):
+            subclass = m.group(1).strip()
+    return name, race, class_name, subclass, level, background
 
-    def bounded_widget_number(value, minimum, maximum):
-        import re
-        match = re.fullmatch(r"\s*(\d{1,3})\s*", str(value or ""))
-        if not match:
-            return ""
-        number = int(match.group(1))
-        return str(number) if minimum <= number <= maximum else ""
 
-    armor_class = bounded_widget_number(ac_widget, 1, 40)
+def _parse_ability_values(fields, pages):
+    result = {}
+    for key, aliases in _ABILITY_ALIASES.items():
+        value = _field_value(fields, *aliases)
+        number = _integer(value, minimum=1, maximum=30)
+        if number is not None:
+            result[key] = number
+    if pages:
+        for key, number in _spatial_ability_scores(pages[0]).items():
+            result.setdefault(key, number)
+    return result
+
+
+def _parse_saving_throws(fields, pages):
+    result = _extract_saves_from_fields(fields)
+    if pages:
+        _, spatial = _spatial_skills_and_saves(pages[0])
+        for key, value in spatial.items():
+            result.setdefault(key, value)
+    return result
+
+
+def parse_character(pdf_data):
+    fields = pdf_data.get("fields") or {}
+    text = pdf_data.get("text") or ""
+    pages = pdf_data.get("pages") or []
+
+    name, race, char_class, subclass, level, background = _extract_character_header(
+        fields, text, pages,
+    )
+    abilities = _parse_ability_values(fields, pages)
+
+    armor_class = _integer(
+        _field_value(fields, "text_6agjh", "armorclass", "ac", "кз", "кд",
+                     "класс защиты", "класс доспеха"),
+        minimum=1, maximum=40,
+    )
+    if armor_class is None:
+        armor_class = _near_label_number(
+            pages[0], ("кд", "кз", "armorclass", "classarmor"),
+            y_direction="above", x_tolerance=100,
+        ) if pages else None
+    if armor_class is None:
+        match = re.search(
+            r"(?:(\d{1,2})\s*(?:кд|кз)\b|(?:кд|кз|класс\s+(?:защиты|доспеха))\s*[:=]?\s*(\d{1,2}))",
+            text, re.IGNORECASE,
+        )
+        if match:
+            armor_class = int(match.group(1) or match.group(2))
+
+    # A slash field is the most reliable representation of current/max HP
+    # on flattened sheets (for example, "0 /26" on the Aternia template).
+    current_hp = None
+    max_hp = None
+    pair = re.search(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)", text)
+    if pair:
+        current_hp, max_hp = int(pair.group(1)), int(pair.group(2))
+
+    current_widget = _field_value(
+        fields, "currenthp", "текущий hp", "текущие хиты", "текущие hp",
+        "хиты текущие",
+    )
+    max_widget = _field_value(
+        fields, "text_9efgi", "maxhp", "max hit points", "maximum hit points",
+        "макс,хп", "макс хп", "максимум хитов", "макс. хиты", "макс хитов",
+    )
+    if current_hp is None and current_widget:
+        current_hp = _integer(current_widget, minimum=0, maximum=999)
+    if max_hp is None and max_widget:
+        max_hp = _integer(max_widget, minimum=1, maximum=999)
+
+    if max_hp is None and pages:
+        max_hp = _near_label_number(
+            pages[0], ("макс", "maxhp", "maximum"),
+            y_direction="above", y_tolerance=60, x_tolerance=110,
+        )
+    if max_hp is None:
+        match = re.search(
+            r"(?:(\d{1,3})\s*(?:макс\.?\s*(?:хп|хитов)|max\s*hp)|"
+            r"(?:макс\.?\s*(?:хп|хитов)|max\s*hp)\s*[:=]?\s*(\d{1,3}))",
+            text, re.IGNORECASE,
+        )
+        if match:
+            max_hp = int(match.group(1) or match.group(2))
+
+    # Old generated widget IDs in one common sheet: text_6agjh is AC,
+    # text_9efgi is max HP. Keep this explicit mapping isolated.
+    if max_hp is None:
+        legacy_max = _integer(_field_value(fields, "text_9efgi"), minimum=1, maximum=999)
+        if legacy_max is not None:
+            max_hp = legacy_max
+
+    if current_hp is None:
+        current_hp = max_hp
+    if current_hp is None:
+        hp_value = _field_value(fields, "hp", "хп", "хиты", "текущий hp")
+        current_hp = _integer(hp_value, minimum=0, maximum=999)
+    if max_hp is None and current_hp is not None:
+        max_hp = current_hp
+
+    initiative = _field_value(fields, "text_13wrft", "иниц", "инициатива", "initiative")
+    initiative = _signed_text(initiative)
+    if not initiative and pages:
+        value = _near_label_number(pages[0], ("инициатива", "initiative"), x_tolerance=100)
+        initiative = str(value) if value is not None else ""
+
+    speed = _field_value(fields, "text_14lvnq", "скорость", "speed")
+    if not speed and pages:
+        value = _near_label_number(pages[0], ("скорость", "speed"), x_tolerance=100)
+        speed = str(value) if value is not None else ""
+    if not speed:
+        match = re.search(r"(\d{1,3})\s*(?:фт|фут(?:ов|а)?|м(?:/с)?|ft|feet)\b", text, re.I)
+        if match:
+            speed = match.group(0)
+
+    proficiency_bonus = _signed_text(_field_value(
+        fields, "бм", "бонус мастерства", "proficiency bonus", "text_427aebp",
+    ))
+    if not proficiency_bonus and pages:
+        value = _near_label_number(
+            pages[0], ("мастерство", "бонус владения", "proficiency"),
+            x_tolerance=100,
+        )
+        proficiency_bonus = str(value) if value is not None else ""
+
+    passive_perception = _field_value(
+        fields, "пас.восприятие", "пассивное восприятие", "passive perception",
+    )
+    if not passive_perception and pages:
+        value = _near_label_number(
+            pages[0], ("пасс", "пассивное", "passive"),
+            y_direction="any", y_tolerance=25, x_tolerance=100,
+        )
+        passive_perception = str(value) if value is not None else ""
+    if not passive_perception:
+        match = re.search(r"(?:пассивн\w*\s+восприят\w*|пас\.?\s*восприятие)\s*[:=]?\s*(\d{1,2})", text, re.I)
+        if match:
+            passive_perception = match.group(1)
+
+    hit_dice = _field_value(fields, "text_12kvai", "костихитов", "кость хитов", "hd1")
+    if not hit_dice:
+        match = re.search(r"(\d{1,2}\s*[кkкd]\s*\d{1,2})\s*(?:кости?\s*хитов)?", text, re.I)
+        if match:
+            hit_dice = match.group(1).replace(" ", "")
+
+    skills = _extract_skills_from_fields(fields)
+    if pages:
+        spatial_skills, _ = _spatial_skills_and_saves(pages[0])
+        for key, value in spatial_skills.items():
+            skills.setdefault(key, value)
+    for key, value in _extract_skills_from_text(text).items():
+        skills.setdefault(key, value)
+
+    saving_throws = _parse_saving_throws(fields, pages)
+    attacks = _extract_attacks(fields, text, pages)
+
+    languages = _field_value(
+        fields, "textarea_259fnwq", "языки1", "languages", "языки",
+    )
+    if not languages:
+        match = re.search(r"(?im)^\s*языки\s*:\s*([^\n]+)", text)
+        if match:
+            languages = match.group(1).strip()
+
+    equipment = _field_value(
+        fields, "textarea_260nudr", "снаряжение", "экипировка", "inventory",
+    )
+    if not equipment:
+        lines = (text or "").splitlines()
+        for index, line in enumerate(lines):
+            if _normalise_key(line) in {"снаряжение", "экипировка", "equipment"}:
+                equipment = " ".join(x.strip() for x in lines[index + 1:index + 12] if x.strip())
+                break
+
+    features = _field_value(
+        fields, "textarea_93szqe", "классовыеумения", "классовые черты",
+        "features", "умения и особенности",
+    )
+    racial_traits = _field_value(
+        fields, "textarea_91jawi", "расовые черты", "особенности вида", "racial traits",
+    )
+    feats = _field_value(fields, "textarea_92aaks", "черты", "feats")
+    if not features:
+        feature_section = re.search(
+            r"(?is)(?:классовые умения|классовые черты|умения и особенности)\s*([\s\S]{0,2500})",
+            text,
+        )
+        if feature_section:
+            features = feature_section.group(1).strip()[:2500]
+
+    details = {
+        "skills": skills,
+        "saving_throws": saving_throws,
+        "attacks": attacks,
+        "initiative": initiative,
+        "speed": speed,
+        "proficiency_bonus": proficiency_bonus,
+        "passive_perception": passive_perception,
+        "hit_dice": hit_dice,
+        "languages": languages,
+        "equipment": equipment,
+        "features": features,
+        "racial_traits": racial_traits,
+        "feats": feats,
+    }
+
+    parser_warnings = []
     if not armor_class:
-        armor_class = _extract_armor_class(fields, text)
-
-    max_hp = bounded_widget_number(max_hp_widget, 1, 999)
-    # This sheet leaves "current HP" empty until play; assume a fresh import
-    # starts at full HP, while preserving max HP as its own value.
-    hp_value = max_hp or fields.get("text_6agjh", "").strip()
+        parser_warnings.append("Класс защиты не распознан.")
+    if not max_hp:
+        parser_warnings.append("Максимум хитов не распознан.")
+    if not skills:
+        parser_warnings.append("Бонусы навыков не найдены; проверки могут потребовать ручного уточнения.")
+    if pdf_data.get("ocr_unavailable") and not text.strip():
+        parser_warnings.append(
+            "PDF состоит из изображений, а Tesseract не установлен. "
+            "Для OCR установи: sudo apt install tesseract-ocr tesseract-ocr-rus"
+        )
 
     return {
         "name": name,
-        "background": fields.get("text_2qgox", ""),
-        "race": fields.get("text_3bfkv", ""),
-        "level": fields.get("text_4deth", ""),
-        "hp": hp_value,
-        "max_hp": max_hp,
-        "armor_class": armor_class,
-        "strength": fields.get("text_23ewgq", ""),
-        "dexterity": fields.get("text_26ccgh", ""),
-        "constitution": fields.get("text_28owjh", ""),
-        "intelligence": fields.get("text_24rqar", ""),
-        "wisdom": fields.get("text_25blbj", ""),
-        "charisma": fields.get("text_27jhio", ""),
+        "class": char_class,
+        "subclass": subclass,
+        "background": background,
+        "race": race,
+        "level": str(level) if level is not None else "",
+        "experience": _field_value(fields, "опыт", "xp", "experience"),
+        "alignment": _field_value(fields, "text1", "мировоззрение", "alignment"),
+        "hp": str(current_hp) if current_hp is not None else "",
+        "max_hp": str(max_hp) if max_hp is not None else "",
+        "armor_class": str(armor_class) if armor_class is not None else "",
+        "strength": str(abilities.get("strength", "")),
+        "dexterity": str(abilities.get("dexterity", "")),
+        "constitution": str(abilities.get("constitution", "")),
+        "intelligence": str(abilities.get("intelligence", "")),
+        "wisdom": str(abilities.get("wisdom", "")),
+        "charisma": str(abilities.get("charisma", "")),
+        "skills": skills,
+        "saving_throws": saving_throws,
+        "attacks": attacks,
+        "initiative": initiative,
+        "speed": speed,
+        "proficiency_bonus": proficiency_bonus,
+        "passive_perception": passive_perception,
+        "hit_dice": hit_dice,
+        "languages": languages,
+        "equipment": equipment,
+        "features": features,
+        "racial_traits": racial_traits,
+        "feats": feats,
+        "parser_warnings": parser_warnings,
         "fields": fields,
         "raw_text": text,
-        "pdf_hash": pdf_data["sha256"]
+        "pdf_hash": pdf_data["sha256"],
     }
-
 
 def save_pending(vk_user_id, character):
     with connect() as db:
