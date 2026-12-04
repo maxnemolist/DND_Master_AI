@@ -503,18 +503,24 @@ def import_pdf_from_url(url, vk_user_id, peer_id):
 
             data = characters.extract_pdf(path)
             character = characters.parse_character(data)
-            characters.save_pending(vk_user_id, character)
+            valid, validation_message = characters.validate_character_import(character)
+            if not valid:
+                characters.cancel_pending(vk_user_id)
+                send_message(peer_id, "❌ " + validation_message)
+                return
 
-            fields = character["fields"]
+            characters.save_pending(vk_user_id, character)
             summary = (
-                f"📜 Предварительный импорт персонажа\n\n"
-                f"Имя: {character['name']}\n"
-                f"Класс: {fields.get('text_2qgox_class', 'не распознан')}\n"
-                f"Подкласс: {fields.get('text_3bfkv_subclass', 'не распознан')}\n"
-                f"Уровень: {character.get('level') or 'не распознан'}\n"
-                f"Хиты: {character.get('hp') or 'не распознаны'}\n\n"
-                "Проверь данные в исходном листе. Если всё верно, отправь:\n"
-                "/персонаж подтвердить\n\n"
+                f"📜 Предварительный импорт персонажа\\n\\n"
+                f"Имя: {character['name']}\\n"
+                f"Класс: {character.get('class') or 'не распознан'}\\n"
+                f"Подкласс: {character.get('subclass') or 'не распознан'}\\n"
+                f"Раса: {character.get('race') or 'не распознана'}\\n"
+                f"Уровень: {character.get('level') or 'не распознан'}\\n"
+                f"Хиты: {character.get('hp')} / {character.get('max_hp')}\\n"
+                f"Класс защиты: {character.get('armor_class')}\\n\\n"
+                "Проверь данные в исходном листе. Если всё верно, отправь:\\n"
+                "/персонаж подтвердить\\n\\n"
                 "Чтобы отменить импорт: /персонаж отмена"
             )
             send_message(peer_id, summary)
