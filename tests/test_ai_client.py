@@ -1,0 +1,94 @@
+"""Regression tests for the VEGA OpenAI-compatible client."""
+
+import os
+import unittest
+from unittest.mock import patch
+
+from ai.client import AIClient, AIProviderUnavailableError
+
+
+class FakeResponse:
+    def __init__(self, content: str) -> None:
+        self._content = content
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return {
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": self._content},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
+class VEGAClientTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.env = patch.dict(
+            os.environ,
+            {
+                "VEGA_API_KEY": "vega_test_key",
+                "VEGA_BASE_URL": "https://api.vega.chat/api/v1",
+                "VEGA_MODEL": "aion-labs/aion-3.5-mini",
+            },
+            clear=True,
+        )
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    @patch("ai.client.httpx.Client")
+    def test_chat_json_uses_vega_endpoint_and_json_mode(self, http_client_cls) -> None:
+        http_client = http_client_cls.return_value
+        http_client.post.return_value = FakeResponse('{"action_type":"LOOK"}')
+
+        client = AIClient()
+        result = client.chat_json(
+            "aion-labs/aion-3.5-mini",
+            [{"role": "user", "content": "Осмотрись"}],
+            num_predict=256,
+        )
+
+        self.assertEqual(result, {"action_type": "LOOK"})
+        http_client_cls.assert_called_once()
+        headers = http_client_cls.call_args.kwargs["headers"]
+        self.assertEqual(headers["Authorization"], "Bearer vega_test_key")
+
+        args, kwargs = http_client.post.call_args
+        self.assertEqual(
+            args[0],
+            "https://api.vega.chat/api/v1/chat/completions",
+        )
+        payload = kwargs["json"]
+        self.assertEqual(payload["model"], "aion-labs/aion-3.5-mini")
+        self.assertEqual(payload["max_tokens"], 256)
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertFalse(payload["stream"])
+
+    @patch("ai.client.httpx.Client")
+    def test_chat_text_reads_openai_choices_shape(self, http_client_cls) -> None:
+        http_client = http_client_cls.return_value
+        http_client.post.return_value = FakeResponse("Дверь скрипит.")
+
+        result = AIClient().chat_text(
+            "aion-labs/aion-3.5-mini",
+            [{"role": "user", "content": "Что слышно?"}],
+            max_tokens=128,
+        )
+
+        self.assertEqual(result, "Дверь скрипит.")
+        payload = http_client.post.call_args.kwargs["json"]
+        self.assertEqual(payload["max_tokens"], 128)
+        self.assertNotIn("options", payload)
+        self.assertNotIn("think", payload)
+
+    def test_missing_api_key_fails_with_actionable_message(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(AIProviderUnavailableError, "VEGA_API_KEY"):
+                AIClient()
+
+
+if __name__ == "__main__":
+    unittest.main()
