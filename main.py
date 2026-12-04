@@ -315,7 +315,12 @@ def handle_roll_command(user_id, peer_id, text):
                 answer = vk_combat.process_damage_roll(peer_id, user_id, values[0])
             pending_after = vk_combat._get_pending(peer_id)
             keyboard = (
-                make_digital_roll_keyboard("damage")
+                make_digital_roll_keyboard("damage", {
+                    "attacker": pending_after[2].get("attacker"),
+                    "target": pending_after[2].get("target"),
+                    "weapon": pending_after[2].get("weapon"),
+                    "damage_expr": pending_after[2].get("damage_expr"),
+                })
                 if pending_after
                 and pending_after[0] == int(user_id)
                 and pending_after[1] == "damage"
@@ -421,7 +426,7 @@ def handle_roll_command(user_id, peer_id, text):
             print(f"Ошибка описания результата броска: {error}")
             send_message(peer_id, "Результат проверки рассчитан, но мастер не смог описать последствия.")
 
-def handle_digital_roll_command(user_id, peer_id, kind):
+def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
     """Roll digitally only after the player explicitly presses the fallback button."""
     if kind == "skill":
         pending = get_pending_check(user_id, peer_id)
@@ -432,6 +437,13 @@ def handle_digital_roll_command(user_id, peer_id, kind):
         skill_key, dc, character_id, reason = pending
         if int(active["id"]) != int(character_id):
             send_message(peer_id, "Активный персонаж изменился. Выбери нужного персонажа и повтори действие.")
+            return
+        if button_payload and (
+            button_payload.get("skill_key") != skill_key
+            or str(button_payload.get("dc")) != str(dc)
+            or str(button_payload.get("character_id")) != str(character_id)
+        ):
+            send_message(peer_id, "Эта кнопка относится к предыдущей проверке. Используй кнопку из последнего сообщения.")
             return
         if skill_key not in SKILL_FIELDS:
             send_message(peer_id, "Не удалось определить навык этой проверки.")
@@ -453,6 +465,12 @@ def handle_digital_roll_command(user_id, peer_id, kind):
         if stage != "attack":
             send_message(peer_id, "Бросок атаки уже обработан. Используй актуальную кнопку урона, если она появилась.")
             return
+        if button_payload and any(
+            button_payload.get(key) != payload.get(key)
+            for key in ("attacker", "target", "weapon")
+        ):
+            send_message(peer_id, "Эта кнопка относится к предыдущей атаке. Используй кнопку из последнего сообщения.")
+            return
         count = 2 if payload.get("needs_two_rolls") else 1
         dice = [roll_dice("1d20").rolls[0] for _ in range(count)]
         values = " ".join(str(value) for value in dice)
@@ -464,6 +482,12 @@ def handle_digital_roll_command(user_id, peer_id, kind):
     if kind == "damage":
         if stage != "damage":
             send_message(peer_id, "Сейчас нет ожидающего цифрового броска урона.")
+            return
+        if button_payload and any(
+            button_payload.get(key) != payload.get(key)
+            for key in ("attacker", "target", "weapon", "damage_expr")
+        ):
+            send_message(peer_id, "Эта кнопка относится к предыдущей атаке. Используй кнопку из последнего сообщения.")
             return
         expression = str(payload.get("damage_expr") or "")
         try:
@@ -501,7 +525,7 @@ def get_longpoll():
     return vk_api("groups.getLongPollServer", group_id=GROUP_ID)
 
 
-def make_digital_roll_keyboard(kind):
+def make_digital_roll_keyboard(kind, context=None):
     """Build an inline VK text button as an opt-in digital-dice fallback."""
     label = DIGITAL_ROLL_LABELS.get(kind)
     if not label:
@@ -514,7 +538,7 @@ def make_digital_roll_keyboard(kind):
                 "type": "text",
                 "label": label,
                 "payload": json.dumps(
-                    {"action": "digital_roll", "kind": kind},
+                    {"action": "digital_roll", "kind": kind, **(context or {})},
                     ensure_ascii=False,
                 ),
             },
@@ -750,10 +774,17 @@ def handle_battle_command(user_id, peer_id, text):
                     answer += "\nМожно бросить физические кубики или нажать кнопку цифрового броска (2d20)."
                 else:
                     answer += "\nМожно бросить физический кубик или нажать кнопку цифрового броска."
+            roll_context = None
+            if pending_roll and roll_kind:
+                roll_context = {
+                    "attacker": pending_roll[2].get("attacker"),
+                    "target": pending_roll[2].get("target"),
+                    "weapon": pending_roll[2].get("weapon"),
+                }
             send_message(
                 peer_id,
                 answer,
-                keyboard=make_digital_roll_keyboard(roll_kind) if roll_kind else None,
+                keyboard=make_digital_roll_keyboard(roll_kind, roll_context) if roll_kind else None,
             )
         except Exception as error:
             send_message(peer_id, str(error))
@@ -1234,7 +1265,9 @@ def main():
 
                 digital_kind = digital_roll_kind_from_message(msg)
                 if digital_kind:
-                    handle_digital_roll_command(user_id, peer_id, digital_kind)
+                    handle_digital_roll_command(
+                        user_id, peer_id, digital_kind, parse_message_payload(msg)
+                    )
                     continue
 
                 pdf_url = find_pdf_attachment(msg)
@@ -1335,7 +1368,11 @@ def main():
                             f"{reason}\n"
                             f"Брось физический d20 и отправь: /бросок 12 "
                             "или нажми кнопку, чтобы бросить цифровой кубик.",
-                            keyboard=make_digital_roll_keyboard("skill"),
+                            keyboard=make_digital_roll_keyboard("skill", {
+                                "skill_key": skill_key,
+                                "dc": dc,
+                                "character_id": character_id,
+                            }),
                         )
                         continue
 
@@ -1350,7 +1387,11 @@ def main():
                         save_pending_check(
                             user_id, peer_id, skill_key, dc, character_id, reason
                         )
-                        keyboard = make_digital_roll_keyboard("skill")
+                        keyboard = make_digital_roll_keyboard("skill", {
+                            "skill_key": skill_key,
+                            "dc": dc,
+                            "character_id": character_id,
+                        })
 
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer, keyboard=keyboard)
