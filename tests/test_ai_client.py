@@ -65,9 +65,35 @@ class VEGAClientTests(unittest.TestCase):
         )
         payload = kwargs["json"]
         self.assertEqual(payload["model"], "aion-labs/aion-3.5-mini")
+        self.assertEqual(payload["reasoning_effort"], "low")
         self.assertEqual(payload["max_tokens"], 256)
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertFalse(payload["stream"])
+
+    @patch("ai.client.httpx.Client")
+    def test_aion_reasoning_effort_can_be_overridden(self, http_client_cls) -> None:
+        http_client_cls.return_value.post.return_value = FakeResponse("OK")
+
+        AIClient().chat_text(
+            "aion-labs/aion-3.5-mini",
+            [{"role": "user", "content": "Проверка"}],
+            reasoning_effort="high",
+        )
+
+        payload = http_client_cls.return_value.post.call_args.kwargs["json"]
+        self.assertEqual(payload["reasoning_effort"], "high")
+
+    @patch("ai.client.httpx.Client")
+    def test_non_aion_models_do_not_receive_aion_reasoning_parameter(self, http_client_cls) -> None:
+        http_client_cls.return_value.post.return_value = FakeResponse("OK")
+
+        AIClient().chat_text(
+            "openai/gpt-4o-mini",
+            [{"role": "user", "content": "Проверка"}],
+        )
+
+        payload = http_client_cls.return_value.post.call_args.kwargs["json"]
+        self.assertNotIn("reasoning_effort", payload)
 
     @patch("ai.client.httpx.Client")
     def test_chat_text_reads_openai_choices_shape(self, http_client_cls) -> None:
