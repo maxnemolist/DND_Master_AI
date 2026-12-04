@@ -706,7 +706,7 @@ _DEFAULT_WEAPON_BY_CLASS: dict[CharacterClass, str] = {
     CharacterClass.CLERIC: "Mace",
     CharacterClass.BARD: "Rapier",
     CharacterClass.DRUID: "Quarterstaff",
-    CharacterClass.ARTIFICER: "Light Hammer",
+    CharacterClass.ARTIFICER: "Dagger",
     CharacterClass.WARLOCK: "Dagger",
     CharacterClass.MONK: "Quarterstaff",
     CharacterClass.PALADIN: "Longsword",
@@ -727,7 +727,7 @@ _DEFAULT_WEAPON_BY_CLASS: dict[CharacterClass, str] = {
     CharacterClass.MYSTIC: "Quarterstaff",
     CharacterClass.LINGERING_SOUL: "Dagger",
     CharacterClass.SAVANT: "Shortsword",
-    CharacterClass.RUNEKEEPER: "Warhammer",
+    CharacterClass.RUNEKEEPER: "Quarterstaff",
     CharacterClass.SHAMAN: "Quarterstaff",
 }
 
