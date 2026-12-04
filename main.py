@@ -7,6 +7,7 @@ import requests
 
 from dotenv import load_dotenv
 from app import characters, world, party
+from app.checks import infer_skill_check, resolve_ability_check
 
 load_dotenv()
 
@@ -167,47 +168,17 @@ def clear_pending_check(user_id, peer_id):
 
 
 def detect_required_check(user_id, peer_id, player_message):
-    import re
-
-    """Определяет активные поисковые действия до вызова LLM.
-
-    Конкретный поиск следов относится к Выживанию; общий осмотр сцены —
-    к Восприятию; поиск скрытых механизмов/тайников — к Расследованию.
-    """
+    """Infer a skill check from action text and bind it to the active hero."""
     active = characters.get_active_character(user_id)
     if not active:
         return None
 
-    message = player_message.lower().replace("ё", "е")
-
-    # Более конкретные намерения имеют приоритет над общим осмотром.
-    checks = [
-        (
-            "выживание",
-            r"(ищ\w*|отыскива\w*|выслежива\w*|ид\w* по)\s+.{0,35}"
-            r"(след\w*|отпечат\w*|коле\w*|след\w* ног|след\w* копыт)",
-            "Поиск и изучение следов",
-        ),
-        (
-            "расследование",
-            r"(обыскива\w*|ищ\w*|проверя\w*|исследу\w*|изуча\w*)"
-            r".{0,45}(тайник\w*|потай\w*|механизм\w*|ловушк\w*|улики\w*)",
-            "Поиск скрытых деталей, улик или механизмов",
-        ),
-        (
-            "восприятие",
-            r"(осматрива\w*|оглядыва\w*|вглядыва\w*|присматрива\w*|"
-            r"ищ\w* глазами|смотр\w* вокруг|внимательно смотр\w*|"
-            r"осмотр\w* окрестност\w*|осмотр\w* помещени\w*)",
-            "Внимательный осмотр окружающего пространства",
-        ),
-    ]
-
-    for skill_key, pattern, reason in checks:
-        if re.search(pattern, message, re.IGNORECASE):
-            return skill_key, 15, active["id"], reason
-
-    return None
+    check = infer_skill_check(player_message, dc=15)
+    if check is None:
+        return None
+    if check.skill_key not in SKILL_FIELDS:
+        return None
+    return check.skill_key, check.dc, active["id"], check.reason
 
 
 def handle_roll_command(user_id, peer_id, text):
@@ -276,9 +247,11 @@ def handle_roll_command(user_id, peer_id, text):
         send_message(peer_id, f"В карточке {active['name']} не найден бонус «{skill_name}».")
         return
 
-    total = die + bonus
-    # D&D 2024: natural 1/20 are not automatic failure/success on ability checks.
-    success = total >= dc
+    try:
+        total, success = resolve_ability_check(die, bonus, dc)
+    except (TypeError, ValueError) as error:
+        send_message(peer_id, f"Некорректная проверка: {error}")
+        return
     result = "УСПЕХ" if success else "ПРОВАЛ"
 
     if pending:
