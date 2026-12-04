@@ -212,14 +212,34 @@ async function selectAdventure(id){
 }
 async function parseAdventure(){
  status('adventure-status','Модель анализирует приключение и извлекает структуру. Это может занять время…');
- try{const r=await api('/api/adventures/'+selectedAdventure+'/parse',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});currentDraft=r.draft;const d=r.draft;$('adventure-preview').innerHTML='<h3>'+escapeHtml(d.name)+'</h3><p>'+escapeHtml(d.summary||'')+'</p><div class="grid"><div class="notice">Локаций: '+d.locations.length+'</div><div class="notice">NPC и врагов: '+d.npcs.length+'</div></div><h3>Локации</h3>'+d.locations.map(l=>'<div class="notice"><b>'+escapeHtml(l.name)+'</b><div class="small">'+escapeHtml(l.description||'')+'</div></div>').join('')+'<h3>Персонажи и противники</h3>'+d.npcs.map(n=>'<div class="notice"><b>'+escapeHtml(n.name)+'</b> · '+escapeHtml(n.disposition||'neutral')+' · HP '+escapeHtml(n.hp)+'/'+escapeHtml(n.max_hp)+' · КД '+escapeHtml(n.ac)+'<div class="small muted">'+escapeHtml(n.description||'')+'</div></div>').join('')+'<div class="field"><label>VK peer_id, чтобы сразу подключить кампанию к беседе (необязательно)</label><input id="adventure-peer" type="number" placeholder="Например, ID беседы VK"></div><button class="btn primary" id="import-adventure">Создать кампанию и сохранить в игровой базе</button>';$('import-adventure').onclick=importAdventure;status('adventure-status','Черновик готов. Проверь имена, HP, КД и характеристики перед импортом.','ok');}
- catch(e){status('adventure-status',e.message,'error');}
+ try{
+  const r=await api('/api/adventures/'+selectedAdventure+'/parse',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  currentDraft=r.draft;
+  const d=r.draft;
+  const globalNotes=Array.isArray(d.review_notes)?d.review_notes:[];
+  const abilityLabels={STR:'СИЛ',DEX:'ЛОВ',CON:'ТЕЛ',INT:'ИНТ',WIS:'МДР',CHA:'ХАР'};
+  const reviewHtml=globalNotes.length?'<h3>Замечания по документу</h3><div class="notice">'+globalNotes.map(x=>'<div>• '+escapeHtml(x)+'</div>').join('')+'</div>':'<div class="notice">Общие замечания не сформированы. Всё равно проверь извлечённые данные.</div>';
+  const npcHtml=d.npcs.map(n=>{
+   const scores=n.ability_scores||{};
+   const stats=Object.keys(abilityLabels).map(k=>abilityLabels[k]+': '+(scores[k]??'не распознано')).join(' · ');
+   const notes=Array.isArray(n.review_notes)?n.review_notes:[];
+   return '<div class="notice"><b>'+escapeHtml(n.name)+'</b> · '+escapeHtml(n.category||'npc')+' · '+escapeHtml(n.disposition||'neutral')+'<div class="small">HP '+escapeHtml(n.hp??'не распознано')+'/'+escapeHtml(n.max_hp??'не распознано')+' · КД '+escapeHtml(n.ac??'не распознана')+' · ур. '+escapeHtml(n.level??'не указан')+'</div><div class="small">'+escapeHtml(stats)+'</div><div class="small muted">'+escapeHtml(n.description||'')+'</div>'+(notes.length?'<div class="small" style="color:#e7bf83">'+notes.map(x=>'⚠ '+escapeHtml(x)).join('<br>')+'</div>':'')+'</div>';
+  }).join('');
+  $('adventure-preview').innerHTML='<h3>'+escapeHtml(d.name)+'</h3><p>'+escapeHtml(d.summary||'')+'</p><div class="grid"><div class="notice">Локаций: '+d.locations.length+'</div><div class="notice">NPC и врагов: '+d.npcs.length+'</div></div>'+reviewHtml+'<h3>Локации</h3>'+d.locations.map(l=>'<div class="notice"><b>'+escapeHtml(l.name)+'</b><div class="small">'+escapeHtml(l.description||'')+'</div></div>').join('')+'<h3>Персонажи и противники</h3>'+npcHtml+'<div class="field"><label>VK peer_id, чтобы сразу подключить кампанию к беседе (необязательно)</label><input id="adventure-peer" type="number" placeholder="Например, ID беседы VK"></div><button class="btn primary" id="import-adventure">Создать кампанию и сохранить в игровой базе</button>';
+  $('import-adventure').onclick=importAdventure;
+  status('adventure-status','Черновик готов. Проверь имена, HP, КД, характеристики и предупреждения. После импорта статы можно исправить в разделе «Кампании и NPC».','ok');
+ }catch(e){status('adventure-status',e.message,'error');}
 }
 async function importAdventure(){
  if(!currentDraft)return;
  if(!confirm('Создать кампанию и импортировать её NPC и локации в базу игрового движка?'))return;
- try{const r=await api('/api/adventures/'+selectedAdventure+'/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_id:$('adventure-peer').value})});status('adventure-status','Кампания создана: '+r.name+'. Локаций: '+r.locations+'; NPC: '+r.npcs+(r.peer_id?' · привязана к VK peer_id '+r.peer_id:' · не привязана к беседе VK'),'ok');loadCampaigns();}
- catch(e){status('adventure-status',e.message,'error');}
+ try{
+  const r=await api('/api/adventures/'+selectedAdventure+'/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_id:$('adventure-peer').value})});
+  const warnings=Array.isArray(r.warnings)?r.warnings:[];
+  const summary='Кампания создана: '+r.name+'. Локаций: '+r.locations+'; NPC: '+r.npcs+(r.peer_id?' · привязана к VK peer_id '+r.peer_id:' · не привязана к беседе VK');
+  status('adventure-status',summary+(warnings.length?'\n\nТребуют проверки:\n• '+warnings.join('\n• '):'\nПредупреждений при импорте нет. Всё равно проверь статистику.'),warnings.length?'error':'ok');
+  loadCampaigns();
+ }catch(e){status('adventure-status',e.message,'error');}
 }
 $('reload-campaigns').onclick=loadCampaigns;$('reload-characters').onclick=loadCharacters;$('reload-adventures').onclick=loadAdventures;
 $('upload-adventure').onclick=async()=>{
@@ -754,10 +774,10 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
         location_name = str(item.get("location_name") or "").strip()
         if location_name not in location_names:
             location_name = None
-        if notes:
-            import_warnings.append(f"{npc_name}: " + "; ".join(notes[:4]))
         if item.get("level") is None:
             notes.append("Уровень не указан; временно установлен 1.")
+        if notes:
+            import_warnings.append(f"{npc_name}: " + "; ".join(notes[:6]))
         npc_objects.append(NPC(
             name=npc_name,
             race=race,
