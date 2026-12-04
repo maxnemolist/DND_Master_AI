@@ -55,13 +55,35 @@ The default AI provider is VEGA (`https://api.vega.chat/api/v1`) and the default
 
 ## Commands kept from the VK bot
 
-- `/мастер <действие>` — ask the game master
+- `/помощь` — show player commands; master commands are shown to configured masters
+- `/сессия начать` / `/сессия завершить` — open or close a VK game session (master only)
+- `/сессия статус` — show session status
+- `/мастер <действие>` — ask the game master while a session is open
+- `/бой начать NPC1, NPC2` — start an encounter (master only)
+- `/бой статус` — show initiative, HP and AC
+- `/бой атака ИМЯ_NPC` — request an attack with the equipped main-hand weapon
+- `/бросок атака 15` — submit the physical d20 result (two values when advantage/disadvantage applies)
+- `/бросок урон 6` — submit the physical weapon-damage dice total
+- `/бой защита` / `/бой пропустить` — defend or end the current turn
+- `/бой завершить` — end an encounter early (master only)
 - `/персонаж` — list characters
 - `/персонаж импорт` — import a PDF sheet
 - `/персонаж выбрать ID` — select a character
 - `/факт список` — show canon facts
 - `/факт добавить категория: описание` — add a confirmed fact
 - `/бросок 13` — submit a physical d20 result for an outstanding check
+
+## VK master access and session lifecycle
+
+Set `VK_MASTER_IDS` in the local `.env` to a comma-separated list of trusted VK user IDs. Only these IDs can open/close game sessions, start/end encounters, add confirmed world facts, set player HP/gold, or create trade offers. Do not put this list in a public commit with real personal IDs; the example file contains a placeholder.
+
+A VK group chat session must be opened with `/сессия начать` before players can use `/мастер`. Use `/сессия завершить` to close it. The session flag is stored in `campaign.db` and survives bot restarts.
+
+## VK combat adapter
+
+VK combat uses the existing RealmAI `CombatState`, initiative, turn advancement, weapon modifiers, conditions, HP/death handling, NPC AI and combat finalisation. The interface is text commands, not Discord buttons. Players physically roll attack d20s and damage dice; the bot applies the results to the engine. NPCs use the engine's automated dice and NPC turn logic.
+
+The first VK adapter supports initiative, main-hand weapon attacks, damage, Dodge/Defend, skipping a turn, NPC turns, death saves, HP synchronisation and combat end. It reads supported race/class/stat fields from the imported PDF. If those values are missing or outside the current SRD engine's supported class/race set, combat start is rejected rather than inventing stats. The adapter does not yet expose the full Discord combat UI or every spell, reaction, movement and class feature in VK; spellcasting must be verified separately before using it as an automated rules adjudicator.
 
 ## Character, wallet and trade commands
 
