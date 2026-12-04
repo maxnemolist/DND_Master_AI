@@ -10,12 +10,15 @@ from app import characters, world, party
 
 load_dotenv()
 
-TOKEN = os.getenv("VK_TOKEN")
-GROUP_ID = int(os.getenv("VK_GROUP_ID", "0"))
+TOKEN = (os.getenv("VK_TOKEN") or "").strip()
+try:
+    GROUP_ID = int((os.getenv("VK_GROUP_ID") or "0").strip())
+except ValueError:
+    GROUP_ID = 0
 VERSION = "5.199"
 
 API_URL = "https://api.vk.com/method"
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+OLLAMA_HOST = (os.getenv("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
 OLLAMA_URL = f"{OLLAMA_HOST}/api/chat"
 MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
 
@@ -248,7 +251,12 @@ def detect_pending_check_from_answer(answer, active_character):
     ):
         return None
 
-    dc_match = re.search(r"\b(?:кс|сл|dc)\s*[:=]?\s*(\d{1,2})\b", answer, re.IGNORECASE)
+    dc_match = re.search(
+        r"\b(?:кс|сл|dc)\s*[:=]?\s*(\d{1,2})\b"
+        r"|\bсложност[ьи]\s*(?:проверки\s*)?[:=]?\s*(\d{1,2})\b",
+        answer,
+        re.IGNORECASE,
+    )
     if not dc_match:
         return None
     dc = int(dc_match.group(1))
