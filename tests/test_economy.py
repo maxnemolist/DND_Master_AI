@@ -76,6 +76,16 @@ class EconomyTests(unittest.TestCase):
         self.assertEqual(economy.get_balance(100, 1), 5)
         self.assertEqual(economy.inventory(100, 1), [])
 
+    def test_purchase_migrates_legacy_gold_automatically(self):
+        offer_id = economy.create_offer(100, 1, "Торговец", "Факел", 20)
+
+        ok, message = economy.purchase(100, 1, offer_id)
+
+        self.assertTrue(ok)
+        self.assertIn("Факел", message)
+        self.assertEqual(economy.get_balance(100, 1), 15)
+        self.assertEqual(economy.inventory(100, 1), [("Факел", 1)])
+
 
 if __name__ == "__main__":
     unittest.main()
