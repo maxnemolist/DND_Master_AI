@@ -1,7 +1,7 @@
-"""Layer 3 — Compressed summaries via Ollama LLM.
+"""Layer 3 — Compressed summaries via the configured AI API.
 
 Auto-generates summaries every ~20 interactions using
-the native Ollama API via OllamaClient.
+the shared OpenAI-compatible client.
 """
 
 import logging
@@ -37,10 +37,10 @@ class _SummaryResponse(BaseModel):
 
 
 class Summarizer:
-    """Generates compressed summaries using Ollama (Layer 3)."""
+    """Generates compressed summaries using the configured AI provider (Layer 3)."""
 
     SUMMARY_INTERVAL: int = 20
-    MODEL: str = os.getenv("REALM_SUMMARIZER_MODEL", "qwen3.5:4b")
+    MODEL: str = os.getenv("REALM_SUMMARIZER_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     def __init__(
         self,
@@ -94,7 +94,7 @@ class Summarizer:
         try:
             data = self._client.chat_json(self.MODEL, messages, temperature=0.3)
         except Exception:
-            logger.warning("Ollama call failed for summarization", exc_info=True)
+            logger.warning("AI API call failed for summarization", exc_info=True)
             return None
 
         try:
