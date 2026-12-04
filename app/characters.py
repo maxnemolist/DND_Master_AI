@@ -122,7 +122,7 @@ def parse_character(pdf_data):
     if not name:
         import re
         for pattern in (
-            r"(?im)^\s*(?:имя персонажа|имя персонажа|character name)\s*[:：]\s*(.+?)\s*$",
+            r"(?im)^\s*(?:имя персонажа|персонаж|character name)\s*[:：]\s*(.+?)\s*$",
             r"(?im)^\s*(?:имя|name)\s*[:：]\s*(.+?)\s*$",
         ):
             match = re.search(pattern, text)
@@ -160,6 +160,8 @@ def validate_character_import(character):
     errors = []
     if not character.get("name") or character.get("name") == "Неизвестный персонаж":
         errors.append("имя персонажа")
+    if not character.get("class"):
+        errors.append("класс персонажа")
     if _safe_int(character.get("level"), 1, 20) is None:
         errors.append("уровень (1–20)")
     current_hp = _safe_int(character.get("hp"), 0, 999)
