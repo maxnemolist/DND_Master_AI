@@ -525,26 +525,64 @@ def get_longpoll():
     return vk_api("groups.getLongPollServer", group_id=GROUP_ID)
 
 
-def make_digital_roll_keyboard(kind, context=None):
-    """Build an inline VK text button as an opt-in digital-dice fallback."""
-    label = DIGITAL_ROLL_LABELS.get(kind)
-    if not label:
-        raise ValueError(f"Unknown digital roll kind: {kind}")
+MENU_BUTTONS = (
+    ("🎭 Мой герой", "/персонаж"),
+    ("📋 Карточка", "/персонаж карточка"),
+    ("❤️ Состояние", "/персонаж состояние"),
+    ("⚔️ Бой", "/бой статус"),
+    ("🧭 Осмотреться", "/мастер осмотрись"),
+    ("❔ Помощь", "/помощь"),
+)
+
+
+def _text_button(label, payload, color="secondary"):
     return {
-        "inline": True,
-        "one_time": False,
-        "buttons": [[{
-            "action": {
-                "type": "text",
-                "label": label,
-                "payload": json.dumps(
-                    {"action": "digital_roll", "kind": kind, **(context or {})},
-                    ensure_ascii=False,
-                ),
-            },
-            "color": "primary",
-        }]],
+        "action": {
+            "type": "text",
+            "label": label,
+            "payload": json.dumps(payload, ensure_ascii=False),
+        },
+        "color": color,
     }
+
+
+def make_navigation_keyboard(kind=None, context=None):
+    """Build the always-visible VK reply keyboard, optionally with a dice button."""
+    buttons = [
+        [
+            _text_button(label, {"action": "menu", "command": command}, "primary" if i in (0, 3) else "secondary")
+            for i, (label, command) in enumerate(MENU_BUTTONS[:2])
+        ],
+        [
+            _text_button(label, {"action": "menu", "command": command})
+            for label, command in MENU_BUTTONS[2:4]
+        ],
+        [
+            _text_button(label, {"action": "menu", "command": command})
+            for label, command in MENU_BUTTONS[4:]
+        ],
+    ]
+
+    label = DIGITAL_ROLL_LABELS.get(kind) if kind else None
+    if label:
+        buttons.append([
+            _text_button(
+                label,
+                {"action": "digital_roll", "kind": kind, **(context or {})},
+                "positive",
+            )
+        ])
+
+    # one_time=False keeps the same menu visible after a button press.
+    # No "inline" key: this is a persistent reply keyboard, not a message-local inline keyboard.
+    return {"one_time": False, "buttons": buttons}
+
+
+def make_digital_roll_keyboard(kind, context=None):
+    """Persistent navigation keyboard plus the current contextual digital-dice option."""
+    if kind not in DIGITAL_ROLL_LABELS:
+        raise ValueError(f"Unknown digital roll kind: {kind}")
+    return make_navigation_keyboard(kind, context)
 
 
 def parse_message_payload(message):
@@ -574,16 +612,29 @@ def digital_roll_kind_from_message(message):
     )
 
 
+_MENU_COMMAND_BY_LABEL = {label: command for label, command in MENU_BUTTONS}
+_MENU_ALLOWED_COMMANDS = {command for _, command in MENU_BUTTONS}
+
+
+def menu_command_from_message(message):
+    """Translate a persistent menu button into an existing bot command."""
+    payload = parse_message_payload(message)
+    if payload and payload.get("action") == "menu":
+        command = payload.get("command")
+        return command if command in _MENU_ALLOWED_COMMANDS else None
+    label = (message.get("text") or "").strip()
+    return _MENU_COMMAND_BY_LABEL.get(label)
+
+
 def send_message(peer_id, message, keyboard=None):
     params = {
         "peer_id": peer_id,
         "random_id": random.randint(1, 2**31 - 1),
         "message": message[:4000],
     }
-    if keyboard is not None:
-        params["keyboard"] = json.dumps(keyboard, ensure_ascii=False)
+    active_keyboard = keyboard if keyboard is not None else make_navigation_keyboard()
+    params["keyboard"] = json.dumps(active_keyboard, ensure_ascii=False)
     vk_api("messages.send", **params)
-
 
 def save_history(peer_id, role, content):
     import sqlite3
@@ -1286,6 +1337,10 @@ def main():
                         user_id, peer_id, digital_kind, parse_message_payload(msg)
                     )
                     continue
+
+                menu_command = menu_command_from_message(msg)
+                if menu_command:
+                    text = menu_command
 
                 pdf_url = find_pdf_attachment(msg)
                 if pdf_url:
