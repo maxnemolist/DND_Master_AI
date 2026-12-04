@@ -371,6 +371,29 @@ def get_history(peer_id, limit=16):
     return list(reversed(rows))
 
 
+COMBAT_ACTION_RE = re.compile(
+    r"\b(?:атакую|нападаю|бью|ударяю|стреляю|выстреливаю|наношу удар|"
+    r"начинаю бой|начать бой|вступаю в бой|сражаюсь|"
+    r"нас атакуют|на нас напали|они нападают)\b",
+    re.IGNORECASE,
+)
+
+
+def is_combat_action_request(message):
+    """Recognize explicit combat starts/actions before free-form narration."""
+    normalized = (message or "").strip().lower().replace("ё", "е")
+    return bool(COMBAT_ACTION_RE.search(normalized))
+
+
+def combat_not_available_response():
+    return (
+        "⚔️ Я распознал боевое действие, но VK-версия пока не подключена к "
+        "боевой очереди RealmAI. Инициатива, ходы, атаки и урон здесь ещё не "
+        "рассчитываются. Ничего не засчитано: я не буду выдумывать попадание, "
+        "урон или ответный удар. Сцена и характеристики персонажей не изменены."
+    )
+
+
 def is_new_adventure_request(message):
     normalized = (message or "").strip().lower().replace("ё", "е")
     if re.match(r"^(?:новая игра|новое приключение|новая кампания)(?:\s|:|$)", normalized):
@@ -924,6 +947,12 @@ def main():
                     continue
 
                 save_history(peer_id, "user", player_message)
+
+                if is_combat_action_request(player_message):
+                    answer = combat_not_available_response()
+                    save_history(peer_id, "assistant", answer)
+                    send_message(peer_id, answer)
+                    continue
 
                 if re.search(r"\b(отдаю|плачу|заплачу|покупаю|куплю|передаю)\b", player_message, re.IGNORECASE):
                     answer = (
