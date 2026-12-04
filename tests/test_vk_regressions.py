@@ -17,6 +17,9 @@ class CombatRoutingTests(unittest.TestCase):
     def test_attack_is_routed_to_legacy_combat_handler(self):
         self.assertFalse(RealmVKService.should_use_realm("Я атакую гоблина."))
 
+    def test_loosed_arrow_is_routed_to_legacy_combat_handler(self):
+        self.assertFalse(RealmVKService.should_use_realm("Я выпускаю стрелу в орка."))
+
     def test_spell_is_routed_to_legacy_combat_handler(self):
         self.assertFalse(RealmVKService.should_use_realm("Я произношу заклинание лечения."))
 
