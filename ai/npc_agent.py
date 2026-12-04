@@ -26,7 +26,7 @@ class NPCAgent:
     The caller is responsible for applying disposition_change to the NPC.
     """
 
-    MODEL = os.getenv("REALM_NPC_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
+    MODEL = os.getenv("REALM_NPC_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     NUM_PREDICT = 512
     """Generation cap — 1-3 sentences of dialogue plus reveal list (M7)."""
