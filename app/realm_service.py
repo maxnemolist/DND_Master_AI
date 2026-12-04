@@ -46,10 +46,16 @@ logger = logging.getLogger(__name__)
 # combat/dice adapter exists. This prevents RealmAI's internal RNG from
 # replacing the players' physical dice in attacks and spell resolution.
 _COMBAT_RE = re.compile(
-    r"атак|удар|бью|рублю|режу|колю|стрел|выстрел|напада|сраж|дра|бой|"
-    r"убива|оглуш|застрел|наношу урон|колд|заклин|каст|сотвор|исцеля|"
-    r"магич|волшебств|огненн\w* шар|прокля|телепорт|невидим|"
-    r"\battack\b|\bfight\b|\bshoot\b|\bcast\b|\bspell\b|\bkill\b",
+    # Match actual action words, not arbitrary substrings: the old "дра"
+    # alternative classified "здравствуйте" and "дракон" as combat.
+    r"\b(?:атак\w*|удар\w*|бью|бьет|бьёт|бьют|бил\w*|рублю|рубит|"
+    r"режу|режет|колю|колет|стреля\w*|выстрел\w*|напада\w*|сража\w*|"
+    r"дерусь|дерешься|дерёшься|дерется|дерётся|драться|дрался|дралась|дрались|"
+    r"убива\w*|оглуш\w*|застрел\w*|колд\w*|заклин\w*|каст\w*|"
+    r"сотвор\w*|исцеля\w*|магич\w*|волшебств\w*|прокля\w*|"
+    r"телепорт\w*|невидим\w*|целюсь|прицеливаюсь|размахиваю|"
+    r"\battack\b|\bfight\b|\bshoot\b|\bcast\b|\bspell\b|\bkill\b)\b"
+    r"|\bнаношу\s+урон\b|\bогненн\w*\s+шар\b|\bвступаю\s+в\s+бой\b",
     re.IGNORECASE,
 )
 
