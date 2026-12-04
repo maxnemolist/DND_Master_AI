@@ -816,11 +816,11 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command == "удалить":
-        if len(parts) < 3 or not parts[2].isdigit():
-            send_message(peer_id, "Укажи ID персонажа: /персонаж удалить 1")
+        character_id = parse_bounded_int(parts[2], 1) if len(parts) >= 3 else None
+        if character_id is None:
+            send_message(peer_id, "Укажи корректный ID персонажа: /персонаж удалить 1")
             return
 
-        character_id = int(parts[2])
         row = characters.get_character(user_id, character_id)
         if not row:
             send_message(peer_id, "Персонаж не найден или не принадлежит тебе.")
@@ -890,10 +890,10 @@ def handle_economy_command(user_id, peer_id, text):
 
     if command in ("/кошелёк", "!кошелёк", "/кошелек", "!кошелек"):
         if sub == "установить":
-            if len(parts) < 3 or not parts[2].strip().isdigit():
-                send_message(peer_id, "Формат: /кошелёк установить 507")
+            amount = parse_bounded_int(parts[2], 0) if len(parts) >= 3 else None
+            if amount is None:
+                send_message(peer_id, "Укажи целую сумму от 0 до 2147483647: /кошелёк установить 507")
                 return
-            amount = int(parts[2].strip())
             try:
                 economy.set_balance(user_id, character_id, amount)
             except ValueError as exc:
@@ -941,10 +941,11 @@ def handle_economy_command(user_id, peer_id, text):
                 ))
             return
         if sub == "купить":
-            if len(parts) < 3 or not parts[2].strip().isdigit():
-                send_message(peer_id, "Формат: /торговля купить ID_предложения")
+            offer_id = parse_bounded_int(parts[2], 1) if len(parts) >= 3 else None
+            if offer_id is None:
+                send_message(peer_id, "Укажи корректный ID: /торговля купить ID_предложения")
                 return
-            ok, result = economy.purchase(user_id, character_id, int(parts[2].strip()))
+            ok, result = economy.purchase(user_id, character_id, offer_id)
             send_message(peer_id, result)
             return
         send_message(
