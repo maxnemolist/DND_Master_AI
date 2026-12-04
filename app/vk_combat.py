@@ -327,7 +327,14 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         max_hp = _number(data.get("hp"), "максимум ХП", 1, 999)
     if current_hp < 0 or current_hp > max_hp:
         current_hp = max_hp
-    ac = _number(data.get("armor_class"), "класс защиты", 1, 40)
+    try:
+        ac = _number(data.get("armor_class"), "класс защиты", 1, 40)
+    except ValueError as exc:
+        raise ValueError(
+            f"Класс защиты персонажа «{member['name']}» не распознан. "
+            "Установи его из PDF-листа командой /персонаж кз 15 "
+            "(вместо 15 укажи значение своего персонажа), затем повтори запуск боя."
+        ) from exc
 
     char = Character(
         name=str(member["name"])[:64],
