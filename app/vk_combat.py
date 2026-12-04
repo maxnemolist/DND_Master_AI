@@ -411,7 +411,7 @@ def _load_party_into_session(peer_id: int, session) -> tuple[list[dict[str, Any]
 
 
 def _normalise_npc_reference(value: str) -> str:
-    return re.sub(r"\\s+", " ", str(value or "").casefold().replace("ё", "е")).strip()
+    return re.sub(r"\s+", " ", str(value or "").casefold().replace("ё", "е")).strip()
 
 
 def _resolve_available_npc(npcs, requested_name: str):
@@ -451,12 +451,12 @@ def _infer_generic_combat_archetype(name: str) -> str | None:
     """Infer only well-known generic NPC roles for an explicit /бой command."""
     value = _normalise_npc_reference(name)
     role_patterns = (
-        ("guard", r"\\b(?:страж\\w*|охран\\w*|караул\\w*|дозор\\w*|часов\\w*)\\b"),
-        ("soldier", r"\\b(?:солдат\\w*|воин\\w*)\\b"),
-        ("bandit", r"\\b(?:бандит\\w*|разбойник\\w*|грабител\\w*)\\b"),
-        ("cultist", r"\\bкультист\\w*\\b"),
-        ("captain", r"\\bкапитан\\w*\\b"),
-        ("brute", r"\\b(?:головорез\\w*|громил\\w*)\\b"),
+        ("guard", r"\b(?:страж\w*|охран\w*|караул\w*|дозор\w*|часов\w*)\b"),
+        ("soldier", r"\b(?:солдат\w*|воин\w*)\b"),
+        ("bandit", r"\b(?:бандит\w*|разбойник\w*|грабител\w*)\b"),
+        ("cultist", r"\bкультист\w*\b"),
+        ("captain", r"\bкапитан\w*\b"),
+        ("brute", r"\b(?:головорез\w*|громил\w*)\b"),
     )
     for archetype, pattern in role_patterns:
         if re.search(pattern, value):
