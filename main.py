@@ -862,17 +862,24 @@ def handle_character_command(user_id, peer_id, text):
 
 
 _PAYMENT_INTENT_RE = re.compile(
-    r"\b(?:покупаю|куплю|купить|покупка|приобретаю|приобрести|"
-    r"плачу|заплачу|оплачиваю|оплатить|продаю|продать)\b"
+    r"\b(?:покуп\w*|приобрет\w*|плачу|заплачу|платить|оплач\w*|продаю|продать|продам)\b"
     r"|\b(?:отдаю|передаю)\b.{0,50}"
-    r"\b(?:зм|золот\w*|монет\w*|деньг\w*|серебр\w*|медн\w*)\b",
+    r"\b(?:зм|золото|золотых|монет\w*|деньг\w*|серебро|серебряных\s+монет|медных\s+монет)\b",
     re.IGNORECASE,
 )
 
 
 def is_payment_intent(player_message):
     """Only intercept explicit purchases/sales or transfers of currency."""
-    return bool(_PAYMENT_INTENT_RE.search(player_message or ""))
+    text = (player_message or "").casefold().replace("ё", "е")
+    negated = re.search(
+        r"\bне\s+(?:(?:буду|стану|хочу)\s+)?"
+        r"(?:покуп\w*|приобрет\w*|плат\w*|оплач\w*|прода\w*)\b",
+        text,
+    )
+    if negated:
+        return False
+    return bool(_PAYMENT_INTENT_RE.search(text))
 
 
 def handle_economy_command(user_id, peer_id, text):
