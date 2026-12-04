@@ -390,12 +390,13 @@ def handle_roll_command(user_id, peer_id, text):
         return
 
     field_id, skill_name = SKILL_FIELDS[skill_key]
-    raw_bonus = active["data"].get("fields", {}).get(field_id)
-
-    try:
-        bonus = int(str(raw_bonus).replace("+", "").strip())
-    except (ValueError, TypeError):
-        send_message(peer_id, f"В карточке {active['name']} не найден бонус «{skill_name}».")
+    bonus = characters.get_skill_bonus(active, skill_key)
+    if bonus is None:
+        send_message(
+            peer_id,
+            f"В карточке {active['name']} не найден бонус «{skill_name}». "
+            "Проверь импорт PDF: навык должен быть указан в разделе навыков."
+        )
         return
 
     total, success = resolve_skill_check(die, bonus, dc)
@@ -1431,12 +1432,19 @@ def main():
                             user_id, peer_id, skill_key, dc,
                             character_id, reason
                         )
-                        bonus = active["data"].get("fields", {}).get(field_id, "?")
+                        bonus = characters.get_skill_bonus(active, skill_key)
+                        if bonus is None:
+                            send_message(
+                                peer_id,
+                                f"В карточке «{active['name']}» не найден бонус навыка «{skill_name}». "
+                                "Проверь, что импорт завершён корректно, и при необходимости уточни значение."
+                            )
+                            continue
 
                         send_message(
                             peer_id,
                             f"🎲 Проверка: {skill_name} "
-                            f"(бонус {bonus}, КС {dc}).\n"
+                            f"(бонус {bonus:+d}, КС {dc}).\n"
                             f"{reason}\n"
                             f"Брось физический d20 и отправь: /бросок 12 "
                             "или нажми кнопку, чтобы бросить цифровой кубик.",
