@@ -802,6 +802,40 @@ def _parse_saving_throws(fields, pages):
     return result
 
 
+def _extract_raster_stat_row(text):
+    """Read the ordered stat strip used by raster exports of modern sheets."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    for index, line in enumerate(lines):
+        normalised = _normalise_key(line)
+        if not (
+            ("кд" in normalised or "кз" in normalised)
+            and ("максхит" in normalised or "максhp" in normalised or "максхп" in normalised)
+            and ("инициатива" in normalised or "иниц" in normalised)
+        ):
+            continue
+        candidates = []
+        for offset in (-2, -1, 1, 2):
+            pos = index + offset
+            if not 0 <= pos < len(lines):
+                continue
+            values = re.findall(r"(?<!\d)[+-]?\s*\d{1,3}(?!\d)", lines[pos])
+            if len(values) >= 2:
+                numbers = []
+                for item in values:
+                    try:
+                        numbers.append(int(item.replace(" ", "")))
+                    except ValueError:
+                        continue
+                if len(numbers) >= 2:
+                    candidates.append((abs(offset), numbers))
+        if candidates:
+            numbers = min(candidates, key=lambda item: item[0])[1]
+            ac, maximum = numbers[0], numbers[1]
+            if 1 <= ac <= 40 and 1 <= maximum <= 999:
+                return ac, maximum
+    return None, None
+
+
 def parse_character(pdf_data):
     fields = pdf_data.get("fields") or {}
     text = pdf_data.get("text") or ""
@@ -811,6 +845,7 @@ def parse_character(pdf_data):
         fields, text, pages,
     )
     abilities = _parse_ability_values(fields, pages)
+    raster_ac, raster_max_hp = _extract_raster_stat_row(text)
 
     armor_class = _integer(
         _field_value(fields, "text_6agjh", "armorclass", "ac", "кз", "кд",
@@ -822,6 +857,8 @@ def parse_character(pdf_data):
             pages[0], ("кд", "кз", "armorclass", "classarmor"),
             y_direction="above", x_tolerance=100,
         ) if pages else None
+    if armor_class is None and raster_ac is not None:
+        armor_class = raster_ac
     if armor_class is None:
         match = re.search(
             r"(?:(\d{1,2})\s*(?:кд|кз)\b|(?:кд|кз|класс\s+(?:защиты|доспеха))\s*[:=]?\s*(\d{1,2}))",
@@ -851,6 +888,8 @@ def parse_character(pdf_data):
     if max_hp is None and max_widget:
         max_hp = _integer(max_widget, minimum=1, maximum=999)
 
+    if max_hp is None and raster_max_hp is not None:
+        max_hp = raster_max_hp
     if max_hp is None and pages:
         max_hp = _near_label_number(
             pages[0], ("макс", "maxhp", "maximum"),
