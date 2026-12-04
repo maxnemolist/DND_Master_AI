@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from app.characters import DB_PATH
+from app.characters import DB_PATH, get_game_state
 
 
 def init_party() -> None:
@@ -62,11 +62,17 @@ def format_party_context(peer_id: int) -> str:
     for member in party:
         data = member["data"]
         fields = data.get("fields") or {}
-        hp = data.get("hp") or "не указаны"
-        max_hp = data.get("max_hp")
+        state = get_game_state({"data": data})
+        hp = state.get("current_hp", data.get("hp") or "не указаны")
+        max_hp = state.get("max_hp") or data.get("max_hp")
         if max_hp:
             hp = f"{hp}/{max_hp}"
-        ac = data.get("armor_class") or "не распознана"
+        ac = data.get("armor_class") or fields.get("text_16wgea") or "не распознана"
+        try:
+            if int(ac) > 30:
+                ac = fields.get("text_16wgea") or "не распознана"
+        except (TypeError, ValueError):
+            pass
         lines.append(
             f"- {member['name']}: {data.get('race') or 'раса не указана'}, "
             f"{fields.get('text_2qgox_class') or 'класс не распознан'}, "
