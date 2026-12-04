@@ -20,6 +20,9 @@ def test_opening_prompt_from_user_starts_new_adventure():
 
 def test_combat_intent_is_recognized_before_free_form_llm():
     assert is_combat_action_request("Я атакую гоблина.")
+    assert is_combat_action_request("Хочу атаковать бандита.")
+    assert is_combat_action_request("Начинаю атаку по гоблину.")
+    assert is_combat_action_request("Гоблин атакует меня.")
     assert is_combat_action_request("На нас напали!")
     assert not is_combat_action_request("Я осматриваю таверну.")
 
