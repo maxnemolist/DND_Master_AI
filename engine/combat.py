@@ -797,6 +797,129 @@ def resolve_attack(
     )
 
 
+
+def attack_requires_two_d20(
+    attacker: Combatant,
+    defender: Combatant,
+    advantage: bool = False,
+    disadvantage: bool = False,
+) -> bool:
+    """Return whether the effective attack has advantage or disadvantage."""
+    if has_disadvantage_on_attacks(attacker.conditions):
+        disadvantage = True
+    if grants_advantage_to_attackers(defender.conditions):
+        advantage = True
+    if imposes_disadvantage_on_attackers(defender.conditions):
+        disadvantage = True
+    return advantage != disadvantage
+
+
+def attack_damage_dice(weapon: Weapon, critical: bool = False) -> str:
+    """Return the physical dice expression required for a weapon attack."""
+    return _double_dice(weapon.damage_dice) if critical else weapon.damage_dice
+
+
+def resolve_attack_with_rolls(
+    attacker: Combatant,
+    defender: Combatant,
+    weapon: Weapon,
+    attack_rolls: list[int],
+    damage_roll_total: int | None = None,
+    advantage: bool = False,
+    disadvantage: bool = False,
+    state: CombatState | None = None,
+) -> AttackResult:
+    """Resolve a weapon attack from physical dice results supplied by a player.
+
+    If damage_roll_total is None, only the d20 check is evaluated so the caller
+    can ask for physical damage dice after a hit. Otherwise damage_roll_total
+    is the raw result of the weapon dice, including any modifier in its dice
+    expression but excluding the attacker's ability modifier.
+    """
+    if any(not isinstance(value, int) or value < 1 or value > 20 for value in attack_rolls):
+        raise ValueError("Attack d20 results must be between 1 and 20.")
+
+    if has_disadvantage_on_attacks(attacker.conditions):
+        disadvantage = True
+    if grants_advantage_to_attackers(defender.conditions):
+        advantage = True
+    if imposes_disadvantage_on_attackers(defender.conditions):
+        disadvantage = True
+
+    if advantage and disadvantage:
+        advantage = False
+        disadvantage = False
+
+    required_rolls = 2 if advantage or disadvantage else 1
+    if len(attack_rolls) != required_rolls:
+        raise ValueError(
+            f"This attack requires exactly {required_rolls} physical d20 result(s)."
+        )
+
+    attack_mod = compute_attack_modifier(attacker, weapon)
+    raw_roll = (
+        max(attack_rolls) if advantage
+        else min(attack_rolls) if disadvantage
+        else attack_rolls[0]
+    )
+    attack_total = raw_roll + attack_mod
+    target_ac = defender.character.ac
+    margin = attack_total - target_ac
+
+    if raw_roll == 1:
+        outcome = RollOutcome.CRITICAL_FAILURE
+    elif raw_roll == 20:
+        outcome = RollOutcome.CRITICAL_SUCCESS
+    elif margin <= -5:
+        outcome = RollOutcome.FAILURE
+    elif margin < 0:
+        outcome = RollOutcome.NEAR_FAILURE
+    elif margin < 5:
+        outcome = RollOutcome.NEAR_SUCCESS
+    else:
+        outcome = RollOutcome.SUCCESS
+
+    hit = raw_roll != 1 and (raw_roll == 20 or margin >= 0)
+    critical = raw_roll == 20
+
+    if hit and _crit_eligible_helpless(defender) and _in_melee_range(attacker, defender):
+        critical = True
+        outcome = RollOutcome.CRITICAL_SUCCESS
+
+    damage = 0
+    if hit and damage_roll_total is not None:
+        damage_expr = attack_damage_dice(weapon, critical)
+        count, sides, modifier = parse_dice(damage_expr)
+        minimum = count + modifier
+        maximum = count * sides + modifier
+        if damage_roll_total < minimum or damage_roll_total > maximum:
+            raise ValueError(
+                f"Damage total must be between {minimum} and {maximum} "
+                f"for {damage_expr}."
+            )
+        damage = max(
+            0,
+            damage_roll_total + compute_damage_modifier(attacker, weapon),
+        )
+        if damage > 0:
+            apply_damage(defender, damage, state=state)
+
+    return AttackResult(
+        attacker=attacker.name,
+        defender=defender.name,
+        weapon_name=weapon.name,
+        attack_roll=raw_roll,
+        attack_total=attack_total,
+        ac=target_ac,
+        hit=hit,
+        critical=critical,
+        outcome=outcome,
+        damage=damage,
+        damage_type=weapon.damage_type,
+        defender_hp_remaining=defender.character.hp,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Spell resolution
 # ---------------------------------------------------------------------------
