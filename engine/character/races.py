@@ -203,3 +203,36 @@ RACIAL_FEATURES: dict[Race, list[Feature]] = {
         ),
     ],
 }
+
+
+# All remaining races and lineages listed by dnd.su are valid character origins.
+# Their imported ability scores are authoritative; no hidden score changes are
+# applied here. Entries without an individually implemented rules profile use
+# the conservative Medium/30 ft. baseline until their source-specific traits
+# are implemented.
+for _race in Race:
+    RACIAL_ABILITY_BONUSES.setdefault(_race, {})
+    RACIAL_SIZE.setdefault(_race, Size.MEDIUM)
+    RACIAL_SPEED.setdefault(_race, 30)
+    RACIAL_FEATURES.setdefault(_race, [])
+
+# Widely used published movement/size profiles that differ from the baseline.
+for _race in (Race.AARAKOCRA,):
+    RACIAL_SPEED[_race] = 30  # legacy and MPMM versions differ; sheet speed takes precedence in combat
+for _race in (
+    Race.GOBLIN, Race.KOBOLD, Race.FAIRY, Race.AUTOGNOME, Race.DEEP_GNOME,
+    Race.GRUNG, Race.KHENRA,
+):
+    RACIAL_SIZE[_race] = Size.SMALL
+for _race in (Race.CENTAUR,):
+    RACIAL_SPEED[_race] = 40
+for _race in (Race.AARAKOCRA, Race.OWLIN, Race.FAIRY, Race.HADOZEE):
+    RACIAL_FEATURES[_race] = [
+        Feature(
+            name="Flight",
+            source=_RS,
+            source_name=_race.value,
+            description="This ancestry has a flight movement trait; its exact restrictions depend on the source version.",
+            effects=[MechanicalEffect(effect_type="flight", value=30)],
+        )
+    ]
