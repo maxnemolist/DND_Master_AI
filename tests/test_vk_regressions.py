@@ -7,7 +7,9 @@ from app.realm_service import RealmVKService
 from main import (
     detect_pending_check_from_answer,
     detect_required_check,
+    handle_character_command,
     is_payment_intent,
+    parse_bounded_int,
     resolve_skill_check,
 )
 
@@ -36,6 +38,34 @@ class CombatRoutingTests(unittest.TestCase):
 
     def test_spell_is_routed_to_legacy_combat_handler(self):
         self.assertFalse(RealmVKService.should_use_realm("Я произношу заклинание лечения."))
+
+
+class CommandParsingTests(unittest.TestCase):
+    def test_bounded_integer_accepts_signed_small_values(self):
+        self.assertEqual(parse_bounded_int("+7", -100, 100), 7)
+        self.assertEqual(parse_bounded_int("-7", -100, 100), -7)
+
+    def test_bounded_integer_rejects_huge_values(self):
+        self.assertIsNone(parse_bounded_int("9" * 100, 0, 1000))
+        self.assertIsNone(parse_bounded_int("1001", 0, 1000))
+
+    def test_documented_plus_seven_gold_command_is_accepted(self):
+        with (
+            patch("main.characters.get_active_character", return_value={"id": 42, "name": "Герой"}),
+            patch("main.send_message"),
+            patch("app.economy.adjust_balance", return_value=(True, "Золото: 7 зм.")) as adjust,
+        ):
+            handle_character_command(100, 200, "/персонаж золото +7")
+        adjust.assert_called_once_with(100, 42, 7)
+
+    def test_documented_minus_seven_gold_command_is_accepted(self):
+        with (
+            patch("main.characters.get_active_character", return_value={"id": 42, "name": "Герой"}),
+            patch("main.send_message"),
+            patch("app.economy.adjust_balance", return_value=(True, "Золото: 7 зм.")) as adjust,
+        ):
+            handle_character_command(100, 200, "/персонаж золото -7")
+        adjust.assert_called_once_with(100, 42, -7)
 
 
 class PaymentIntentTests(unittest.TestCase):
