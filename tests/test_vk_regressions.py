@@ -1,9 +1,11 @@
 """Regression tests for the VK adapter's D&D rules and action routing."""
 
+import asyncio
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.realm_service import RealmVKService
+from app.realm_service import RealmVKService, _run_pipeline_locked
 from main import (
     detect_pending_check_from_answer,
     detect_required_check,
@@ -12,6 +14,26 @@ from main import (
     parse_bounded_int,
     resolve_skill_check,
 )
+
+
+class PipelineLockTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vk_pipeline_holds_session_lock_and_releases_it(self):
+        session = SimpleNamespace(action_lock=asyncio.Lock())
+
+        class FakePipeline:
+            async def process(self, player_message):
+                self.assertion = (
+                    session.action_lock.locked(),
+                    player_message,
+                )
+                return "done"
+
+        pipeline = FakePipeline()
+        result = await _run_pipeline_locked(pipeline, session, "проверить дверь")
+
+        self.assertEqual(result, "done")
+        self.assertEqual(pipeline.assertion, (True, "проверить дверь"))
+        self.assertFalse(session.action_lock.locked())
 
 
 class CombatRoutingTests(unittest.TestCase):
