@@ -297,6 +297,12 @@ class RealmVKService:
             session.ollama_client = client
             session.interpreter = Interpreter(client)
             session.narrator = Narrator(client)
+            # RealmAI TALK requires both services; without them the pipeline
+            # silently degrades every NPC conversation to a generic sentence.
+            from ai.npc_agent import NPCAgent
+            from ai.npc_generator import NPCGenerator
+            session.npc_agent = NPCAgent(client)
+            session.npc_generator = NPCGenerator(client)
             session.story_bible = StoryBibleLogger(campaign.id)
             # Restore the persisted summary + sliding window immediately.
             # Without this, the first action after a bot restart would have
