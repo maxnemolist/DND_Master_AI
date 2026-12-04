@@ -194,10 +194,11 @@ class RealmVKService:
                 arrival_hook=str(data.get("arrival_hook", "")).strip()[:700],
                 connections=[str(x).strip()[:120] for x in data.get("connections", []) if isinstance(x, str) and x.strip()][:3]
                     if isinstance(data.get("connections", []), list) else [],
-                npcs_present=[str(x).strip()[:120] for x in data.get("npcs_present", []) if isinstance(x, str) and x.strip()][:5]
-                    if isinstance(data.get("npcs_present", []), list) else [],
-                items_available=[str(x).strip()[:120] for x in data.get("items_available", []) if isinstance(x, str) and x.strip()][:5]
-                    if isinstance(data.get("items_available", []), list) else [],
+                # Do not promote model-suggested NPCs or loot into world
+                # state. Those must be established by confirmed campaign facts
+                # or a later, explicit game event.
+                npcs_present=[],
+                items_available=[],
             )
             with self.db_factory() as db:
                 LocationRepository(db).upsert(location, session.campaign.id)
@@ -302,6 +303,12 @@ class RealmVKService:
             finally:
                 memory_db.close()
 
+            # NPC names stored on a location must be promoted to domain rows,
+            # otherwise the entity resolver cannot target or talk to them.
+            if session.current_location is not None:
+                from bot.scene_hydration import hydrate_scene
+                hydrate_scene(session, db_factory=self.db_factory)
+
             # ChromaDB / semantic embeddings are intentionally disabled for
             # this VK integration. SQL-backed exchange memory remains active.
             self._sessions[peer_id] = session
@@ -400,6 +407,9 @@ class RealmVKService:
                     world_facts=world_facts,
                     character_text=(party_context + "\n\n" + character_text).strip(),
                 )
+                if session.current_location is not None:
+                    from bot.scene_hydration import hydrate_scene
+                    hydrate_scene(session, db_factory=self.db_factory)
             # Keep VK facts/history in the dedicated scene context. The
             # memory_context field is reserved for RealmAI's own persisted
             # summaries; appending snapshots here would duplicate history
@@ -428,9 +438,23 @@ class RealmVKService:
             if isinstance(result, ActionPipelineResult):
                 # State references may be replaced during movement/encounter
                 # transitions; keep the cached session in sync.
+                previous_location_name = (
+                    session.current_location.name
+                    if session.current_location is not None else None
+                )
+                previous_present_npcs = (
+                    list(session.current_location.npcs_present)
+                    if session.current_location is not None else []
+                )
                 session.current_location = pipeline.location
                 session.npcs = pipeline.npcs
                 session.combat_state = pipeline.combat_state
+                if session.current_location is not None and (
+                    session.current_location.name != previous_location_name
+                    or session.current_location.npcs_present != previous_present_npcs
+                ):
+                    from bot.scene_hydration import hydrate_scene
+                    hydrate_scene(session, db_factory=self.db_factory)
                 action_type = getattr(result.interpreted_action.action_type, "value", str(result.interpreted_action.action_type))
                 asks_about_scene = bool(re.search(
                     r"вижу|видно|вокруг|обстанов|где я|что передо мной|что рядом|осмотр|look|surroundings|around me",
