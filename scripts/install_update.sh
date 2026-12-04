@@ -20,7 +20,7 @@ BACKUP_DIR="${TARGET_DIR}.backup_${STAMP}"
 mkdir -p "$BACKUP_DIR"
 
 ITEMS=(
-  main.py app ai bot db engine memory world scripts requirements.txt README.md
+  main.py app ai bot db engine memory world scripts tests requirements.txt README.md
   .gitignore .env.example INTEGRATION_TEST_REPORT.md
   REALMAI_ARCHITECTURE.md REALMAI_UPSTREAM_README.md REALMAI_LICENSE
 )
@@ -71,6 +71,8 @@ for module in (
     importlib.import_module(module)
 print("Проверка импорта: OK")
 PY
+
+"$VENV_DIR/bin/python" -m unittest discover -s tests -v
 
 cat <<EOF
 
