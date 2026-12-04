@@ -1,7 +1,7 @@
 """Background neighbor-location pre-generation (chantier I / finding H8).
 
 A MOVE to a never-generated location pays ~57-80 s of synchronous
-WorldGenerator (9b) inside the action pipeline (``bot/world_navigation.py``).
+WorldGenerator (4b) inside the action pipeline (``bot/world_navigation.py``).
 This module generates the *neighbors* of the current location in a
 background task scheduled on arrival (campaign launch, MOVE, /resume), so
 the next MOVE finds a fully generated row in the DB and resolves instantly.
@@ -82,7 +82,7 @@ def schedule_location_prefetch(
     if location is None:
         return None
     if _combat_active(session):
-        # Between combat turns action_lock is free, so a 9b prefetch job
+        # Between combat turns action_lock is free, so a background location prefetch job
         # could start and the next turn would queue behind it — the
         # arrival hook re-schedules on the next MOVE, so just skip for now.
         return None
