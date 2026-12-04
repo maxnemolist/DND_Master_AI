@@ -236,8 +236,6 @@ def detect_required_check(user_id, peer_id, player_message):
     narrative model silently resolve a meaningful skill attempt.
     """
     active = characters.get_active_character(user_id)
-    if not active:
-        return None
 
     from app.checks import infer_skill_check
 
@@ -247,7 +245,8 @@ def detect_required_check(user_id, peer_id, player_message):
     if check.skill_key not in SKILL_FIELDS:
         return None
 
-    return check.skill_key, check.dc, active["id"], check.reason
+    character_id = active["id"] if active else None
+    return check.skill_key, check.dc, character_id, check.reason
 
 
 def detect_pending_check_from_answer(answer, active_character):
@@ -1159,30 +1158,38 @@ def main():
 
                 try:
                     active = characters.get_active_character(user_id)
+                    pending = detect_required_check(
+                        user_id, peer_id, player_message
+                    )
 
-                    if active:
-                        pending = detect_required_check(
-                            user_id, peer_id, player_message
-                        )
+                    if pending:
+                        skill_key, dc, character_id, reason = pending
+                        field_id, skill_name = SKILL_FIELDS[skill_key]
 
-                        if pending:
-                            skill_key, dc, character_id, reason = pending
-                            save_pending_check(
-                                user_id, peer_id, skill_key, dc,
-                                character_id, reason
-                            )
-
-                            field_id, skill_name = SKILL_FIELDS[skill_key]
-                            bonus = active["data"].get("fields", {}).get(field_id, "?")
-
+                        if active is None or character_id is None:
                             send_message(
                                 peer_id,
-                                f"🎲 Проверка: {skill_name} "
-                                f"(бонус {bonus}, КС {dc}).\n"
-                                f"{reason}\n"
-                                f"Брось физический d20 и отправь: /бросок 12"
+                                f"🎲 Для проверки {skill_name} нужен выбранный персонаж. "
+                                "Сначала отправь /персонаж и выбери карточку командой "
+                                "/персонаж выбрать ID. Я не буду засчитывать такую попытку "
+                                "без броска и бонуса персонажа."
                             )
                             continue
+
+                        save_pending_check(
+                            user_id, peer_id, skill_key, dc,
+                            character_id, reason
+                        )
+                        bonus = active["data"].get("fields", {}).get(field_id, "?")
+
+                        send_message(
+                            peer_id,
+                            f"🎲 Проверка: {skill_name} "
+                            f"(бонус {bonus}, КС {dc}).\n"
+                            f"{reason}\n"
+                            f"Брось физический d20 и отправь: /бросок 12"
+                        )
+                        continue
 
                     answer = ask_master(peer_id, user_id, player_message)
                     if not answer:
