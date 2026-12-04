@@ -15,7 +15,7 @@ class Ability(StrEnum):
 
 
 class Race(StrEnum):
-    """Playable races (SRD 5e subset)."""
+    """Playable SRD races plus explicitly supported setting-specific races."""
 
     HUMAN = "Human"
     ELF = "Elf"
@@ -24,6 +24,7 @@ class Race(StrEnum):
     HALF_ORC = "Half-Orc"
     GNOME = "Gnome"
     TIEFLING = "Tiefling"
+    GIFF = "Giff"  # Spelljammer; core combat profile supported, racial traits are not automated yet
 
 
 class CharacterClass(StrEnum):
