@@ -93,7 +93,7 @@ def _extract_armor_class(fields, text=""):
     import re
 
     def valid_number(value):
-        match = re.search(r"(?<!\\d)(\\d{1,2})(?!\\d)", str(value or ""))
+        match = re.search(r"(?<!\d)(\d{1,2})(?!\d)", str(value or ""))
         if not match:
             return ""
         number = int(match.group(1))
@@ -113,7 +113,7 @@ def _extract_armor_class(fields, text=""):
     lines = [line.strip() for line in str(text or "").splitlines()]
     label = re.compile(
         r"^(?:класс\\s+защиты|кз|armor\\s*class|armou?r\\s*class|ac)"
-        r"\\s*[:=–—-]?\\s*(\\d{1,2})?$",
+        r"\\s*[:=–—-]?\\s*(\d{1,2})?$",
         re.IGNORECASE,
     )
     for index, line in enumerate(lines):
@@ -127,7 +127,7 @@ def _extract_armor_class(fields, text=""):
                 return parsed
         if index + 1 < len(lines):
             parsed = valid_number(lines[index + 1])
-            if parsed and re.fullmatch(r"\\d{1,2}", lines[index + 1]):
+            if parsed and re.fullmatch(r"\d{1,2}", lines[index + 1]):
                 return parsed
     return ""
 
@@ -384,6 +384,33 @@ def update_character_data(vk_user_id, character_id, mutate):
             (json.dumps(data, ensure_ascii=False), character_id, vk_user_id),
         )
         return True, data
+
+
+
+def set_armor_class(vk_user_id, character_id, value):
+    """Set a missing or incorrect AC on an already imported character."""
+    try:
+        armor_class = int(value)
+    except (TypeError, ValueError):
+        return False, "Класс защиты должен быть целым числом от 1 до 40."
+    if not 1 <= armor_class <= 40:
+        return False, "Класс защиты должен быть в диапазоне от 1 до 40."
+
+    def mutate(data):
+        data["armor_class"] = str(armor_class)
+        fields = data.get("fields")
+        if not isinstance(fields, dict):
+            fields = {}
+            data["fields"] = fields
+        fields["text_9efgi"] = str(armor_class)
+
+    try:
+        ok, result = update_character_data(vk_user_id, character_id, mutate)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, result
+    return True, f"Класс защиты обновлён: {armor_class}."
 
 
 def set_current_hp(vk_user_id, character_id, value):
