@@ -284,10 +284,57 @@ class RealmVKService:
             session.interpreter = Interpreter(client)
             session.narrator = Narrator(client)
             session.story_bible = StoryBibleLogger(campaign.id)
+            # Restore the persisted summary + sliding window immediately.
+            # Without this, the first action after a bot restart would have
+            # no long-term memory until that action had already completed.
+            from memory.context_assembler import ContextAssembler
+            memory_db = self.db_factory()
+            try:
+                session.memory_context = ContextAssembler(
+                    memory_db, None, client
+                ).assemble_memory_prefix(campaign.id)
+            finally:
+                memory_db.close()
+
             # ChromaDB / semantic embeddings are intentionally disabled for
             # this VK integration. SQL-backed exchange memory remains active.
             self._sessions[peer_id] = session
             return session
+
+    def record_external_turn(
+        self,
+        *,
+        peer_id: int,
+        player_input: str,
+        narration: str,
+    ) -> None:
+        """Persist a turn handled by the legacy VK fallback into RealmAI memory.
+
+        Combat/spell actions intentionally bypass the RealmAI rules pipeline,
+        but their outcomes must still be retained for later story continuity.
+        """
+        if not player_input and not narration:
+            return
+
+        try:
+            session = self._load_or_create_session(peer_id)
+            from bot.pipeline.narrate import update_memory_after_turn
+
+            future = asyncio.run_coroutine_threadsafe(
+                update_memory_after_turn(
+                    session=session,
+                    db_factory=self.db_factory,
+                    player_input=player_input,
+                    narration=narration,
+                ),
+                self._async_loop,
+            )
+            future.result(timeout=90)
+        except Exception:
+            logger.exception(
+                "Failed to persist legacy VK turn in RealmAI memory for peer %s",
+                peer_id,
+            )
 
     @staticmethod
     def _render_vk_context(
