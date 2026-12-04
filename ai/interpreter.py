@@ -46,14 +46,14 @@ def _lookup_action_type(raw: object) -> ActionType | None:
 class Interpreter:
     """Interprets player free text as a structured game action.
 
-    Uses Qwen 3.5 4B for fast, deterministic JSON classification.
+    Uses the configured chat model for fast, deterministic JSON classification.
     Never decides game mechanics — only classifies player intent.
     """
 
     MODEL = os.getenv("REALM_INTERPRETER_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
 
-    NUM_PREDICT = 448
-    """Generation cap — one flat JSON action object + pending_intents (M7)."""
+    NUM_PREDICT = 2048
+    """Budget for low-effort Aion reasoning plus one structured action JSON."""
 
     def __init__(self, client: OllamaClient) -> None:
         self._client = client
