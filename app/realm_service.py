@@ -68,6 +68,23 @@ class RealmVKService:
         self._lock = threading.RLock()
         self._ensure_binding_table()
 
+        # Keep one event loop alive for the lifetime of the VK adapter.
+        # The RealmAI pipeline schedules background memory tasks; asyncio.run()
+        # would cancel those tasks every time a player sends an action.
+        self._async_loop = asyncio.new_event_loop()
+        self._async_thread = threading.Thread(
+            target=self._run_async_loop,
+            args=(self._async_loop,),
+            name="realm-vk-asyncio",
+            daemon=True,
+        )
+        self._async_thread.start()
+
+    @staticmethod
+    def _run_async_loop(loop: asyncio.AbstractEventLoop) -> None:
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+
     def _ensure_binding_table(self) -> None:
         with sqlite3.connect(characters.DB_PATH) as db:
             db.execute(
@@ -349,7 +366,11 @@ class RealmVKService:
                 session=session,
                 db_factory=self.db_factory,
             )
-            result = asyncio.run(pipeline.process(player_message))
+            future = asyncio.run_coroutine_threadsafe(
+                pipeline.process(player_message),
+                self._async_loop,
+            )
+            result = future.result()
 
             if isinstance(result, ActionPipelineResult):
                 # State references may be replaced during movement/encounter
