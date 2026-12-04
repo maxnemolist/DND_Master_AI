@@ -1,6 +1,7 @@
 """NPC Generator — produces canon backstory sheets for newly-encountered NPCs."""
 
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,7 +32,7 @@ class NPCGenerator:
     returns empty lists.
     """
 
-    MODEL = "qwen3.5:4b"
+    MODEL = os.getenv("REALM_NPC_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     def __init__(
         self,
