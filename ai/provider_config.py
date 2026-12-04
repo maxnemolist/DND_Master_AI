@@ -109,7 +109,7 @@ def _write_env_value(key: str, value: str) -> None:
     ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
     lines = ENV_PATH.read_text(encoding="utf-8").splitlines() if ENV_PATH.exists() else []
     replacement = f"{key}={json.dumps(value, ensure_ascii=False)}"
-    pattern = re.compile(rf"^\\s*{re.escape(key)}\\s*=")
+    pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
     for index, line in enumerate(lines):
         if pattern.match(line):
             lines[index] = replacement
