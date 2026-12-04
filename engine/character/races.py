@@ -11,6 +11,8 @@ RACIAL_ABILITY_BONUSES: dict[Race, dict[Ability, int]] = {
     Race.HALF_ORC: {Ability.STR: 2, Ability.CON: 1},
     Race.GNOME: {Ability.INT: 2},
     Race.TIEFLING: {Ability.CHA: 2, Ability.INT: 1},
+    # Giff ability scores are taken from the imported character sheet.
+    Race.GIFF: {},
 }
 
 RACIAL_SIZE: dict[Race, Size] = {
@@ -21,6 +23,7 @@ RACIAL_SIZE: dict[Race, Size] = {
     Race.HALF_ORC: Size.MEDIUM,
     Race.GNOME: Size.SMALL,
     Race.TIEFLING: Size.MEDIUM,
+    Race.GIFF: Size.MEDIUM,
 }
 
 RACIAL_SPEED: dict[Race, int] = {
@@ -31,6 +34,7 @@ RACIAL_SPEED: dict[Race, int] = {
     Race.HALF_ORC: 30,
     Race.GNOME: 25,
     Race.TIEFLING: 30,
+    Race.GIFF: 30,
 }
 
 # ── Racial features catalog ──────────────────────────────────────────────
@@ -39,6 +43,8 @@ _RS = FeatureSource.RACE  # shorthand
 
 RACIAL_FEATURES: dict[Race, list[Feature]] = {
     Race.HUMAN: [],  # +1 to all handled by ability bonuses
+    # Spelljammer-specific Giff traits are not yet automated by the combat engine.
+    Race.GIFF: [],
     Race.ELF: [
         Feature(
             name="Darkvision",
