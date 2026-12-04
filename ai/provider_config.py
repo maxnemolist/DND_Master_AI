@@ -67,12 +67,8 @@ def load_provider_settings() -> dict[str, str]:
         "VEGA_MODEL" if provider == "vega" else "OLLAMA_MODEL", ""
     )
     model = str(stored.get("model") or env_model or defaults["model"]).strip()
-    base_url = str(stored.get("base_url") or defaults["base_url"]).strip().rstrip("/")
-
-    if provider == "ollama":
-        base_url = base_url or os.getenv("OLLAMA_HOST") or defaults["base_url"]
-    elif provider == "vega":
-        base_url = base_url or defaults["base_url"]
+    env_base_url = os.getenv("OLLAMA_HOST", "") if provider == "ollama" else ""
+    base_url = str(stored.get("base_url") or env_base_url or defaults["base_url"]).strip().rstrip("/")
 
     return {
         "provider": provider,
@@ -89,13 +85,13 @@ def get_provider_api_key(provider: str | None = None) -> str:
     key_name = PROVIDER_DEFAULTS[selected]["key_env"]
     if not key_name:
         return ""
-    value = os.getenv(key_name, "")
-    if value:
-        return value.strip()
     try:
-        return str(dotenv_values(ENV_PATH).get(key_name) or "").strip()
+        file_value = str(dotenv_values(ENV_PATH).get(key_name) or "").strip()
+        if file_value:
+            return file_value
     except OSError:
-        return ""
+        pass
+    return os.getenv(key_name, "").strip()
 
 
 def has_provider_api_key(provider: str | None = None) -> bool:
