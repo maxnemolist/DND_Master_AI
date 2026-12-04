@@ -500,7 +500,7 @@ def get_history(peer_id, limit=16):
 def handle_fact_command(peer_id, text):
     parts = text.strip().split(maxsplit=2)
     if len(parts) == 1 or (len(parts) > 1 and parts[1].lower() == "список"):
-        send_message(peer_id, "Журнал мира:\\n" + world.get_world_facts(peer_id))
+        send_message(peer_id, "Журнал мира:\n" + world.get_world_facts(peer_id))
         return
     send_message(
         peer_id,
@@ -549,7 +549,7 @@ def handle_help_command(user_id, peer_id, text):
         "Мастер игры — ИИ-бот сообщества. Человеческий мастер и VK_MASTER_IDS не нужны.",
         "Игровые действия отправляй командой /мастер <действие>."
     ]
-    send_message(peer_id, "\\n".join(lines))
+    send_message(peer_id, "\n".join(lines))
 
 
 def handle_session_command(user_id, peer_id, text):
@@ -581,7 +581,7 @@ def handle_session_command(user_id, peer_id, text):
         ending = ""
         if vk_combat.is_combat_active(peer_id):
             try:
-                ending = vk_combat.end_combat(peer_id, forced=True) + "\\n"
+                ending = vk_combat.end_combat(peer_id, forced=True) + "\n"
             except Exception as error:
                 send_message(peer_id, f"Не удалось корректно завершить бой: {error}")
                 return
@@ -600,14 +600,14 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"помощь", "help"}:
         send_message(
             peer_id,
-            "⚔️ БОЕВЫЕ КОМАНДЫ\\n"
-            "/бой начать Гоблин, Орк — попросить бота начать бой\\n"
-            "/бой статус — посмотреть инициативу и ХП\\n"
-            "/бой атака Гоблин — атаковать основным оружием\\n"
-            "/бросок атака 15 — сообщить физический d20\\n"
-            "/бросок урон 6 — сообщить сумму костей урона\\n"
-            "/бой защита — защита до следующего хода\\n"
-            "/бой пропустить — закончить свой ход\\n"
+            "⚔️ БОЕВЫЕ КОМАНДЫ\n"
+            "/бой начать Гоблин, Орк — попросить бота начать бой\n"
+            "/бой статус — посмотреть инициативу и ХП\n"
+            "/бой атака Гоблин — атаковать основным оружием\n"
+            "/бросок атака 15 — сообщить физический d20\n"
+            "/бросок урон 6 — сообщить сумму костей урона\n"
+            "/бой защита — защита до следующего хода\n"
+            "/бой пропустить — закончить свой ход\n"
             "/бой завершить — попросить бота завершить бой досрочно"
         )
         return
@@ -678,8 +678,8 @@ def ask_master(peer_id, user_id, player_message):
         history = history[:-1]
 
     # RealmAI handles narrative exploration and long-lived campaign state.
-    # Combat stays on the existing handler until its 2024 dice/character
-    # adapter is complete, so internal RNG cannot replace physical rolls.
+    # Structured /бой commands use the VK combat adapter; free-text combat
+    # actions are still handled conversationally and do not start engine combat.
     party_context = party.format_party_context(peer_id)
 
     realm_service = None
@@ -1052,7 +1052,7 @@ def handle_economy_command(user_id, peer_id, text):
             if not offers:
                 send_message(peer_id, "Нет активных торговых предложений.")
             else:
-                send_message(peer_id, "\\n".join(
+                send_message(peer_id, "\n".join(
                     f"#{o['id']} — {o['item_name']} у {o['npc_name']}: {o['price_gp']} зм."
                     for o in offers
                 ))
@@ -1067,9 +1067,9 @@ def handle_economy_command(user_id, peer_id, text):
             return
         send_message(
             peer_id,
-            "Команды торговли:\\n"
-            "/кошелёк — посмотреть баланс\\n"
-            "/торговля список — предложения торговцев\\n"
+            "Команды торговли:\n"
+            "/кошелёк — посмотреть баланс\n"
+            "/торговля список — предложения торговцев\n"
             "/торговля купить ID — проверить баланс, списать золото и получить предмет"
         )
         return
