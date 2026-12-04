@@ -252,14 +252,14 @@ def detect_pending_check_from_answer(answer, active_character):
         return None
 
     dc_match = re.search(
-        r"\b(?:кс|сл|dc)\s*[:=]?\s*(?P<dc>\d{1,2})\b"
-        r"|\bсложност[ьи]\s*(?:проверки\s*)?[:=]?\s*(?P<dc>\d{1,2})\b",
+        r"(?:\b(?:кс|сл|dc)\b|\bсложност[ьи]\s*(?:проверки\b)?)"
+        r"\s*[:=–—-]?\s*(\d{1,2})\b",
         answer,
         re.IGNORECASE,
     )
     if not dc_match:
         return None
-    dc = int(dc_match.group("dc"))
+    dc = int(dc_match.group(1))
     if not 1 <= dc <= 30:
         return None
 
