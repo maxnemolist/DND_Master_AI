@@ -107,13 +107,15 @@ CLASS_SPELLCASTING_ABILITY: dict[CharacterClass, Ability | None] = {
     CharacterClass.PALADIN: Ability.CHA,
     CharacterClass.SORCERER: Ability.CHA,
     CharacterClass.SPELLCASTER_SIDEKICK: Ability.WIS,
-    CharacterClass.ALCHEMIST: Ability.INT,
-    CharacterClass.STARGAZER: Ability.WIS,
-    CharacterClass.MAGUS: Ability.INT,
-    CharacterClass.MYSTIC: Ability.INT,
-    CharacterClass.LINGERING_SOUL: Ability.CHA,
-    CharacterClass.RUNEKEEPER: Ability.INT,
-    CharacterClass.SHAMAN: Ability.WIS,
+    # Homebrew classes are catalogued for sheet import, but their spell
+    # systems are source-specific and are not assumed to be standard slots.
+    CharacterClass.ALCHEMIST: None,
+    CharacterClass.STARGAZER: None,
+    CharacterClass.MAGUS: None,
+    CharacterClass.MYSTIC: None,
+    CharacterClass.LINGERING_SOUL: None,
+    CharacterClass.RUNEKEEPER: None,
+    CharacterClass.SHAMAN: None,
     CharacterClass.FIGHTER: None,
     CharacterClass.ROGUE: None,
     CharacterClass.BARBARIAN: None,
@@ -219,6 +221,8 @@ def get_spell_slots(char_class: CharacterClass, level: int) -> dict[int, int]:
     if char_class == CharacterClass.WARLOCK:
         return dict(WARLOCK_PACT_SLOTS[level])
 
+    if char_class == CharacterClass.ARTIFICER and level == 1:
+        return {1: 2}
     if char_class in {CharacterClass.RANGER, CharacterClass.PALADIN, CharacterClass.ARTIFICER}:
         return dict(HALF_CASTER_SLOTS[level])
 
