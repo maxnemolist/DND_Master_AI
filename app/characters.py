@@ -1426,37 +1426,136 @@ def format_game_state(character):
     )
 
 
+def get_skill_bonus(character, skill_key):
+    """Return a parsed skill bonus from any supported sheet style."""
+    data = character.get("data", character) if isinstance(character, dict) else {}
+    skills = data.get("skills") or {}
+    fields = data.get("fields") or {}
+    key = _normalise_key(skill_key)
+
+    value = skills.get(skill_key)
+    if value in (None, ""):
+        for stored_key, stored_value in skills.items():
+            if _normalise_key(stored_key) == key and stored_value not in (None, ""):
+                value = stored_value
+                break
+
+    if value in (None, ""):
+        legacy_field = _SKILL_LEGACY_FIELDS.get(skill_key)
+        if legacy_field:
+            value = _field_value(fields, legacy_field)
+
+    if value in (None, ""):
+        abbreviations = {
+            "акробатика": ("акр",), "анализ": ("ана",),
+            "атлетика": ("атл",), "восприятие": ("вос",),
+            "выживание": ("выж",), "уход за животными": ("дрес",),
+            "запугивание": ("зап",), "проницательность": ("инт",),
+            "история": ("ист",), "медицина": ("леч",),
+            "ловкость рук": ("лов",), "обман": ("обм",),
+            "выступление": ("пред",), "природа": ("прир",),
+            "религия": ("рел",), "скрытность": ("скр",),
+            "магия": ("тай",), "убеждение": ("убж",),
+        }
+        aliases = abbreviations.get(skill_key, ())
+        value = _field_value(fields, *(f"знч.{alias}" for alias in aliases))
+
+    return _integer(value, minimum=-99, maximum=999)
+
+
 def format_character(character):
     data = character["data"]
-    fields = data.get("fields", {})
-
-    def value(key, fallback="не указано"):
-        return fields.get(key) or fallback
-
-    # Read through game state so legacy swapped AC/HP imports are repaired
-    # consistently in the character card as well as in combat.
+    fields = data.get("fields") or {}
     game_state = get_game_state(character)
     max_hp = game_state.get("max_hp") or data.get("max_hp")
     current_hp = game_state.get("current_hp")
-    armor_class = data.get("armor_class")
+    armor_class = data.get("armor_class") or "не распознана"
 
-    return (
-        f"📜 ПЕРСОНАЖ: {character['name']}\n"
-        f"ID: {character['id']}\n\n"
-        f"Раса: {data.get('race') or 'не указана'}\n"
-        f"Класс: {value('text_2qgox_class')}\n"
-        f"Подкласс: {value('text_3bfkv_subclass')}\n"
-        f"Предыстория: {data.get('background') or 'не указана'}\n"
-        f"Уровень: {data.get('level') or 'не указан'}\n\n"
-        f"❤️ Хиты: {current_hp if current_hp is not None else (data.get('hp') or 'не указаны')}"
-        f"{('/' + str(max_hp)) if max_hp else ''}\n"
-        f"🛡 Класс защиты: {armor_class or 'не распознана — проверь PDF'}\n\n"
-        f"СИЛ: {data.get('strength') or '?'}\n"
-        f"ЛОВ: {data.get('dexterity') or '?'}\n"
-        f"ТЕЛ: {data.get('constitution') or '?'}\n"
-        f"ИНТ: {data.get('intelligence') or '?'}\n"
-        f"МДР: {data.get('wisdom') or '?'}\n"
-        f"ХАР: {data.get('charisma') or '?'}\n\n"
-        f"Языки: {fields.get('textarea_259fnwq', 'не указаны')}\n"
-        f"Снаряжение: {fields.get('textarea_260nudr', 'не указано')}\n"
+    char_class = data.get("class") or _field_value(fields, "text_2qgox_class", "class", "класс") or "не распознан"
+    subclass = data.get("subclass") or _field_value(fields, "text_3bfkv_subclass", "subclass", "подкласс")
+    background = data.get("background") or "не указана"
+    level = data.get("level") or "не указан"
+
+    ability_labels = (
+        ("СИЛ", "strength"), ("ЛОВ", "dexterity"), ("ТЕЛ", "constitution"),
+        ("ИНТ", "intelligence"), ("МДР", "wisdom"), ("ХАР", "charisma"),
     )
+    ability_text = " · ".join(
+        f"{label} {data.get(key) or '?'}" for label, key in ability_labels
+    )
+
+    skills = data.get("skills") or {}
+    skill_lines = []
+    for key in sorted(skills):
+        value = _signed_text(skills[key])
+        if value:
+            skill_lines.append(f"• {key.capitalize()}: {value}")
+    if not skill_lines:
+        for skill_key in _SKILL_LEGACY_FIELDS:
+            bonus = get_skill_bonus(data, skill_key)
+            if bonus is not None:
+                skill_lines.append(f"• {skill_key.capitalize()}: {bonus:+d}")
+
+    saves = data.get("saving_throws") or {}
+    save_text = ", ".join(
+        f"{key.upper()} {_signed_text(value)}"
+        for key, value in saves.items() if _signed_text(value)
+    )
+    attacks = data.get("attacks") or []
+    attack_lines = []
+    for attack in attacks[:6]:
+        name = str(attack.get("name") or "").strip()
+        bonus = _signed_text(attack.get("attack_bonus"))
+        damage = str(attack.get("damage") or "").strip()
+        if name:
+            attack_lines.append(
+                f"• {name}" + (f" — атака {bonus}" if bonus else "")
+                + (f", урон {damage}" if damage else "")
+            )
+
+    initiative = data.get("initiative") or _field_value(fields, "text_13wrft", "иниц", "инициатива")
+    speed = data.get("speed") or _field_value(fields, "text_14lvnq", "скорость")
+    proficiency = data.get("proficiency_bonus") or _field_value(fields, "бм", "бонус мастерства")
+    passive = data.get("passive_perception") or _field_value(fields, "text_16wgea", "пас.восприятие")
+    hit_dice = data.get("hit_dice") or _field_value(fields, "text_12kvai", "кости хитов", "hd1")
+    languages = data.get("languages") or _field_value(fields, "textarea_259fnwq", "языки1", "языки") or "не указаны"
+    equipment = data.get("equipment") or _field_value(fields, "textarea_260nudr", "снаряжение", "экипировка") or "не указано"
+
+    features = data.get("features") or ""
+    racial_traits = data.get("racial_traits") or ""
+    feats = data.get("feats") or ""
+    feature_blocks = []
+    if feats:
+        feature_blocks.append("Черты: " + feats[:300])
+    if racial_traits:
+        feature_blocks.append("Расовые особенности: " + racial_traits[:450])
+    if features:
+        feature_blocks.append("Умения: " + features[:650])
+
+    lines = [
+        f"📜 ПЕРСОНАЖ: {character['name']} (ID {character['id']})",
+        f"{data.get('race') or 'Раса не указана'} · {char_class}"
+        + (f" ({subclass})" if subclass else "")
+        + f" · ур. {level}",
+        f"Предыстория: {background}",
+        "",
+        f"❤️ Хиты: {current_hp if current_hp is not None else (data.get('hp') or 'не указаны')}"
+        + (f"/{max_hp}" if max_hp else ""),
+        f"🛡 КД: {armor_class}",
+        f"Инициатива: {initiative or '?'} · Скорость: {speed or '?'}",
+        f"Бонус мастерства: {proficiency or '?'} · Пассивное восприятие: {passive or '?'}",
+        f"Кости хитов: {hit_dice or '?'}",
+        "",
+        "ХАРАКТЕРИСТИКИ",
+        ability_text,
+    ]
+    if save_text:
+        lines.extend(["", "СПАСБРОСКИ", save_text])
+    if skill_lines:
+        lines.extend(["", "НАВЫКИ", *skill_lines[:18]])
+    if attack_lines:
+        lines.extend(["", "АТАКИ", *attack_lines])
+    lines.extend(["", f"Языки: {str(languages)[:450]}", f"Снаряжение: {str(equipment)[:800]}"])
+    if feature_blocks:
+        lines.extend(["", *feature_blocks])
+    return "\n".join(lines)[:3900]
