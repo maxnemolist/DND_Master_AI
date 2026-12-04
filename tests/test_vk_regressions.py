@@ -4,7 +4,11 @@ import unittest
 from unittest.mock import patch
 
 from app.realm_service import RealmVKService
-from main import detect_required_check, resolve_skill_check
+from main import (
+    detect_pending_check_from_answer,
+    detect_required_check,
+    resolve_skill_check,
+)
 
 
 class CombatRoutingTests(unittest.TestCase):
@@ -45,6 +49,38 @@ class SkillCheckTests(unittest.TestCase):
         with patch("main.characters.get_active_character", return_value={"id": 7}):
             result = detect_required_check(100, 200, "Я внимательно осматриваю комнату.")
         self.assertEqual(result[0], "восприятие")
+
+    def test_dm_skill_roll_request_is_saved_as_pending_check(self):
+        active = {"id": 42}
+        result = detect_pending_check_from_answer(
+            "Проверка Восприятия, КС 15. Брось физический d20.",
+            active,
+        )
+        self.assertEqual(
+            result,
+            (
+                "восприятие",
+                15,
+                42,
+                "Проверка, назначенная мастером",
+            ),
+        )
+
+    def test_dm_narrative_without_roll_request_is_not_a_check(self):
+        self.assertIsNone(
+            detect_pending_check_from_answer(
+                "Ты замечаешь следы на земле.",
+                {"id": 42},
+            )
+        )
+
+    def test_dm_roll_request_without_dc_is_not_saved(self):
+        self.assertIsNone(
+            detect_pending_check_from_answer(
+                "Брось Восприятие d20.",
+                {"id": 42},
+            )
+        )
 
     def test_invalid_die_or_dc_is_rejected(self):
         with self.assertRaises(ValueError):
