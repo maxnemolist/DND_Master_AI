@@ -381,13 +381,13 @@ def _spatial_ability_scores(page):
         "charisma": ("харизма", "хар"),
     }
     for ability, aliases in headings.items():
-        label = _find_label_word(words, aliases, x_max=width * 0.26, y_max=page.get("height", 842) * 0.68)
+        label = _find_label_word(words, aliases, x_max=width * 0.40, y_max=page.get("height", 842) * 0.68)
         if label is None:
             continue
         ly = (label["y0"] + label["y1"]) / 2
         candidates = []
         for word in words:
-            if word["x0"] > width * 0.235:
+            if word["x0"] > width * 0.36:
                 continue
             token = word["text"].replace(" ", "")
             if not re.fullmatch(r"\d{1,2}", token):
