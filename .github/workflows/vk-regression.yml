@@ -26,7 +26,7 @@ jobs:
 
       - name: Compile application
         run: |
-          python -m compileall -q main.py app ai bot db engine memory world
+          python -m compileall -q main.py admin_server.py app ai bot db engine memory world
 
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
