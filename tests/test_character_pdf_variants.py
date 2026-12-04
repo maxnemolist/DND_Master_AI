@@ -128,7 +128,7 @@ class CharacterPDFVariantTests(unittest.TestCase):
         ]
         parsed = parse_character({
             "sha256": "flat",
-            "text": "Никиква\nМонах (Уровень 3)\nМудрец\nГрунг (Зеленый)\n0\n/26",
+            "text": "Никиква\nМонах (Уровень 3)\nМудрец\nГрунг (Зеленый)\nИстинно нейтральный 900\n0\n/26",
             "fields": {},
             "pages": [{"width": 595, "height": 842, "words": words}],
         })
@@ -136,6 +136,9 @@ class CharacterPDFVariantTests(unittest.TestCase):
         self.assertEqual(parsed["class"], "Монах")
         self.assertEqual(parsed["level"], "3")
         self.assertIn("Грунг", parsed["race"])
+        self.assertEqual(parsed["background"], "Мудрец")
+        self.assertEqual(parsed["alignment"], "Истинно нейтральный")
+        self.assertEqual(parsed["experience"], "900")
         self.assertEqual(parsed["armor_class"], "15")
         self.assertEqual(parsed["hp"], "0")
         self.assertEqual(parsed["max_hp"], "26")
@@ -219,6 +222,7 @@ class CharacterPDFVariantTests(unittest.TestCase):
         self.assertEqual(parsed["level"], "7")
         self.assertEqual(parsed["race"], "Гифф")
         self.assertEqual(parsed["background"], "Солдат")
+        self.assertEqual(parsed["alignment"], "Нейтрально-добрый")
         self.assertEqual(parsed["armor_class"], "19")
         self.assertEqual(parsed["max_hp"], "81")
         self.assertEqual(parsed["skills"]["акробатика"], "+1")
