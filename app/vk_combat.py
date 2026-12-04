@@ -297,7 +297,7 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
         aggressor_name=members[0]["name"],
         enemy_names=enemy_names,
         surprise_side=InitiativeSide.BOTH_READY,
-        narrative_hint="Мастер объявил начало боя.",
+        narrative_hint="Бот-мастер начинает бой.",
     )
     built = enter_combat(session, trigger)
     session.combat_state = engine_start_combat(built.combatants, trigger)
@@ -386,7 +386,7 @@ def _combat_state(peer_id: int):
     service, session = _service_session(peer_id)
     state = session.combat_state
     if state is None or not state.is_active:
-        raise ValueError("Сейчас боя нет. Мастер может начать его: /бой начать ИМЯ_NPC.")
+        raise ValueError("Сейчас боя нет. Попроси бота начать его: /бой начать ИМЯ_NPC.")
     return service, session, state
 
 
