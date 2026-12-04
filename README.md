@@ -82,7 +82,11 @@ Players cannot directly set HP, maximum HP, gold, merchant prices or confirmed w
 
 VK combat uses the existing RealmAI `CombatState`, initiative, turn advancement, weapon modifiers, conditions, HP/death handling, NPC AI and combat finalisation. The interface is text commands, not Discord buttons. Players physically roll attack d20s and damage dice; the bot applies the results to the engine. NPCs use the engine's automated dice and NPC turn logic.
 
-The first VK adapter supports initiative, main-hand weapon attacks, damage, Dodge/Defend, skipping a turn, NPC turns, death saves, HP synchronisation and combat end. It reads supported race/class/stat fields from the imported PDF. If those values are missing or outside the current SRD engine's supported class/race set, combat start is rejected rather than inventing stats. The adapter does not yet expose the full Discord combat UI or every spell, reaction, movement and class feature in VK; spellcasting must be verified separately before using it as an automated rules adjudicator.
+The first VK adapter supports initiative, main-hand weapon attacks, damage, Dodge/Defend, skipping a turn, NPC turns, death saves, HP synchronisation and combat end. It reads race, class and ability scores from the imported PDF and recognises the complete current race/class index on dnd.su, including setting-specific and Homebrew entries.
+
+The character catalogue contains the listed published races and origins (including MPMM, Spelljammer, Planeshift, UA and Midgard entries) plus the Homebrew entries visible on dnd.su. It also contains all 13 standard classes, 3 sidekick classes and 15 Homebrew classes. Standard classes have class hit dice, saving throws, skill choices and baseline weapon support; common spellcasters use their class spell-slot progression, including Warlock pact slots.
+
+Important limits: the catalogue is broader than the automated rules. Imported ability scores are kept as shown on the sheet; new race entries do not silently add ability bonuses. Races without a dedicated movement profile use a conservative Medium/30 ft. baseline, and source-specific traits such as flight, swim, natural weapons, resistances or special senses are not all automated. Homebrew classes and sidekicks receive generic baseline combat profiles, not their complete source-specific class progression. VK combat still does not expose every spell, reaction, movement rule, subclass ability or class feature, so this is not yet a full rules adjudicator.
 
 ## Character, wallet and trade commands
 
@@ -98,7 +102,7 @@ Gold is held in one wallet table. On first access, an existing `game_state.gold`
 
 ## Important scope boundary
 
-This is the first safe integration pass. RealmAI's current rules modules are an SRD/5e subset, not a complete D&D 2024 implementation. The project uses the AI and exploration pipeline and the new VK combat adapter for supported weapon attacks, NPC turns, HP and death handling. Full spellcasting, movement, reactions, weapon mastery and all class features are not yet implemented in the VK interface. It does not silently convert incomplete PDF character data into mechanical character records, and it does not replace player attack/damage dice with bot-generated rolls.
+This is the first safe integration pass. RealmAI's current rules modules remain a partial 5e implementation, not a complete D&D 2024 implementation. The expanded dnd.su catalogue makes published, setting-specific and Homebrew characters importable and mechanically constructible for basic VK combat, but it does not imply that every listed racial trait or class feature is automated. The project uses the AI and exploration pipeline and the VK combat adapter for supported weapon attacks, NPC turns, HP and death handling. Full spellcasting, movement, reactions, weapon mastery, subclass abilities and many class/race features are still not implemented in the VK interface. It does not silently convert incomplete PDF character data into mechanical character records, and it does not replace player attack/damage dice with bot-generated rolls.
 
 For full 2024 combat integration, the character sheet schema, weapon mastery, classes/subclasses, feats, spellcasting and external dice pause/resume need to be implemented and tested as a separate phase.
 
