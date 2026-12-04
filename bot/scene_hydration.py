@@ -331,8 +331,8 @@ def hydrate_scene(
     # Chantier I (H8, suite): pre-generate this location's missing neighbors
     # so the next MOVE is a DB read instead of a ~57-80 s synchronous
     # WorldGenerator call. Scheduled after the NPC prefetch: NPC jobs (4b)
-    # go through the shared gate first, location jobs (9b) after — one
-    # model swap per arrival.
+    # go through the shared generation gate. Both generators use the
+    # configured local model by default, so jobs remain serialized.
     schedule_location_prefetch(session, db_factory=db_factory)
 
 
