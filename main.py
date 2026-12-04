@@ -929,6 +929,7 @@ def main():
                     # Start a separate campaign while preserving old messages,
                     # old journal facts and the previous campaign in SQLite.
                     start_new_history_epoch(peer_id)
+                    world.get_world_facts(peer_id)  # migrate legacy journal rows before setting the new boundary
                     world.start_new_campaign_facts(peer_id)
                     clear_pending_check(user_id, peer_id)
                     save_history(peer_id, "user", player_message)
