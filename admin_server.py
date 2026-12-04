@@ -579,13 +579,13 @@ def parse_adventure(adventure_id: str) -> dict[str, Any]:
         "npcs": [{
             "name": "Имя существа",
             "category": "npc или enemy",
-            "race": "Известная раса или Human, если не указана",
+            "race": "Известная раса или null, если не указана",
             "class": "Известный класс или null",
-            "level": 1,
-            "ability_scores": {"STR": 10, "DEX": 10, "CON": 10, "INT": 10, "WIS": 10, "CHA": 10},
-            "hp": 1,
-            "max_hp": 1,
-            "ac": 10,
+            "level": None,
+            "ability_scores": {"STR": None, "DEX": None, "CON": None, "INT": None, "WIS": None, "CHA": None},
+            "hp": None,
+            "max_hp": None,
+            "ac": None,
             "disposition": "neutral или hostile",
             "description": "Краткое описание",
             "personality": "Манера поведения",
@@ -630,8 +630,10 @@ def parse_adventure(adventure_id: str) -> dict[str, Any]:
         draft["npcs"] = []
     draft["locations"] = [x for x in locations if isinstance(x, dict) and str(x.get("name") or "").strip()]
     draft["npcs"] = [x for x in draft["npcs"] if isinstance(x, dict) and str(x.get("name") or "").strip()]
+    if not isinstance(draft.get("review_notes"), list):
+        draft["review_notes"] = []
     if truncated:
-        draft.setdefault("review_notes", []).append(
+        draft["review_notes"].append(
             f"Для одного запроса использованы первые {MAX_ADVENTURE_TEXT_CHARS} символов из {len(text)}. Остаток документа не анализировался."
         )
     _adventure_dir(adventure_id).mkdir(parents=True, exist_ok=True)
@@ -657,23 +659,39 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
 
     campaign = Campaign(name=name, current_location=None)
     location_names = []
+    seen_location_names = set()
     for item in raw_locations:
         location_name = str(item.get("name") or "").strip()[:120]
-        if location_name and location_name not in location_names:
+        if location_name and location_name not in seen_location_names:
             location_names.append(location_name)
+            seen_location_names.add(location_name)
     starting_location = str(draft.get("starting_location") or "").strip()
     if starting_location not in location_names:
         starting_location = location_names[0]
     campaign.current_location = starting_location
 
     npc_objects = []
-    import_warnings = []
+    raw_global_notes = draft.get("review_notes")
+    import_warnings = [
+        "Приключение: " + str(note)
+        for note in raw_global_notes
+        if str(note).strip()
+    ] if isinstance(raw_global_notes, list) else []
+    seen_npc_names = set()
     for item in raw_npcs:
         npc_name = str(item.get("name") or "").strip()[:100]
         if not npc_name:
             continue
-        notes = [str(x) for x in (item.get("review_notes") or []) if str(x).strip()]
-        race_raw = str(item.get("race") or "Human").strip()
+        if npc_name.casefold() in seen_npc_names:
+            import_warnings.append(f"{npc_name}: повторная запись NPC пропущена.")
+            continue
+        seen_npc_names.add(npc_name.casefold())
+        raw_notes = item.get("review_notes")
+        notes = [str(x) for x in raw_notes if str(x).strip()] if isinstance(raw_notes, list) else []
+        raw_race = item.get("race")
+        race_raw = str(raw_race or "Human").strip()
+        if not raw_race:
+            notes.append("Раса не указана; временно установлена Human.")
         try:
             race = Race(race_raw)
         except ValueError:
@@ -701,6 +719,8 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
         scores = AbilityScores(**score_values)
         maximum_raw = item.get("max_hp")
         hp_raw = item.get("hp")
+        if maximum_raw is None and hp_raw is None:
+            notes.append("HP не распознаны; временно установлено 1/1.")
         try:
             maximum = _int_value(maximum_raw if maximum_raw is not None else (hp_raw or 1), "Максимум HP", 1, 9999)
         except ValueError:
@@ -712,10 +732,13 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
             hp = maximum
             notes.append("Текущие HP не распознаны; установлены равными максимуму.")
         try:
-            ac = _int_value(item.get("ac") if item.get("ac") is not None else 10, "КД", 0, 50)
+            ac_raw = item.get("ac")
+            ac = _int_value(ac_raw if ac_raw is not None else 10, "КД", 0, 50)
+            if ac_raw is None:
+                notes.append("КД не распознан; временно установлено 10.")
         except ValueError:
             ac = 10
-            notes.append("КД не распознан; временно установлено 10.")
+            notes.append("КД некорректен; временно установлено 10.")
         disposition_raw = str(item.get("disposition") or ("hostile" if item.get("category") == "enemy" else "neutral")).lower()
         try:
             disposition = NPCDisposition(disposition_raw)
@@ -733,6 +756,8 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
             location_name = None
         if notes:
             import_warnings.append(f"{npc_name}: " + "; ".join(notes[:4]))
+        if item.get("level") is None:
+            notes.append("Уровень не указан; временно установлен 1.")
         npc_objects.append(NPC(
             name=npc_name,
             race=race,
@@ -766,10 +791,12 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
             interaction_count=0,
             combat_state_json=None,
         ))
+        inserted_locations = set()
         for item in raw_locations:
             location_name = str(item.get("name") or "").strip()[:120]
-            if not location_name:
+            if not location_name or location_name in inserted_locations:
                 continue
+            inserted_locations.add(location_name)
             present = [npc.name for npc in npc_objects if npc.location_name == location_name]
             provided_npcs = item.get("npcs_present") if isinstance(item.get("npcs_present"), list) else []
             present = list(dict.fromkeys(present + [str(x) for x in provided_npcs if isinstance(x, str)]))
@@ -824,6 +851,10 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
                     campaign_id TEXT NOT NULL UNIQUE,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )"""
+            )
+            db.execute(
+                "DELETE FROM realm_vk_campaigns WHERE campaign_id = ?",
+                (campaign.id,),
             )
             db.execute(
                 "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
