@@ -13,7 +13,104 @@ from main import (
     is_payment_intent,
     parse_bounded_int,
     resolve_skill_check,
+    make_digital_roll_keyboard,
+    digital_roll_kind_from_message,
+    handle_digital_roll_command,
 )
+
+
+class DigitalDiceButtonTests(unittest.TestCase):
+    def test_skill_keyboard_is_inline_and_contains_opt_in_payload(self):
+        keyboard = make_digital_roll_keyboard("skill")
+        self.assertTrue(keyboard["inline"])
+        self.assertFalse(keyboard["one_time"])
+        button = keyboard["buttons"][0][0]
+        self.assertEqual(button["action"]["type"], "text")
+        self.assertEqual(button["action"]["label"], "🎲 Автобросок d20")
+        import json
+        self.assertEqual(
+            json.loads(button["action"]["payload"]),
+            {"action": "digital_roll", "kind": "skill"},
+        )
+
+    def test_payload_and_label_fallback_resolve_the_roll_kind(self):
+        import json
+        self.assertEqual(
+            digital_roll_kind_from_message({
+                "text": "🎲 Автобросок d20",
+                "payload": json.dumps({"action": "digital_roll", "kind": "skill"}),
+            }),
+            "skill",
+        )
+        self.assertEqual(
+            digital_roll_kind_from_message({"text": "🎲 Автобросок атаки"}),
+            "attack",
+        )
+        self.assertIsNone(
+            digital_roll_kind_from_message({
+                "text": "обычный текст",
+                "payload": '{"action":"digital_roll","kind":"admin"}',
+            })
+        )
+
+    def test_digital_skill_roll_requires_matching_pending_character(self):
+        with (
+            patch("main.get_pending_check", return_value=("скрытность", 15, 7, "крадётся")),
+            patch("main.characters.get_active_character", return_value={"id": 8}),
+            patch("main.send_message") as send,
+            patch("main.roll_dice") as dice,
+            patch("main.handle_roll_command") as handle_roll,
+        ):
+            handle_digital_roll_command(100, 200, "skill")
+        dice.assert_not_called()
+        handle_roll.assert_not_called()
+        self.assertIn("Активный персонаж изменился", send.call_args.args[1])
+
+    def test_digital_attack_roll_obeys_pending_player_and_roll_count(self):
+        pending = (100, "attack", {"needs_two_rolls": True})
+        with (
+            patch("main.vk_combat._get_pending", return_value=pending),
+            patch("main.roll_dice", side_effect=[
+                type("Dice", (), {"rolls": [17]})(),
+                type("Dice", (), {"rolls": [4]})(),
+            ]) as dice,
+            patch("main.send_message") as send,
+            patch("main.handle_roll_command") as handle_roll,
+        ):
+            handle_digital_roll_command(100, 200, "attack")
+        self.assertEqual(dice.call_count, 2)
+        handle_roll.assert_called_once_with(100, 200, "/бросок атака 17 4")
+        self.assertIn("2d20", send.call_args.args[1])
+
+    def test_digital_attack_button_cannot_roll_for_another_player(self):
+        with (
+            patch("main.vk_combat._get_pending", return_value=(999, "attack", {})),
+            patch("main.roll_dice") as dice,
+            patch("main.handle_roll_command") as handle_roll,
+            patch("main.send_message") as send,
+        ):
+            handle_digital_roll_command(100, 200, "attack")
+        dice.assert_not_called()
+        handle_roll.assert_not_called()
+        self.assertIn("другой игрок", send.call_args.args[1])
+
+    def test_digital_damage_uses_weapon_damage_expression(self):
+        dice_result = type("Dice", (), {
+            "rolls": [3, 5],
+            "modifier": 0,
+            "total": 8,
+        })()
+        pending = (100, "damage", {"damage_expr": "2d8"})
+        with (
+            patch("main.vk_combat._get_pending", return_value=pending),
+            patch("main.roll_dice", return_value=dice_result) as dice,
+            patch("main.send_message") as send,
+            patch("main.handle_roll_command") as handle_roll,
+        ):
+            handle_digital_roll_command(100, 200, "damage")
+        dice.assert_called_once_with("2d8")
+        handle_roll.assert_called_once_with(100, 200, "/бросок урон 8")
+        self.assertIn("3 + 5 = 8", send.call_args.args[1])
 
 
 class PipelineLockTests(unittest.IsolatedAsyncioTestCase):
