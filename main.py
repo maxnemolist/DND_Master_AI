@@ -230,58 +230,24 @@ def parse_bounded_int(value, minimum=0, maximum=2_147_483_647):
 
 
 def detect_required_check(user_id, peer_id, player_message):
-    import re
+    """Detect Russian skill-check actions before handing them to the AI narrator.
 
-    """Определяет активные поисковые действия до вызова LLM.
-
-    Конкретный поиск следов относится к Выживанию; общий осмотр сцены —
-    к Восприятию; поиск скрытых механизмов/тайников — к Расследованию.
+    The game bot must ask for a physical d20 instead of letting the
+    narrative model silently resolve a meaningful skill attempt.
     """
     active = characters.get_active_character(user_id)
     if not active:
         return None
 
-    message = player_message.lower().replace("ё", "е")
+    from app.checks import infer_skill_check
 
-    # Do not request a roll when the player explicitly refuses or negates
-    # the search action (for example: "не осматриваю комнату").
-    negated_search = (
-        r"\bне\s+(?:(?:буду|стану|хочу)\s+)?"
-        r"(?:осматрива\w*|оглядыва\w*|вглядыва\w*|присматрива\w*|"
-        r"ищ\w*|иск\w*|отыскива\w*|выслежива\w*|обыскива\w*|"
-        r"проверя\w*|исследу\w*|изуча\w*|смотр\w*)"
-    )
-    if re.search(negated_search, message, re.IGNORECASE):
+    check = infer_skill_check(player_message, dc=15)
+    if check is None:
+        return None
+    if check.skill_key not in SKILL_FIELDS:
         return None
 
-    # Более конкретные намерения имеют приоритет над общим осмотром.
-    checks = [
-        (
-            "выживание",
-            r"(ищ\w*|отыскива\w*|выслежива\w*|ид\w* по)\s+.{0,35}"
-            r"(след\w*|отпечат\w*|коле\w*|след\w* ног|след\w* копыт)",
-            "Поиск и изучение следов",
-        ),
-        (
-            "расследование",
-            r"(обыскива\w*|ищ\w*|проверя\w*|исследу\w*|изуча\w*)"
-            r".{0,45}(тайник\w*|потай\w*|механизм\w*|ловушк\w*|улики\w*)",
-            "Поиск скрытых деталей, улик или механизмов",
-        ),
-        (
-            "восприятие",
-            r"(осматрива\w*|оглядыва\w*|вглядыва\w*|присматрива\w*|"
-            r"ищ\w* глазами|смотр\w* вокруг|внимательно смотр\w*|"
-            r"осмотр\w* окрестност\w*|осмотр\w* помещени\w*)",
-            "Внимательный осмотр окружающего пространства",
-        ),
-    ]
-
-    for skill_key, pattern, reason in checks:
-        if re.search(pattern, message, re.IGNORECASE):
-            return skill_key, 15, active["id"], reason
-
-    return None
+    return check.skill_key, check.dc, active["id"], check.reason
 
 
 def detect_pending_check_from_answer(answer, active_character):
