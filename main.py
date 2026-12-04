@@ -627,7 +627,21 @@ def handle_character_command(user_id, peer_id, text):
         if not active:
             send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID")
             return
-        send_message(peer_id, characters.format_game_state(active))
+        from app import economy
+        state_text = characters.format_game_state(active)
+        balance = economy.get_or_migrate_balance(user_id, active["id"])
+        balance_text = f"{balance} зм." if balance is not None else "не задано"
+        state_text = re.sub(
+            r"(?m)^💰 Золото:.*$",
+            f"💰 Золото: {balance_text}",
+            state_text,
+        )
+        purchased_items = economy.inventory(user_id, active["id"])
+        if purchased_items:
+            state_text += "\n\n🛍 Купленные предметы:\n" + "\n".join(
+                f"- {name} × {quantity}" for name, quantity in purchased_items
+            )
+        send_message(peer_id, state_text)
         return
 
     if command in {"хп", "хпмакс", "золото", "предмет"}:
@@ -649,15 +663,20 @@ def handle_character_command(user_id, peer_id, text):
             if len(parts) < 4:
                 send_message(peer_id, "Формат: /персонаж золото установить 507 или /персонаж золото +7")
                 return
+            from app import economy
             mode, raw = parts[2].lower(), parts[3]
             if mode == "установить" and raw.isdigit():
-                ok, result = characters.change_gold(user_id, active["id"], int(raw), set_to=True)
+                try:
+                    economy.set_balance(user_id, active["id"], int(raw))
+                    ok, result = True, f"Золото: {int(raw)} зм."
+                except ValueError as exc:
+                    ok, result = False, str(exc)
             elif mode == "+" and raw.isdigit():
-                ok, result = characters.change_gold(user_id, active["id"], int(raw))
+                ok, result = economy.adjust_balance(user_id, active["id"], int(raw))
             elif mode == "-" and raw.isdigit():
-                ok, result = characters.change_gold(user_id, active["id"], -int(raw))
+                ok, result = economy.adjust_balance(user_id, active["id"], -int(raw))
             elif raw.startswith(("+", "-")) and raw[1:].isdigit():
-                ok, result = characters.change_gold(user_id, active["id"], int(raw))
+                ok, result = economy.adjust_balance(user_id, active["id"], int(raw))
             else:
                 send_message(peer_id, "Формат: /персонаж золото установить 507 или /персонаж золото +7")
                 return
@@ -752,7 +771,7 @@ def handle_economy_command(user_id, peer_id, text):
                 return
             send_message(peer_id, f"Баланс Магнуса установлен: {amount} зм.")
             return
-        balance = economy.get_balance(user_id, character_id)
+        balance = economy.get_or_migrate_balance(user_id, character_id)
         if balance is None:
             send_message(peer_id, "Баланс ещё не задан. Установи подтверждённую сумму: /кошелёк установить 507")
         else:
