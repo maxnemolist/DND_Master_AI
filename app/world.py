@@ -97,7 +97,7 @@ def get_world_facts(peer_id: int = 0) -> str:
     if not rows:
         return "Подтверждённых фактов пока нет."
 
-    return "\\n".join(
+    return "\n".join(
         f"[{row[0]}] {row[1]}: {row[2]}" for row in rows
     )
 
