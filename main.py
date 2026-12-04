@@ -24,7 +24,7 @@ _ai_client = None
 
 
 def get_ai_client():
-    """Create one shared VEGA client for the legacy VK fallback."""
+    """Create one shared local Ollama client for the legacy VK fallback."""
     global _ai_client
     if _ai_client is None:
         _ai_client = OllamaClient()
