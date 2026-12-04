@@ -364,21 +364,84 @@ def _parse_hp_value(value):
     return None, None
 
 
+def _safe_positive_int(value):
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _has_legacy_swapped_hp_ac(data):
+    """Detect records imported by the old swapped-widget mapping.
+
+    For this D&D sheet, text_6agjh is AC and text_9efgi is maximum HP.
+    Older imports stored text_6agjh as current HP.
+    """
+    fields = data.get("fields") or {}
+    armor_widget = _safe_positive_int(fields.get("text_6agjh"))
+    maximum_widget = _safe_positive_int(fields.get("text_9efgi"))
+    imported_hp = _safe_positive_int(data.get("hp"))
+    imported_max = _safe_positive_int(data.get("max_hp"))
+    imported_ac = _safe_positive_int(data.get("armor_class"))
+    return bool(
+        armor_widget
+        and maximum_widget
+        and maximum_widget > armor_widget
+        and imported_hp == armor_widget
+        and imported_ac == armor_widget
+        and imported_max == maximum_widget
+    )
+
+
 def get_game_state(character):
     data = character["data"]
     state = data.get("game_state")
     if not isinstance(state, dict):
         state = {}
         data["game_state"] = state
-    current, maximum = _parse_hp_value(data.get("hp"))
-    if "max_hp" not in state and maximum is not None:
-        state["max_hp"] = maximum
-    if "current_hp" not in state and current is not None:
-        state["current_hp"] = current
+
+    current, parsed_maximum = _parse_hp_value(data.get("hp"))
+    declared_maximum = _safe_positive_int(data.get("max_hp"))
+
+    if _has_legacy_swapped_hp_ac(data):
+        # The old parser mistook AC (19) for HP while retaining max HP (81).
+        # If state still contains that imported duplicate, the character
+        # starts at full HP; otherwise preserve actual damage.
+        old_ac = _safe_positive_int(data.get("armor_class"))
+        existing_current = _safe_positive_int(state.get("current_hp"))
+        if existing_current is None or existing_current == old_ac:
+            state["current_hp"] = declared_maximum
+        else:
+            state["current_hp"] = min(existing_current, declared_maximum)
+        state["max_hp"] = declared_maximum
+        data["hp"] = str(state["current_hp"])
+    else:
+        # max_hp from the PDF is authoritative; don't replace it with a
+        # single current-HP value merely because the latter was parsed first.
+        if "max_hp" not in state:
+            initial_maximum = declared_maximum or parsed_maximum
+            if initial_maximum is not None:
+                state["max_hp"] = initial_maximum
+        elif declared_maximum is not None:
+            state_maximum = _safe_positive_int(state.get("max_hp"))
+            if state_maximum is None or (
+                parsed_maximum is not None
+                and state_maximum == parsed_maximum
+                and declared_maximum > state_maximum
+            ):
+                state["max_hp"] = declared_maximum
+
+        if "current_hp" not in state:
+            initial_current = current
+            if initial_current is None:
+                initial_current = state.get("max_hp")
+            if initial_current is not None:
+                state["current_hp"] = initial_current
+
     if not isinstance(state.get("extra_inventory"), list):
         state["extra_inventory"] = []
     return state
-
 
 def update_character_data(vk_user_id, character_id, mutate):
     import json
@@ -563,15 +626,12 @@ def format_character(character):
     def value(key, fallback="не указано"):
         return fields.get(key) or fallback
 
-    # Repair legacy imported records at display time too (no DB rewrite).
-    max_hp = data.get("max_hp")
+    # Read through game state so legacy swapped AC/HP imports are repaired
+    # consistently in the character card as well as in combat.
+    game_state = get_game_state(character)
+    max_hp = game_state.get("max_hp") or data.get("max_hp")
+    current_hp = game_state.get("current_hp")
     armor_class = data.get("armor_class")
-    try:
-        if armor_class not in (None, "") and int(armor_class) > 30:
-            max_hp = max_hp or armor_class
-            armor_class = ""
-    except (TypeError, ValueError):
-        pass
 
     return (
         f"📜 ПЕРСОНАЖ: {character['name']}\n"
@@ -581,7 +641,7 @@ def format_character(character):
         f"Подкласс: {value('text_3bfkv_subclass')}\n"
         f"Предыстория: {data.get('background') or 'не указана'}\n"
         f"Уровень: {data.get('level') or 'не указан'}\n\n"
-        f"❤️ Хиты: {data.get('hp') or 'не указаны'}"
+        f"❤️ Хиты: {current_hp if current_hp is not None else (data.get('hp') or 'не указаны')}"
         f"{('/' + str(max_hp)) if max_hp else ''}\n"
         f"🛡 Класс защиты: {armor_class or 'не распознана — проверь PDF'}\n\n"
         f"СИЛ: {data.get('strength') or '?'}\n"
