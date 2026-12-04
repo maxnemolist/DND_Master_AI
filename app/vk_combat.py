@@ -302,6 +302,14 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
     built = enter_combat(session, trigger)
     session.combat_state = engine_start_combat(built.combatants, trigger)
     session.combat_state.is_active = True
+    zones = list(getattr(session.current_location, "combat_zones", []) or [])
+    if zones:
+        player_zone = zones[0].name
+        enemy_zone = zones[-1].name
+        for combatant in session.combat_state.combatants:
+            combatant.current_zone = (
+                player_zone if combatant.side == CombatSide.PLAYER else enemy_zone
+            )
     _persist(service, session, peer_id)
     weapon_line = "\n".join(f"• {x}" for x in _weapon_summary(session))
     return (
@@ -347,20 +355,31 @@ def _persist(service, session, peer_id: int) -> None:
 
 
 def _sync_player_hp(peer_id: int, session) -> None:
-    ids = getattr(session, "vk_character_ids", None)
-    if not isinstance(ids, dict):
-        ids = {int(m["user_id"]): int(m["id"]) for m in party.get_party(peer_id)}
-    for user_id, char in session.characters.items():
-        character_id = ids.get(int(user_id))
-        if character_id is None:
+    # CombatState is stored in the campaign DB. Rebuild the VK ID mapping from
+    # the active party every time so HP still syncs after a bot restart.
+    members = {
+        str(member["name"]).casefold(): member
+        for member in party.get_party(peer_id)
+    }
+    state = session.combat_state
+    if state is None:
+        return
+    for combatant in state.combatants:
+        if combatant.side != CombatSide.PLAYER:
+            continue
+        member = members.get(combatant.name.casefold())
+        if member is None:
             continue
 
-        def mutate(data: dict[str, Any], current=char.hp, maximum=char.max_hp) -> None:
-            state = data.setdefault("game_state", {})
-            state["current_hp"] = max(0, min(int(current), int(maximum)))
-            state["max_hp"] = int(maximum)
+        def mutate(data: dict[str, Any], current=combatant.character.hp,
+                   maximum=combatant.character.max_hp) -> None:
+            game_state = data.setdefault("game_state", {})
+            game_state["current_hp"] = max(0, min(int(current), int(maximum)))
+            game_state["max_hp"] = int(maximum)
 
-        characters.update_character_data(int(user_id), int(character_id), mutate)
+        characters.update_character_data(
+            int(member["user_id"]), int(member["id"]), mutate
+        )
 
 
 def _combat_state(peer_id: int):
