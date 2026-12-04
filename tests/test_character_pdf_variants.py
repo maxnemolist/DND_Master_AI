@@ -1,0 +1,183 @@
+"""Regression tests for the supported D&D character sheet variants."""
+
+import unittest
+
+from app.characters import parse_character
+
+
+class CharacterPDFVariantTests(unittest.TestCase):
+    def test_semantic_acroform_fields(self):
+        parsed = parse_character({
+            "sha256": "semantic",
+            "text": "",
+            "fields": {
+                "Имя персонажа": "Магнус",
+                "fill_49": "Воин (Мастер боя) 7",
+                "fill_1": "Солдат",
+                "fill_2": "Гифф",
+                "КЗ": "19",
+                "МАКС,ХП": "81",
+                "Иниц": "+1",
+                "Скорость": "30 фт",
+                "БМ": "+3",
+                "СиЛ": "20",
+                "ЛоВ": "12",
+                "ТлС": "17",
+                "ИнТ": "10",
+                "МуД": "11",
+                "ХаР": "8",
+                "знч.Атл": "+8",
+                "знч.Вос": "+3",
+                "атака1": "Боевой молот (1 р.)",
+                "БАБ1": "+8",
+                "Урон1": "1к8+5 дроб.",
+            },
+            "pages": [],
+        })
+        self.assertEqual(parsed["name"], "Магнус")
+        self.assertEqual(parsed["class"], "Воин")
+        self.assertEqual(parsed["subclass"], "Мастер боя")
+        self.assertEqual(parsed["level"], "7")
+        self.assertEqual(parsed["background"], "Солдат")
+        self.assertEqual(parsed["race"], "Гифф")
+        self.assertEqual(parsed["armor_class"], "19")
+        self.assertEqual(parsed["max_hp"], "81")
+        self.assertEqual(parsed["hp"], "81")
+        self.assertEqual(parsed["skills"]["атлетика"], "+8")
+        self.assertEqual(parsed["skills"]["восприятие"], "+3")
+        self.assertEqual(parsed["attacks"][0]["attack_bonus"], "+8")
+
+    def test_legacy_generated_widget_ids(self):
+        parsed = parse_character({
+            "sha256": "legacy",
+            "text": "",
+            "fields": {
+                "text_1imkp": "Магнус",
+                "text_2qgox": "Солдат",
+                "text_3bfkv": "Гифф",
+                "text_4deth": "7",
+                "text_6agjh": "19",
+                "text_9efgi": "81",
+                "text_13wrft": "+1",
+                "text_14lvnq": "30 фт",
+                "text_23ewgq": "20",
+                "text_26ccgh": "12",
+                "text_28owjh": "17",
+                "text_24rqar": "10",
+                "text_25blbj": "11",
+                "text_27jhio": "8",
+                "text_61knsn": "+8",
+                "text_63uhiv": "+3",
+                "text_95mtme": "Боевой молот",
+                "text_101ohoi": "+8",
+                "text_107qvwl": "1к8+5 дробящий",
+            },
+            "pages": [],
+        })
+        self.assertEqual(parsed["armor_class"], "19")
+        self.assertEqual(parsed["max_hp"], "81")
+        self.assertEqual(parsed["strength"], "20")
+        self.assertEqual(parsed["dexterity"], "12")
+        self.assertEqual(parsed["skills"]["атлетика"], "+8")
+        self.assertEqual(parsed["attacks"][0]["name"], "Боевой молот")
+
+    def test_flattened_text_sheet_with_spatial_layout(self):
+        def w(x, y, text, width=8):
+            return {"x0": x, "y0": y, "x1": x + width, "y1": y + 8, "text": text}
+
+        words = [
+            w(133, 84, "Никиква", 40),
+            w(266, 74, "Монах", 30),
+            w(292, 74, "(Уровень", 40),
+            w(325, 74, "3)"),
+            w(367, 74, "Мудрец", 38),
+            w(266, 96, "Грунг", 35),
+            w(242, 180, "КД"),
+            w(235, 158, "15", 15),
+            w(278, 183, "ИНИЦИАТИВА", 60),
+            w(284, 158, "+3", 15),
+            w(333, 183, "СКОРОСТЬ", 40),
+            w(336, 158, "25", 15),
+            w(231, 205, "Максимум", 50),
+            w(260, 205, "хитов", 30),
+            w(285, 202, "0"),
+            w(282, 218, "/26", 18),
+            w(71, 157, "СИЛА", 25),
+            w(76, 195, "8"),
+            w(64, 220, "ЛОВКОСТЬ", 44),
+            w(74, 258, "17"),
+            w(60, 284, "ТЕЛОСЛОЖЕНИЕ", 60),
+            w(74, 320, "15"),
+            w(62, 346, "ИНТЕЛЛЕКТ", 50),
+            w(74, 384, "10"),
+            w(63, 410, "МУДРОСТЬ", 45),
+            w(74, 447, "14"),
+            w(65, 473, "ХАРИЗМА", 45),
+            w(74, 510, "10"),
+            w(130, 212, "-1"), w(143, 210, "Сила", 20),
+            w(129, 223, "+3"), w(143, 223, "Ловкость", 30),
+            w(129, 236, "+2"), w(143, 236, "Телосложение", 45),
+            w(131, 248, "0"), w(143, 248, "Интеллект", 35),
+            w(129, 260, "+2"), w(143, 260, "Мудрость", 30),
+            w(131, 272, "0"), w(143, 272, "Харизма", 30),
+            w(126, 313, "+5"), w(137, 313, "Акробатика", 45),
+            w(126, 337, "-1"), w(137, 337, "Атлетика", 40),
+            w(126, 349, "+4"), w(137, 349, "Внимательность", 55),
+            w(225, 376, "Посох", 25), w(285, 376, "5"),
+            w(317, 376, "1к8+3", 30), w(342, 376, "дроб", 20),
+        ]
+        parsed = parse_character({
+            "sha256": "flat",
+            "text": "Никиква\nМонах (Уровень 3)\nМудрец\nГрунг (Зеленый)\n0\n/26",
+            "fields": {},
+            "pages": [{"width": 595, "height": 842, "words": words}],
+        })
+        self.assertEqual(parsed["name"], "Никиква")
+        self.assertEqual(parsed["class"], "Монах")
+        self.assertEqual(parsed["level"], "3")
+        self.assertIn("Грунг", parsed["race"])
+        self.assertEqual(parsed["armor_class"], "15")
+        self.assertEqual(parsed["hp"], "0")
+        self.assertEqual(parsed["max_hp"], "26")
+        self.assertEqual(parsed["strength"], "8")
+        self.assertEqual(parsed["dexterity"], "17")
+        self.assertEqual(parsed["saving_throws"]["сила"], "-1")
+        self.assertEqual(parsed["skills"]["акробатика"], "+5")
+        self.assertEqual(parsed["attacks"][0]["name"], "Посох")
+        self.assertEqual(parsed["attacks"][0]["attack_bonus"], "5")
+
+    def test_raster_ocr_text_extracts_class_skills_and_attacks(self):
+        ocr = """
+        Магнус
+        Воин (Мастер боя) 7
+        РАСА ПРЕДЫСТОРИЯ МИРОВОЗЗРЕНИЕ
+        Гифф Солдат Нейтрально-добрый
+        19 81 +1 30 +3 13
+        КД ТЕК. ХИТЫ МАКС. ХИТЫ ИНИЦИАТИВА СКОРОСТЬ МАСТЕРСТВО
+        Акробатика ЛОВ +1 Медицина МУД +0
+        Уход за животными МУД +3 Природа ИНТ +0
+        Восприятие МУД +3 Выступление ХАР -1
+        Боевой молот (1 рука) Универсальное +8 1к8+5 Дробящий
+        Мушкет Дальнобойное +4 1к12+1 Колющий
+        """
+        parsed = parse_character({
+            "sha256": "ocr",
+            "text": ocr,
+            "fields": {},
+            "pages": [],
+        })
+        self.assertEqual(parsed["name"], "Магнус")
+        self.assertEqual(parsed["class"], "Воин")
+        self.assertEqual(parsed["subclass"], "Мастер боя")
+        self.assertEqual(parsed["level"], "7")
+        self.assertEqual(parsed["race"], "Гифф")
+        self.assertEqual(parsed["background"], "Солдат")
+        self.assertEqual(parsed["armor_class"], "19")
+        self.assertEqual(parsed["max_hp"], "81")
+        self.assertEqual(parsed["skills"]["акробатика"], "+1")
+        self.assertEqual(parsed["skills"]["восприятие"], "+3")
+        self.assertGreaterEqual(len(parsed["attacks"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
