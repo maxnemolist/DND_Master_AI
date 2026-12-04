@@ -1,0 +1,126 @@
+"""Regression tests for the provider-neutral RealmAI chat client."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from ai.client import AIClient
+import ai.provider_config as provider_config
+
+
+class FakeOpenAIResponse:
+    text = ""
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return {
+            "model": "aion-labs/aion-3.5-mini",
+            "choices": [{
+                "message": {"role": "assistant", "content": '{"action_type":"LOOK"}'},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 8},
+        }
+
+
+class ProviderRoutingTests(unittest.TestCase):
+    @patch("ai.client.get_provider_api_key", return_value="vega_test_key")
+    @patch("ai.client.load_provider_settings", return_value={
+        "provider": "vega",
+        "model": "aion-labs/aion-3.5-mini",
+        "base_url": "https://api.vega.chat/api/v1",
+    })
+    @patch("ai.client.httpx.Client")
+    def test_vega_uses_openai_compatible_chat_completions(
+        self, client_class, _settings, _key
+    ):
+        client_class.return_value.post.return_value = FakeOpenAIResponse()
+        result = AIClient().chat_json(
+            "old-local-model",
+            [{"role": "user", "content": "Осмотрись"}],
+            temperature=0.25,
+            num_predict=256,
+        )
+
+        self.assertEqual(result, {"action_type": "LOOK"})
+        args, kwargs = client_class.return_value.post.call_args
+        self.assertEqual(
+            args[0],
+            "https://api.vega.chat/api/v1/chat/completions",
+        )
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer vega_test_key")
+        payload = kwargs["json"]
+        self.assertEqual(payload["model"], "aion-labs/aion-3.5-mini")
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertEqual(payload["max_tokens"], 256)
+        self.assertEqual(payload["temperature"], 0.25)
+        self.assertNotIn("think", payload)
+        self.assertNotIn("keep_alive", payload)
+
+    @patch("ai.client.get_provider_api_key", return_value="")
+    @patch("ai.client.load_provider_settings", return_value={
+        "provider": "openai_compatible",
+        "model": "local-model",
+        "base_url": "http://127.0.0.1:1234/v1",
+    })
+    @patch("ai.client.httpx.Client")
+    def test_custom_openai_compatible_server_can_be_keyless(
+        self, client_class, _settings, _key
+    ):
+        client_class.return_value.post.return_value = FakeOpenAIResponse()
+        AIClient().chat_text(
+            "ignored-model",
+            [{"role": "user", "content": "Проверка"}],
+            max_tokens=64,
+        )
+        args, kwargs = client_class.return_value.post.call_args
+        self.assertEqual(args[0], "http://127.0.0.1:1234/v1/chat/completions")
+        self.assertNotIn("Authorization", kwargs["headers"])
+        self.assertEqual(kwargs["json"]["max_tokens"], 64)
+
+
+class ProviderSettingsTests(unittest.TestCase):
+    def test_saving_provider_key_keeps_secret_out_of_json(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / "data" / "ai_provider.json"
+            data_dir = root / "data"
+            env_path = root / ".env"
+            env_path.write_text("VK_TOKEN=do-not-touch\n# preserve this comment\n", encoding="utf-8")
+            with (
+                patch.object(provider_config, "CONFIG_PATH", config_path),
+                patch.object(provider_config, "DATA_DIR", data_dir),
+                patch.object(provider_config, "ENV_PATH", env_path),
+                patch.dict(os.environ, {}, clear=True),
+            ):
+                saved = provider_config.save_provider_settings(
+                    "vega",
+                    "aion-labs/aion-3.5-mini",
+                    "https://api.vega.chat/api/v1",
+                    "vega_example_secret",
+                )
+                raw_config = config_path.read_text(encoding="utf-8")
+                raw_env = env_path.read_text(encoding="utf-8")
+                self.assertEqual(saved["provider"], "vega")
+                self.assertNotIn("vega_example_secret", raw_config)
+                self.assertIn("vega_example_secret", raw_env)
+                self.assertIn("VK_TOKEN=do-not-touch", raw_env)
+                self.assertIn("# preserve this comment", raw_env)
+                self.assertEqual(
+                    provider_config.get_provider_api_key("vega"),
+                    "vega_example_secret",
+                )
+
+    def test_unknown_provider_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Неизвестный провайдер"):
+            provider_config.save_provider_settings(
+                "unknown", "model", "https://example.test/v1"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
