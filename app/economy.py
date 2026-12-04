@@ -114,8 +114,22 @@ def get_or_migrate_balance(vk_user_id: int, character_id: int) -> int | None:
     except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
         return None
 
-    set_balance(vk_user_id, character_id, legacy_gold)
-    return legacy_gold
+    # Another command may have initialized the wallet after the first
+    # read. INSERT OR IGNORE prevents a legacy migration from overwriting a
+    # newer balance set by the player.
+    with connect() as db:
+        db.execute(
+            """INSERT OR IGNORE INTO character_wallets
+               (character_id, vk_user_id, balance_gp)
+               VALUES (?, ?, ?)""",
+            (character_id, vk_user_id, legacy_gold),
+        )
+        row = db.execute(
+            """SELECT balance_gp FROM character_wallets
+               WHERE character_id=? AND vk_user_id=?""",
+            (character_id, vk_user_id),
+        ).fetchone()
+    return int(row["balance_gp"]) if row else None
 
 
 def adjust_balance(
