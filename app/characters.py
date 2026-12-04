@@ -783,7 +783,7 @@ def _extract_character_header(fields, text, pages):
             if (
                 len(candidate) >= 3
                 and not re.search(r"(?i)dungeons|dragons|расы?|класс|предыстория|уровень|мировоззрение", candidate)
-                and not re.search(r"\\d", candidate)
+                and not re.search(r"\d", candidate)
                 and normalised not in {"имяперсонажа", "имя", "персонаж"}
             ):
                 tokens = re.findall(r"[А-ЯЁа-яё][А-ЯЁа-яё'-]{2,}", candidate)
