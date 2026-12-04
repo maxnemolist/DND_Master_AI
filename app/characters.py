@@ -88,7 +88,7 @@ def _field_value(fields, *names):
 
 def _safe_int(value, minimum=0, maximum=999):
     import re
-    match = re.search(r"-?\\d+", str(value or ""))
+    match = re.search(r"-?\d+", str(value or ""))
     if not match:
         return None
     number = int(match.group(0))
