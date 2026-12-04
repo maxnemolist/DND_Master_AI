@@ -1108,6 +1108,13 @@ def main():
         except (requests.RequestException, RuntimeError) as error:
             print(f"Ошибка соединения с VK: {error}")
             time.sleep(3)
+        except Exception as error:
+            # A malformed player command or a damaged record must not stop
+            # the entire Long Poll process. Keep a traceback for diagnosis.
+            import traceback
+            print(f"Необработанная ошибка при обработке обновления VK: {error}")
+            traceback.print_exc()
+            time.sleep(1)
 
 
 if __name__ == "__main__":
