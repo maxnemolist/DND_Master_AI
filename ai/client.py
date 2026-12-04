@@ -1,4 +1,10 @@
-"""Local Ollama client using the native /api/chat endpoint."""
+"""Provider-neutral chat client used by the RealmAI engine.
+
+Ollama remains the default. VEGA and other OpenAI-compatible endpoints can be
+selected from the local admin panel. Settings are read on every request so a
+model/provider switch applies to already-running game sessions.
+"""
+from __future__ import annotations
 
 import json
 import logging
@@ -7,6 +13,8 @@ import time
 from typing import Any, cast
 
 import httpx
+
+from ai.provider_config import get_provider_api_key, load_provider_settings
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +25,7 @@ _DEFAULT_KEEP_ALIVE = "10m"
 
 
 class AIProviderUnavailableError(RuntimeError):
-    """Raised when the local Ollama server cannot be reached or used."""
+    """Raised when the selected AI provider cannot be reached or used."""
 
 
 # Backward-compatible name used throughout the RealmAI engine.
@@ -43,7 +51,7 @@ class LLMParseError(ValueError):
 
 
 class AIClient:
-    """Shared HTTP client for local Ollama inference."""
+    """Shared HTTP client with runtime provider/model selection."""
 
     DEFAULT_URL = DEFAULT_BASE_URL
     DEFAULT_MODEL = DEFAULT_MODEL
@@ -56,6 +64,7 @@ class AIClient:
         timeout: float = DEFAULT_TIMEOUT,
         simulation_mode: bool = False,
     ) -> None:
+        # Keep the optional base_url argument for backward compatibility.
         self._base_url = (
             base_url or os.getenv("OLLAMA_HOST") or DEFAULT_BASE_URL
         ).strip().rstrip("/")
@@ -64,11 +73,32 @@ class AIClient:
         self._keep_alive = (
             os.getenv("OLLAMA_KEEP_ALIVE") or _DEFAULT_KEEP_ALIVE
         ).strip()
-        # localhost must bypass system HTTP proxies. No API key is needed.
+        # Ollama must bypass proxy variables; direct external providers work
+        # through the same client and can use a direct network connection.
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=10.0),
             trust_env=False,
         )
+
+    @staticmethod
+    def _extract_content(message: object) -> tuple[str, str]:
+        if not isinstance(message, dict):
+            return "", ""
+        raw_content = message.get("content", "")
+        if isinstance(raw_content, str):
+            content = raw_content
+        elif isinstance(raw_content, list):
+            pieces = []
+            for item in raw_content:
+                if isinstance(item, dict):
+                    text = item.get("text")
+                    if isinstance(text, str) and text:
+                        pieces.append(text)
+            content = "\n".join(pieces)
+        else:
+            content = str(raw_content or "")
+        reasoning = message.get("thinking") or message.get("reasoning") or message.get("reasoning_content") or ""
+        return content, str(reasoning or "")
 
     def _post_chat(
         self,
@@ -78,78 +108,142 @@ class AIClient:
         timeout: float | None,
         think: bool,
     ) -> tuple[str, dict[str, Any]]:
+        settings = load_provider_settings()
+        provider = settings["provider"]
+        base_url = settings["base_url"].rstrip("/")
+        effective_model = settings["model"] or model or self._model
         request_timeout = (
             httpx.Timeout(timeout, connect=10.0) if timeout is not None else None
         )
         start = time.monotonic()
+
+        if provider == "ollama":
+            endpoint = f"{base_url or self._base_url}/api/chat"
+            request_payload: dict[str, Any] = {
+                "model": effective_model,
+                "messages": messages,
+                "think": think,
+                "stream": False,
+                "keep_alive": self._keep_alive,
+                "options": dict(payload.get("options") or {}),
+            }
+            if payload.get("format") is not None:
+                request_payload["format"] = "json"
+            headers: dict[str, str] = {}
+        else:
+            if not base_url:
+                raise AIProviderUnavailableError(
+                    "Для выбранного API не задан адрес сервера."
+                )
+            endpoint = (
+                base_url if base_url.endswith("/chat/completions")
+                else f"{base_url}/chat/completions"
+            )
+            options = payload.get("options") or {}
+            request_payload = {
+                "model": effective_model,
+                "messages": messages,
+                "temperature": options.get("temperature", 0.7),
+                "stream": False,
+            }
+            token_limit = options.get("num_predict")
+            if isinstance(token_limit, int) and token_limit > 0:
+                request_payload["max_tokens"] = token_limit
+            if payload.get("format") is not None:
+                request_payload["response_format"] = {"type": "json_object"}
+            headers = {"Content-Type": "application/json"}
+            api_key = get_provider_api_key(provider)
+            if provider == "vega" and not api_key:
+                raise AIProviderUnavailableError(
+                    "Не найден VEGA_API_KEY. Добавь ключ в веб-панели или в .env."
+                )
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+
         try:
             response = self._client.post(
-                f"{self._base_url}/api/chat",
-                json=payload,
+                endpoint,
+                json=request_payload,
+                headers=headers,
                 timeout=request_timeout,
             )
             response.raise_for_status()
         except httpx.ConnectError as exc:
-            logger.exception("Ollama connection failed at %s", self._base_url)
+            logger.exception("AI provider connection failed: provider=%s url=%s", provider, base_url)
             raise AIProviderUnavailableError(
-                f"Не удалось подключиться к Ollama: {self._base_url}. "
-                "Проверь, что Ollama запущен."
+                f"Не удалось подключиться к провайдеру ИИ ({provider}): {base_url}"
             ) from exc
         except httpx.TimeoutException as exc:
-            logger.exception("Ollama request timed out at %s", self._base_url)
+            logger.exception("AI provider request timed out: provider=%s model=%s", provider, effective_model)
             raise AIProviderUnavailableError(
-                f"Превышено время ожидания локальной модели Ollama: {model}"
+                f"Превышено время ожидания модели {effective_model} ({provider})."
             ) from exc
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             body = (exc.response.text or "")[:1000]
-            logger.error("Ollama HTTP %s: %s", status, body)
-            raise AIProviderUnavailableError(
-                f"Ollama вернул HTTP {status}: {body}"
-            ) from exc
+            logger.error("AI provider HTTP %s (%s): %s", status, provider, body)
+            if provider == "ollama":
+                message = f"Ollama вернул HTTP {status}: {body}"
+            elif status == 401:
+                message = f"Провайдер {provider} отклонил API-ключ (HTTP 401)."
+            elif status == 402:
+                message = f"У провайдера {provider} недостаточно средств (HTTP 402)."
+            elif status == 429:
+                message = f"Провайдер {provider} ограничил частоту запросов (HTTP 429)."
+            else:
+                message = f"Провайдер {provider} вернул HTTP {status}: {body}"
+            raise AIProviderUnavailableError(message) from exc
         except httpx.HTTPError as exc:
-            logger.exception("Ollama transport error")
+            logger.exception("AI provider transport error: provider=%s", provider)
             raise AIProviderUnavailableError(
-                f"Ошибка соединения с Ollama: {exc}"
+                f"Ошибка соединения с провайдером ИИ ({provider}): {exc}"
             ) from exc
 
         try:
             data = response.json()
         except ValueError as exc:
             raise AIProviderUnavailableError(
-                "Ollama вернул ответ, который не является JSON."
+                f"Провайдер {provider} вернул ответ, который не является JSON."
             ) from exc
         if not isinstance(data, dict):
-            raise AIProviderUnavailableError("Ollama вернул неожиданный формат ответа.")
+            raise AIProviderUnavailableError(
+                f"Провайдер {provider} вернул неожиданный формат ответа."
+            )
 
-        message = data.get("message", {})
-        if not isinstance(message, dict):
-            message = {}
-        content = message.get("content", "")
-        if not isinstance(content, str):
-            content = str(content or "")
-        thinking = message.get("thinking", "")
+        if provider == "ollama":
+            message = data.get("message", {})
+            finish_reason = data.get("done_reason", "unknown")
+            prompt_tokens = data.get("prompt_eval_count", 0)
+            completion_tokens = data.get("eval_count", 0)
+        else:
+            choices = data.get("choices") or []
+            choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+            message = choice.get("message", {})
+            finish_reason = choice.get("finish_reason", "unknown")
+            usage = data.get("usage") or {}
+            prompt_tokens = usage.get("prompt_tokens", 0)
+            completion_tokens = usage.get("completion_tokens", 0)
+
+        content, thinking = self._extract_content(message)
         elapsed = time.monotonic() - start
-
         logger.info(
-            "OLLAMA model=%s think=%s time=%.1fs done=%s prompt_tok=%s gen_tok=%s "
-            "response_chars=%d thinking_chars=%d",
-            model,
+            "AI provider=%s model=%s think=%s time=%.1fs done=%s prompt_tok=%s "
+            "gen_tok=%s response_chars=%d thinking_chars=%d",
+            provider,
+            effective_model,
             think,
             elapsed,
-            data.get("done_reason", "unknown"),
-            data.get("prompt_eval_count", 0),
-            data.get("eval_count", 0),
+            finish_reason,
+            prompt_tokens,
+            completion_tokens,
             len(content),
-            len(thinking) if isinstance(thinking, str) else 0,
+            len(thinking),
         )
         if os.getenv("REALM_LLM_DEBUG"):
             prompt_chars = sum(len(str(item.get("content", ""))) for item in messages)
             logger.debug(
-                "OLLAMA io model=%s prompt_chars=%d response_chars=%d",
-                model,
-                prompt_chars,
-                len(content),
+                "AI provider=%s model=%s prompt_chars=%d response_chars=%d",
+                provider, effective_model, prompt_chars, len(content),
             )
         return content, data
 
@@ -196,10 +290,10 @@ class AIClient:
         timeout: float | None = None,
         response_format: dict[str, Any] | None = None,
     ) -> str:
-        """Call Ollama and return assistant text."""
+        """Call the selected provider and return assistant text."""
         if self._simulation_mode:
             temperature = 0.0
-        effective_model = model or self._model
+        effective_model = load_provider_settings()["model"] or model or self._model
         payload: dict[str, Any] = {
             "model": effective_model,
             "messages": messages,
@@ -240,10 +334,10 @@ class AIClient:
         keep_alive: str | None = None,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        """Call Ollama /api/chat in JSON mode and return a parsed object."""
+        """Call the selected provider in JSON mode and return a parsed object."""
         if self._simulation_mode:
             temperature = 0.0
-        effective_model = model or self._model
+        effective_model = load_provider_settings()["model"] or model or self._model
 
         effective_num_predict = num_predict
         if think and num_predict == -1:
@@ -279,18 +373,24 @@ class AIClient:
             think=think,
         )
         if not content.strip():
+            finish_reason = data.get("done_reason", "unknown")
+            if data.get("choices") and isinstance(data["choices"][0], dict):
+                finish_reason = data["choices"][0].get("finish_reason", finish_reason)
             raise LLMParseError(
                 f"LLM returned empty content (model={effective_model}, "
-                f"think={think}, done={data.get('done_reason', 'unknown')})",
+                f"think={think}, done={finish_reason})",
                 raw_response=content,
                 model=effective_model,
                 messages=messages,
             )
+        finish_reason = data.get("done_reason", "unknown")
+        if data.get("choices") and isinstance(data["choices"][0], dict):
+            finish_reason = data["choices"][0].get("finish_reason", finish_reason)
         return self._parse_json(
             content,
             model=effective_model,
             messages=messages,
-            done_reason=str(data.get("done_reason", "unknown")),
+            done_reason=str(finish_reason),
         )
 
 
