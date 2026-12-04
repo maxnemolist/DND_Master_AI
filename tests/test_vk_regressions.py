@@ -7,6 +7,7 @@ from app.realm_service import RealmVKService
 from main import (
     detect_pending_check_from_answer,
     detect_required_check,
+    is_payment_intent,
     resolve_skill_check,
 )
 
@@ -26,6 +27,17 @@ class CombatRoutingTests(unittest.TestCase):
 
     def test_spell_is_routed_to_legacy_combat_handler(self):
         self.assertFalse(RealmVKService.should_use_realm("Я произношу заклинание лечения."))
+
+
+class PaymentIntentTests(unittest.TestCase):
+    def test_passing_a_note_is_not_a_payment(self):
+        self.assertFalse(is_payment_intent("Я передаю записку трактирщику."))
+
+    def test_explicit_purchase_is_intercepted(self):
+        self.assertTrue(is_payment_intent("Я хочу купить зелье лечения."))
+
+    def test_currency_transfer_is_intercepted(self):
+        self.assertTrue(is_payment_intent("Я передаю торговцу 5 золотых монет."))
 
 
 class SkillCheckTests(unittest.TestCase):
