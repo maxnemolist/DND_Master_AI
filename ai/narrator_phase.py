@@ -14,6 +14,7 @@ The engine never touches this module. The narrator never touches dice.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from ai.client import OllamaClient
@@ -22,7 +23,7 @@ from engine.combat import Combatant, CombatState, PhaseTransitionEvent
 
 logger = logging.getLogger(__name__)
 
-MODEL = "qwen3.5:9b"
+MODEL = os.getenv("REALM_NARRATOR_PHASE_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL
 
 _PHASE_SYSTEM_PROMPT = (
     Path(__file__).parent / "prompts" / "system_narrator_phase.txt"
