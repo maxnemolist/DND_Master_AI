@@ -77,45 +77,108 @@ def extract_pdf(path):
     }
 
 
+def _field_value(fields, *names):
+    """Return the first non-empty PDF widget value from known field aliases."""
+    for name in names:
+        value = fields.get(name)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def _safe_int(value, minimum=0, maximum=999):
+    import re
+    match = re.search(r"-?\\d+", str(value or ""))
+    if not match:
+        return None
+    number = int(match.group(0))
+    return number if minimum <= number <= maximum else None
+
+
 def parse_character(pdf_data):
-    fields = pdf_data["fields"]
-    text = pdf_data["text"]
+    """Parse the Russian D&D 2024 character sheet.
 
-    name = fields.get("text_1imkp", "").strip()
+    The official sheet stores current HP, maximum HP and AC in three separate
+    widgets. In particular, text_9efgi is MAXIMUM HP, while text_16wgea is AC.
+    Keep the raw widget map for skills, saving throws and future migrations.
+    """
+    fields = pdf_data.get("fields") or {}
+    text = pdf_data.get("text") or ""
+
+    name = _field_value(fields, "text_1imkp", "character_name", "name")
+    background = _field_value(fields, "text_2qgox", "background")
+    race = _field_value(fields, "text_3bfkv", "race")
+    level = _field_value(fields, "text_4deth", "level")
+    current_hp = _field_value(fields, "text_6agjh", "current_hp", "hp")
+    max_hp = _field_value(fields, "text_9efgi", "max_hp", "hp_max")
+    # AC is text_16wgea on the supported 2024 sheet. Do not mistake max HP
+    # (often 50–150) for AC.
+    armor_class = _field_value(fields, "text_16wgea", "armor_class", "ac")
+    char_class = _field_value(fields, "text_2qgox_class", "class", "char_class")
+    subclass = _field_value(fields, "text_3bfkv_subclass", "subclass")
+
+    # A few exports expose the values under semantic field names instead of
+    # the original Russian sheet widget IDs.
     if not name:
-        name = "Неизвестный персонаж"
-
-    hp_value = fields.get("text_6agjh", "").strip()
-    ac_value = fields.get("text_9efgi", "").strip()
-    # An AC of 81 is not a valid D&D character AC. In the uploaded
-    # character data this value is the likely maximum HP; do not show it as AC.
-    max_hp = ""
-    armor_class = ac_value
-    try:
-        if ac_value and int(ac_value) > 30:
-            max_hp = ac_value
-            armor_class = ""
-    except ValueError:
-        pass
+        import re
+        for pattern in (
+            r"(?im)^\\s*(?:имя персонажа|имя персонажа|character name)\\s*[:：]\\s*(.+?)\\s*$",
+            r"(?im)^\\s*(?:имя|name)\\s*[:：]\\s*(.+?)\\s*$",
+        ):
+            match = re.search(pattern, text)
+            if match:
+                name = match.group(1).strip()
+                break
 
     return {
-        "name": name,
-        "background": fields.get("text_2qgox", ""),
-        "race": fields.get("text_3bfkv", ""),
-        "level": fields.get("text_4deth", ""),
-        "hp": hp_value,
+        "name": name or "Неизвестный персонаж",
+        "class": char_class,
+        "subclass": subclass,
+        "background": background,
+        "race": race,
+        "level": level,
+        "hp": current_hp,
         "max_hp": max_hp,
         "armor_class": armor_class,
-        "strength": fields.get("text_23ewgq", ""),
-        "dexterity": fields.get("text_26ccgh", ""),
-        "constitution": fields.get("text_28owjh", ""),
-        "intelligence": fields.get("text_24rqar", ""),
-        "wisdom": fields.get("text_25blbj", ""),
-        "charisma": fields.get("text_27jhio", ""),
+        "speed": _field_value(fields, "text_14lvnq", "speed"),
+        "size": _field_value(fields, "text_15cqja", "size"),
+        "proficiency_bonus": _field_value(fields, "text_427aebp", "proficiency_bonus"),
+        "strength": _field_value(fields, "text_23ewgq", "strength"),
+        "dexterity": _field_value(fields, "text_26ccgh", "dexterity"),
+        "constitution": _field_value(fields, "text_28owjh", "constitution"),
+        "intelligence": _field_value(fields, "text_24rqar", "intelligence"),
+        "wisdom": _field_value(fields, "text_25blbj", "wisdom"),
+        "charisma": _field_value(fields, "text_27jhio", "charisma"),
         "fields": fields,
         "raw_text": text,
-        "pdf_hash": pdf_data["sha256"]
+        "pdf_hash": pdf_data.get("sha256", ""),
     }
+
+
+def validate_character_import(character):
+    """Return user-readable import errors; an unknown placeholder is never saved."""
+    errors = []
+    if not character.get("name") or character.get("name") == "Неизвестный персонаж":
+        errors.append("имя персонажа")
+    if _safe_int(character.get("level"), 1, 20) is None:
+        errors.append("уровень (1–20)")
+    current_hp = _safe_int(character.get("hp"), 0, 999)
+    max_hp = _safe_int(character.get("max_hp"), 1, 999)
+    if current_hp is None or max_hp is None or current_hp > max_hp:
+        errors.append("текущие и максимальные хиты")
+    if _safe_int(character.get("armor_class"), 5, 30) is None:
+        errors.append("класс защиты (КЗ)")
+    for ability in ("strength", "dexterity", "constitution",
+                    "intelligence", "wisdom", "charisma"):
+        if _safe_int(character.get(ability), 1, 30) is None:
+            errors.append("характеристики")
+            break
+    if errors:
+        return False, "Не удалось надёжно распознать: " + ", ".join(errors) + ". " + (
+            "Ничего не сохранено. Пришли PDF-лист, заполненный в редактируемой форме, "
+            "или проверь, что файл не является сканом."
+        )
+    return True, "Лист распознан."
 
 
 def save_pending(vk_user_id, character):
