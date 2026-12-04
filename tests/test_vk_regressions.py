@@ -25,6 +25,15 @@ class CombatRoutingTests(unittest.TestCase):
     def test_loosed_arrow_is_routed_to_legacy_combat_handler(self):
         self.assertFalse(RealmVKService.should_use_realm("Я выпускаю стрелу в орка."))
 
+    def test_melee_brawl_phrases_are_routed_to_legacy_combat_handler(self):
+        for phrase in (
+            "Я начинаю бой.",
+            "Я вступаю в драку.",
+            "Вступаю в схватку с бандитами.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(RealmVKService.should_use_realm(phrase))
+
     def test_spell_is_routed_to_legacy_combat_handler(self):
         self.assertFalse(RealmVKService.should_use_realm("Я произношу заклинание лечения."))
 
