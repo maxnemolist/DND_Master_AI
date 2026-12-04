@@ -67,8 +67,8 @@ class CombatNPCResolutionTests(unittest.TestCase):
         )
         location_repo = SimpleNamespace(upsert=Mock())
 
+        service = SimpleNamespace(db_factory=Mock(return_value=db))
         with (
-            patch.object(service := SimpleNamespace(db_factory=Mock(return_value=db)), "db_factory") as db_factory,
             patch("db.repositories.npc_repo.NPCRepository", return_value=npc_repo),
             patch("db.repositories.location_repo.LocationRepository", return_value=location_repo),
             patch("bot.scene_hydration._build_npc_by_context", return_value=npc) as build_npc,
