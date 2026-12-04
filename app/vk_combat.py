@@ -323,6 +323,20 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     state = characters.get_game_state(member)
     max_hp = int(state.get("max_hp") or data.get("max_hp") or 0)
     current_hp = int(state.get("current_hp") if state.get("current_hp") is not None else 0)
+
+    # Persist corrected PDF-import values, including the legacy case where
+    # AC was copied into HP but maximum HP was already present separately.
+    def persist_hp_state(stored):
+        stored["hp"] = str(current_hp)
+        stored["max_hp"] = str(max_hp)
+        saved_state = stored.setdefault("game_state", {})
+        saved_state["current_hp"] = current_hp
+        saved_state["max_hp"] = max_hp
+
+    characters.update_character_data(
+        int(member["user_id"]), int(member["id"]), persist_hp_state
+    )
+
     if max_hp < 1:
         max_hp = _number(data.get("hp"), "максимум ХП", 1, 999)
     if current_hp < 0 or current_hp > max_hp:
