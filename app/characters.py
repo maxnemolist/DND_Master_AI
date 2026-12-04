@@ -584,7 +584,7 @@ def _extract_attacks(fields, text, pages):
         if not damage_match:
             continue
         prefix = line[:damage_match.start()].strip(" •\t-—")
-        bonus_matches = list(re.finditer(r"(?<!\w)[+-]\d{1,2}(?!\w)", prefix))
+        bonus_matches = list(re.finditer(r"(?<!\w)[+-]?\d{1,2}(?!\w)", prefix))
         bonus = bonus_matches[-1].group(0) if bonus_matches else ""
         name = prefix[:bonus_matches[-1].start()].strip(" •\t-—") if bonus_matches else prefix
         if not name:
@@ -671,7 +671,9 @@ def _extract_character_header(fields, text, pages):
             class_name = match.group(1).strip()
             inside = match.group(2).strip()
             subclass = subclass or (inside if not re.match(r"уровень\s*\d+", inside, re.I) else "")
-            level_raw = level_raw or match.group(3) or re.search(r"\d{1,2}", inside).group(0) if re.search(r"\d{1,2}", inside) else level_raw
+            if not level_raw:
+                inside_level = re.search(r"\d{1,2}", inside)
+                level_raw = match.group(3) or (inside_level.group(0) if inside_level else "")
         else:
             class_name = class_raw
     else:
@@ -697,7 +699,7 @@ def _extract_character_header(fields, text, pages):
         candidates = [
             word for word in words
             if word["y0"] < page_height * 0.15
-            and word["x0"] < float(pages[0].get("width") or 595) * 0.48
+            and word["x0"] < float(pages[0].get("width") or 595) * 0.36
             and len(_normalise_key(word["text"])) >= 4
             and _normalise_key(word["text"]) not in {
                 "dungeons", "dragons", "раса", "предыстория", "мировоззрение",
@@ -844,7 +846,7 @@ def parse_character(pdf_data):
         proficiency_bonus = str(value) if value is not None else ""
 
     passive_perception = _field_value(
-        fields, "пас.восприятие", "пассивное восприятие", "passive perception",
+        fields, "text_16wgea", "пас.восприятие", "пассивное восприятие", "passive perception",
     )
     if not passive_perception and pages:
         value = _near_label_number(
