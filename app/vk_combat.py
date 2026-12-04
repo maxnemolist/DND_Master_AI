@@ -410,26 +410,156 @@ def _load_party_into_session(peer_id: int, session) -> tuple[list[dict[str, Any]
     return members, character_ids
 
 
+def _normalise_npc_reference(value: str) -> str:
+    return re.sub(r"\\s+", " ", str(value or "").casefold().replace("ё", "е")).strip()
+
+
+def _resolve_available_npc(npcs, requested_name: str):
+    """Resolve an NPC by exact name/alias, then by a unique partial name."""
+    requested = _normalise_npc_reference(requested_name)
+    if not requested:
+        return None
+
+    candidates = []
+    for npc in npcs:
+        names = [npc.name, *(getattr(npc, "aliases", None) or [])]
+        normalised_names = {
+            _normalise_npc_reference(name) for name in names if name
+        }
+        if requested in normalised_names:
+            return npc
+        if any(
+            requested in name.split()
+            or name.startswith(requested + " ")
+            for name in normalised_names
+        ):
+            candidates.append(npc)
+
+    unique = {npc.name.casefold(): npc for npc in candidates}
+    if len(unique) == 1:
+        return next(iter(unique.values()))
+    if len(unique) > 1:
+        names = "、".join(sorted(npc.name for npc in unique.values()))
+        raise ValueError(
+            f"Имя «{requested_name}» подходит нескольким NPC: {names}. "
+            "Уточни имя противника."
+        )
+    return None
+
+
+def _infer_generic_combat_archetype(name: str) -> str | None:
+    """Infer only well-known generic NPC roles for an explicit /бой command."""
+    value = _normalise_npc_reference(name)
+    role_patterns = (
+        ("guard", r"\\b(?:страж\\w*|охран\\w*|караул\\w*|дозор\\w*|часов\\w*)\\b"),
+        ("soldier", r"\\b(?:солдат\\w*|воин\\w*)\\b"),
+        ("bandit", r"\\b(?:бандит\\w*|разбойник\\w*|грабител\\w*)\\b"),
+        ("cultist", r"\\bкультист\\w*\\b"),
+        ("captain", r"\\bкапитан\\w*\\b"),
+        ("brute", r"\\b(?:головорез\\w*|громил\\w*)\\b"),
+    )
+    for archetype, pattern in role_patterns:
+        if re.search(pattern, value):
+            return archetype
+    return None
+
+
+def _materialize_explicit_combat_npc(service, session, name: str):
+    """Persist a generic, combat-ready NPC named explicitly by the player.
+
+    This is deliberately limited to recognizable generic roles. A proper
+    name or unknown creature is never silently assigned guard statistics.
+    """
+    archetype = _infer_generic_combat_archetype(name)
+    location = getattr(session, "current_location", None)
+    if archetype is None or location is None:
+        return None
+
+    from bot.scene_hydration import _build_npc_by_context
+    from db.repositories.location_repo import LocationRepository
+    from db.repositories.npc_repo import NPCRepository
+
+    db_session = service.db_factory()
+    try:
+        npc_repo = NPCRepository(db_session)
+        location_repo = LocationRepository(db_session)
+
+        # Avoid duplicating an NPC already persisted elsewhere in this campaign.
+        persisted = next(
+            (
+                npc for npc in npc_repo.list_by_campaign(session.campaign.id)
+                if _normalise_npc_reference(npc.name) == _normalise_npc_reference(name)
+                or _normalise_npc_reference(name) in {
+                    _normalise_npc_reference(alias)
+                    for alias in (getattr(npc, "aliases", None) or [])
+                }
+            ),
+            None,
+        )
+        if persisted is not None:
+            if not persisted.is_alive:
+                raise ValueError(
+                    f"NPC «{persisted.name}» уже погиб. Повторно создать его нельзя."
+                )
+            if persisted.location_name != location.name:
+                raise ValueError(
+                    f"NPC «{persisted.name}» уже находится в другой локации "
+                    f"«{persisted.location_name or 'неизвестно'}»."
+                )
+            npc = persisted
+            if npc.name not in location.npcs_present:
+                location.npcs_present.append(npc.name)
+                location_repo.upsert(location, session.campaign.id)
+                db_session.commit()
+            session.npcs[npc.name] = npc
+            return npc
+
+        npc = _build_npc_by_context(
+            name=name,
+            location_name=location.name,
+            arc=getattr(session, "story_arc", None),
+            world_role_hint=archetype,
+        )
+        # An explicit request to start combat makes this requested opponent
+        # hostile for the encounter, even when the archetype is usually neutral.
+        npc.disposition = NPCDisposition.HOSTILE
+        npc_repo.save(npc, session.campaign.id)
+        if npc.name not in location.npcs_present:
+            location.npcs_present.append(npc.name)
+        location_repo.upsert(location, session.campaign.id)
+        db_session.commit()
+        session.npcs[npc.name] = npc
+        return npc
+    except Exception:
+        db_session.rollback()
+        raise
+    finally:
+        db_session.close()
+
+
 def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
     service, session = _service_session(peer_id)
     if session.combat_state is not None and session.combat_state.is_active:
         raise ValueError("Бой уже идёт. Используй /бой статус.")
     members, _ = _load_party_into_session(peer_id, session)
 
-    available_npcs = {
-        npc.name.casefold(): npc
-        for npc in session.npcs.values()
+    available_npcs = [
+        npc for npc in session.npcs.values()
         if hasattr(npc, "name") and getattr(npc, "is_alive", True)
-    }
+    ]
     if enemy_names:
         resolved = []
         for requested in enemy_names:
-            npc = available_npcs.get(requested.casefold())
+            npc = _resolve_available_npc(available_npcs, requested)
+            if npc is None:
+                npc = _materialize_explicit_combat_npc(service, session, requested)
             if npc is None:
                 raise ValueError(
                     f"В текущем мире не найден противник «{requested}». "
-                    "Сначала создай NPC и помести его в текущую локацию."
+                    "Для стандартного противника укажи тип (например, стражник, "
+                    "солдат или бандит); для уникального NPC сначала введи его в сцену."
                 )
+            available_npcs.append(npc)
             resolved.append(npc.name)
         enemy_names = list(dict.fromkeys(resolved))
     else:
