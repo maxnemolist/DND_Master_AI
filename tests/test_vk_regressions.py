@@ -73,6 +73,7 @@ class CommandParsingTests(unittest.TestCase):
 
     def test_documented_plus_seven_gold_command_is_accepted(self):
         with (
+            patch.dict("os.environ", {"VK_MASTER_IDS": "100"}),
             patch("main.characters.get_active_character", return_value={"id": 42, "name": "Герой"}),
             patch("main.send_message"),
             patch("app.economy.adjust_balance", return_value=(True, "Золото: 7 зм.")) as adjust,
@@ -82,6 +83,7 @@ class CommandParsingTests(unittest.TestCase):
 
     def test_documented_minus_seven_gold_command_is_accepted(self):
         with (
+            patch.dict("os.environ", {"VK_MASTER_IDS": "100"}),
             patch("main.characters.get_active_character", return_value={"id": 42, "name": "Герой"}),
             patch("main.send_message"),
             patch("app.economy.adjust_balance", return_value=(True, "Золото: 7 зм.")) as adjust,
