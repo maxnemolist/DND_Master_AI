@@ -122,8 +122,8 @@ def parse_character(pdf_data):
     if not name:
         import re
         for pattern in (
-            r"(?im)^\\s*(?:имя персонажа|имя персонажа|character name)\\s*[:：]\\s*(.+?)\\s*$",
-            r"(?im)^\\s*(?:имя|name)\\s*[:：]\\s*(.+?)\\s*$",
+            r"(?im)^\s*(?:имя персонажа|имя персонажа|character name)\s*[:：]\s*(.+?)\s*$",
+            r"(?im)^\s*(?:имя|name)\s*[:：]\s*(.+?)\s*$",
         ):
             match = re.search(pattern, text)
             if match:
