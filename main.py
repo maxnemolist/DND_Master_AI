@@ -856,7 +856,7 @@ def handle_economy_command(user_id, peer_id, text):
             except ValueError as exc:
                 send_message(peer_id, str(exc))
                 return
-            send_message(peer_id, f"Баланс Магнуса установлен: {amount} зм.")
+            send_message(peer_id, f"Баланс {active['name']} установлен: {amount} зм.")
             return
         balance = economy.get_or_migrate_balance(user_id, character_id)
         if balance is None:
