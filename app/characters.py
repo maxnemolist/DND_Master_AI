@@ -112,8 +112,8 @@ def _extract_armor_class(fields, text=""):
 
     lines = [line.strip() for line in str(text or "").splitlines()]
     label = re.compile(
-        r"^(?:класс\\s+защиты|кз|armor\\s*class|armou?r\\s*class|ac)"
-        r"\\s*[:=–—-]?\\s*(\d{1,2})?$",
+        r"^(?:класс\s+защиты|кз|armor\s*class|armou?r\s*class|ac)"
+        r"\s*[:=–—-]?\s*(\d{1,2})?$",
         re.IGNORECASE,
     )
     for index, line in enumerate(lines):
