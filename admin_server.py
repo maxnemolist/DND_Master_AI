@@ -163,9 +163,14 @@ async function loadConfig(){
   }catch(e){status('ai-status',e.message,'error');}
 }
 $('load-models').onclick=async()=>{
-  status('ai-status','Запрашиваю список моделей…');
-  try{const r=await api('/api/models'); $('model-list').innerHTML=''; r.models.forEach(m=>{const o=document.createElement('option');o.value=m.id;o.label=m.label||m.id;$('model-list').appendChild(o);}); if(r.models.length && !$('model').value)$('model').value=r.models[0].id; status('ai-status','Получено моделей: '+r.models.length+(r.note?' · '+r.note:''),'ok');}
-  catch(e){status('ai-status',e.message,'error');}
+  status('ai-status','Запрашиваю список моделей выбранного провайдера…');
+  try{
+    const r=await api('/api/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:$('provider').value,base_url:$('base-url').value,api_key:$('api-key').value})});
+    $('model-list').innerHTML='';
+    r.models.forEach(m=>{const o=document.createElement('option');o.value=m.id;o.label=m.label||m.id;$('model-list').appendChild(o);});
+    if(r.models.length && !$('model').value)$('model').value=r.models[0].id;
+    status('ai-status','Получено моделей: '+r.models.length+(r.note?' · '+r.note:''),'ok');
+  }catch(e){status('ai-status',e.message,'error');}
 };
 $('save-ai').onclick=async()=>{
   status('ai-status','Сохраняю настройки…');
@@ -981,18 +986,29 @@ class AdminHandler(BaseHTTPRequestHandler):
             logger.exception("Admin GET failed: %s", path)
             self._json(500, {"error": "Внутренняя ошибка панели. Подробности записаны в лог."})
 
-    def _models(self) -> None:
+    def _models(self, override: dict[str, Any] | None = None) -> None:
         settings = load_provider_settings()
-        provider = settings["provider"]
-        base_url = settings["base_url"].rstrip("/")
+        override = override or {}
+        provider = str(override.get("provider") or settings["provider"]).strip().lower()
+        if provider not in PROVIDER_DEFAULTS:
+            self._json(400, {"error": "Неизвестный провайдер ИИ."})
+            return
+        configured_base = settings["base_url"] if provider == settings["provider"] else PROVIDER_DEFAULTS[provider]["base_url"]
+        base_url = str(override.get("base_url") or configured_base).strip().rstrip("/")
         headers = {}
-        api_key = get_provider_api_key(provider)
+        api_key = str(override.get("api_key") or get_provider_api_key(provider)).strip()
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         if provider == "vega" and not api_key:
-            self._json(400, {"error": "Сначала добавь VEGA_API_KEY и сохрани настройки."})
+            self._json(400, {"error": "Добавь VEGA_API_KEY в поле API-ключ или сохрани его в локальном .env."})
             return
-        endpoint = f"{base_url}/api/tags" if provider == "ollama" else f"{base_url}/models"
+        if provider == "ollama":
+            endpoint = f"{base_url}/api/tags"
+        else:
+            if not base_url:
+                self._json(400, {"error": "Укажи адрес OpenAI-совместимого API."})
+                return
+            endpoint = f"{base_url}/models"
         try:
             response = httpx.get(endpoint, headers=headers, timeout=20.0, trust_env=False)
             response.raise_for_status()
@@ -1026,7 +1042,9 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._json(403, {"error": "Запрос отклонён: неверный Origin."})
             return
         try:
-            if path == "/api/config":
+            if path == "/api/models":
+                self._models(self._read_json())
+            elif path == "/api/config":
                 payload = self._read_json()
                 result = save_provider_settings(
                     str(payload.get("provider") or ""),
