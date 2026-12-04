@@ -50,7 +50,7 @@ class Interpreter:
     Never decides game mechanics — only classifies player intent.
     """
 
-    MODEL = os.getenv("REALM_INTERPRETER_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
+    MODEL = os.getenv("REALM_INTERPRETER_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     NUM_PREDICT = 2048
     """Budget for low-effort Aion reasoning plus one structured action JSON."""
