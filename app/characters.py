@@ -84,6 +84,54 @@ def extract_pdf(path):
     }
 
 
+def _extract_armor_class(fields, text=""):
+    """Read AC from common PDF field names or the visible PDF text.
+
+    PDF form widgets often use generated field IDs, so relying on one fixed
+    ID silently loses AC when a character sheet uses a different template.
+    """
+    import re
+
+    def valid_number(value):
+        match = re.search(r"(?<!\\d)(\\d{1,2})(?!\\d)", str(value or ""))
+        if not match:
+            return ""
+        number = int(match.group(1))
+        return str(number) if 1 <= number <= 40 else ""
+
+    aliases = {
+        "text9efgi", "armorclass", "ac", "кз", "классзащиты",
+        "classarmor", "armourclass", "defenseclass", "defenceclass",
+    }
+    for key, value in (fields or {}).items():
+        normalized = re.sub(r"[^a-zа-я0-9]", "", str(key).casefold().replace("ё", "е"))
+        if normalized in aliases or normalized.endswith("armorclass"):
+            parsed = valid_number(value)
+            if parsed:
+                return parsed
+
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    label = re.compile(
+        r"^(?:класс\\s+защиты|кз|armor\\s*class|armou?r\\s*class|ac)"
+        r"\\s*[:=–—-]?\\s*(\\d{1,2})?$",
+        re.IGNORECASE,
+    )
+    for index, line in enumerate(lines):
+        match = label.fullmatch(line)
+        if not match:
+            continue
+        inline_value = match.group(1)
+        if inline_value:
+            parsed = valid_number(inline_value)
+            if parsed:
+                return parsed
+        if index + 1 < len(lines):
+            parsed = valid_number(lines[index + 1])
+            if parsed and re.fullmatch(r"\\d{1,2}", lines[index + 1]):
+                return parsed
+    return ""
+
+
 def parse_character(pdf_data):
     fields = pdf_data["fields"]
     text = pdf_data["text"]
@@ -93,17 +141,15 @@ def parse_character(pdf_data):
         name = "Неизвестный персонаж"
 
     hp_value = fields.get("text_6agjh", "").strip()
-    ac_value = fields.get("text_9efgi", "").strip()
-    # An AC of 81 is not a valid D&D character AC. In the uploaded
-    # character data this value is the likely maximum HP; do not show it as AC.
+    # Some older sheets accidentally mapped maximum HP into this widget.
+    legacy_ac_value = fields.get("text_9efgi", "").strip()
     max_hp = ""
-    armor_class = ac_value
     try:
-        if ac_value and int(ac_value) > 30:
-            max_hp = ac_value
-            armor_class = ""
+        if legacy_ac_value and int(legacy_ac_value) > 30:
+            max_hp = legacy_ac_value
     except ValueError:
         pass
+    armor_class = _extract_armor_class(fields, text)
 
     return {
         "name": name,
