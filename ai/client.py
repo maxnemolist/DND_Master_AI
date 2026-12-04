@@ -75,7 +75,8 @@ class AIClient:
                   temperature: float = 0.7,
                   max_tokens: int | None = None,
                   timeout: float | None = None,
-                  response_format: dict[str, Any] | None = None) -> str:
+                  response_format: dict[str, Any] | None = None,
+                  reasoning_effort: str | None = None) -> str:
         """Call Chat Completions and return assistant text."""
         if self._simulation_mode:
             temperature = 0.0
@@ -97,6 +98,23 @@ class AIClient:
             payload["max_tokens"] = max_tokens
         if response_format is not None:
             payload["response_format"] = response_format
+
+        # Aion 3.5 / 3.5 Mini spend the same max_tokens budget on reasoning
+        # first and visible content second. The provider defaults to "high",
+        # which can consume small JSON budgets before emitting any content.
+        # Use "low" for interactive game turns; advanced users can override
+        # this with VEGA_REASONING_EFFORT=high|max in their local .env.
+        if effective_model in {"aion-labs/aion-3.5", "aion-labs/aion-3.5-mini"}:
+            effort = (
+                reasoning_effort
+                or os.getenv("VEGA_REASONING_EFFORT")
+                or "low"
+            ).strip().lower()
+            if effort not in {"low", "high", "max"}:
+                raise ValueError(
+                    "VEGA_REASONING_EFFORT для Aion 3.5 должен быть low, high или max."
+                )
+            payload["reasoning_effort"] = effort
 
         request_timeout = httpx.Timeout(
             timeout if timeout is not None else self.DEFAULT_TIMEOUT,
@@ -174,7 +192,8 @@ class AIClient:
                   num_predict: int = -1, num_ctx: int = 16384,
                   thinking_budget: int | None = None,
                   keep_alive: str | None = None,
-                  timeout: float | None = None) -> dict[str, Any]:
+                  timeout: float | None = None,
+                  reasoning_effort: str | None = None) -> dict[str, Any]:
         """Call the model in JSON mode and return a parsed object.
 
         Legacy transport arguments remain accepted for call-site compatibility.
@@ -191,6 +210,7 @@ class AIClient:
             max_tokens=max_tokens,
             timeout=timeout or (self.THINKING_TIMEOUT if think else None),
             response_format={"type": "json_object"},
+            reasoning_effort=reasoning_effort,
         )
         try:
             parsed = json.loads(content)
