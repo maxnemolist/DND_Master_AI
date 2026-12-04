@@ -26,17 +26,18 @@ if ! command -v rsync >/dev/null 2>&1; then
   exit 1
 fi
 
-rsync -a "$SOURCE_DIR/" "$REPO_DIR/" \
+rsync -a \
   --exclude='.git/' \
   --exclude='.gitignore' \
-  --exclude='.env' --exclude='.env.*' --exclude='!.env.example' \
+  --exclude='.env' --include='.env.example' --exclude='.env.*' \
   --exclude='campaign.db*' --exclude='*.db' --exclude='*.sqlite' --exclude='*.sqlite3' \
   --exclude='data/' --exclude='logs/' \
   --exclude='.venv/' --exclude='.venv-*/' --exclude='venv/' \
   --exclude='__pycache__/' --exclude='*.py[cod]' --exclude='.pytest_cache/' \
   --exclude='*.pdf' \
   --exclude='*backup*' --exclude='*backup*/' --exclude='*.bak' --exclude='*.before*' \
-  --exclude='.DS_Store'
+  --exclude='.DS_Store' \
+  "$SOURCE_DIR/" "$REPO_DIR/"
 
 git -C "$REPO_DIR" add -A
 echo
