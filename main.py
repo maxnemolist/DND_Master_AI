@@ -6,7 +6,7 @@ import tempfile
 import requests
 
 from dotenv import load_dotenv
-from app import characters, world, party
+from app import characters, world, party, vk_sessions, vk_permissions, vk_combat
 from ai.client import OllamaClient
 
 load_dotenv()
@@ -328,6 +328,27 @@ def detect_pending_check_from_answer(answer, active_character):
 
 def handle_roll_command(user_id, peer_id, text):
     parts = text.strip().lower().split()
+
+    # Physical combat dice are handled before the general skill-check parser.
+    if len(parts) >= 3 and parts[1] in {"атака", "урон"}:
+        try:
+            values = [int(value) for value in parts[2:]]
+            if parts[1] == "атака":
+                if len(values) not in {1, 2} or any(not 1 <= value <= 20 for value in values):
+                    raise ValueError("Для атаки укажи один или два результата d20 от 1 до 20.")
+                answer = vk_combat.process_attack_roll(peer_id, user_id, values)
+            else:
+                if len(values) != 1 or values[0] < 0:
+                    raise ValueError("Для урона укажи одну неотрицательную сумму костей.")
+                answer = vk_combat.process_damage_roll(peer_id, user_id, values[0])
+            send_message(peer_id, answer)
+        except (ValueError, StopIteration) as error:
+            send_message(peer_id, str(error))
+        except Exception as error:
+            print(f"Ошибка боевого броска: {error}")
+            send_message(peer_id, "Не удалось обработать боевой бросок. Проверь очередь хода и повтори команду.")
+        return
+
     active = characters.get_active_character(user_id)
 
     if not active:
@@ -512,7 +533,191 @@ def handle_fact_command(peer_id, text):
     send_message(peer_id, "Факт добавлен в журнал мира.")
 
 
+def handle_help_command(user_id, peer_id, text):
+    lines = [
+        "🎲 ПОМОЩЬ ПО D&D-БОТУ",
+        "",
+        "ИГРА:",
+        "/мастер <действие> — описать действие персонажа или задать вопрос мастеру",
+        "/персонаж — список персонажей",
+        "/персонаж карточка — лист активного персонажа",
+        "/персонаж состояние — ХП, золото и инвентарь",
+        "/факт список — журнал подтверждённых фактов мира",
+        "",
+        "КУБИКИ:",
+        "/бросок 12 — результат проверки, назначенной мастером",
+        "/бросок восприятие 12 15 — ручная проверка навыка",
+        "/бросок атака 15 — физический d20 для атаки",
+        "/бросок урон 6 — сумма физического броска урона",
+        "",
+        "БОЙ:",
+        "/бой статус — очередь, ХП и КЗ участников",
+        "/бой атака Гоблин — атаковать противника основным оружием",
+        "/бой защита — занять защитную стойку",
+        "/бой пропустить — завершить свой ход",
+        "",
+        "ПЕРСОНАЖ:",
+        "/персонаж хп ЧИСЛО — установить ХП (мастер)",
+        "/персонаж предмет добавить НАЗВАНИЕ",
+        "/персонаж предмет убрать НАЗВАНИЕ",
+        "/кошелёк — посмотреть баланс",
+        "/торговля список — предложения торговцев",
+        "/торговля купить ID — купить предмет",
+        "",
+        "СЕССИЯ:",
+        "/сессия статус — состояние игровой сессии",
+    ]
+    if vk_permissions.is_master(user_id):
+        lines.extend([
+            "",
+            "КОМАНДЫ МАСТЕРА:",
+            "/сессия начать — открыть игровую сессию",
+            "/сессия завершить — закрыть игровую сессию",
+            "/бой начать NPC1, NPC2 — начать бой",
+            "/бой завершить — принудительно завершить бой",
+            "/факт добавить NPC: описание — добавить факт в канон",
+            "/торговля предложение NPC|предмет|цена — создать предложение",
+        ])
+    lines.extend(["", "Обычные сообщения без /мастер бот не обрабатывает как игровые действия."])
+    send_message(peer_id, "\n".join(lines))
+
+
+def handle_session_command(user_id, peer_id, text):
+    parts = text.strip().split(maxsplit=1)
+    sub = parts[1].strip().lower() if len(parts) > 1 else "статус"
+
+    if sub == "статус":
+        active, started_by, started_at = vk_sessions.session_status(peer_id)
+        if active:
+            send_message(peer_id, f"🟢 Игровая сессия активна. Начал мастер VK ID {started_by} ({started_at or 'время неизвестно'}).")
+        else:
+            send_message(peer_id, "⚪ Игровая сессия не запущена. Мастер может открыть её командой /сессия начать.")
+        return
+
+    if not vk_permissions.is_master(user_id):
+        send_message(peer_id, "Эта команда доступна только мастеру. Добавь свой VK ID в VK_MASTER_IDS в .env.")
+        return
+
+    if sub in {"начать", "старт", "открыть"}:
+        if vk_sessions.is_session_active(peer_id):
+            send_message(peer_id, "Игровая сессия уже активна.")
+            return
+        vk_sessions.start_session(peer_id, user_id)
+        send_message(peer_id, "🟢 Игровая сессия открыта. Игроки могут действовать через /мастер.")
+        return
+
+    if sub in {"завершить", "конец", "закрыть"}:
+        ending = ""
+        if vk_combat.is_combat_active(peer_id):
+            try:
+                ending = vk_combat.end_combat(peer_id, forced=True) + "\n"
+            except Exception as error:
+                send_message(peer_id, f"Не удалось корректно завершить бой: {error}")
+                return
+        if not vk_sessions.end_session(peer_id, user_id):
+            send_message(peer_id, "Активная игровая сессия не найдена.")
+            return
+        send_message(peer_id, ending + "⚪ Игровая сессия завершена. История и состояние кампании сохранены.")
+        return
+
+    send_message(peer_id, "Формат: /сессия статус, /сессия начать или /сессия завершить.")
+
+
+def handle_battle_command(user_id, peer_id, text):
+    parts = text.strip().split(maxsplit=2)
+    sub = parts[1].strip().lower() if len(parts) > 1 else "помощь"
+    argument = parts[2].strip() if len(parts) > 2 else ""
+
+    if sub in {"помощь", "help"}:
+        send_message(
+            peer_id,
+            "⚔️ БОЕВЫЕ КОМАНДЫ\n"
+            "/бой начать Гоблин, Орк — мастер начинает бой\n"
+            "/бой статус — посмотреть инициативу и ХП\n"
+            "/бой атака Гоблин — атаковать основным оружием\n"
+            "/бросок атака 15 — сообщить физический d20\n"
+            "/бросок урон 6 — сообщить сумму костей урона\n"
+            "/бой защита — защита до следующего хода\n"
+            "/бой пропустить — закончить свой ход\n"
+            "/бой завершить — мастер принудительно завершает бой"
+        )
+        return
+
+    if not vk_sessions.is_session_active(peer_id):
+        send_message(peer_id, "Сначала мастер должен открыть игровую сессию: /сессия начать.")
+        return
+
+    if sub == "начать":
+        if not vk_permissions.is_master(user_id):
+            send_message(peer_id, "Начать бой может только мастер.")
+            return
+        enemy_names = []
+        if argument:
+            enemy_names = [name.strip() for name in re.split(r"[,;]", argument) if name.strip()]
+        try:
+            send_message(peer_id, vk_combat.start_combat(peer_id, enemy_names or None))
+        except Exception as error:
+            print(f"Ошибка начала боя: {error}")
+            send_message(peer_id, f"Не удалось начать бой: {error}")
+        return
+
+    if sub in {"завершить", "конец"}:
+        if not vk_permissions.is_master(user_id):
+            send_message(peer_id, "Завершить бой досрочно может только мастер.")
+            return
+        try:
+            send_message(peer_id, vk_combat.end_combat(peer_id, forced=True))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+
+    if sub == "статус":
+        try:
+            send_message(peer_id, vk_combat.combat_status(peer_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+
+    if sub == "атака":
+        if not argument:
+            send_message(peer_id, "Формат: /бой атака ИМЯ_ПРОТИВНИКА или /бой атака ИМЯ_ПРОТИВНИКА|ОРУЖИЕ.")
+            return
+        target, separator, weapon = argument.partition("|")
+        try:
+            send_message(
+                peer_id,
+                vk_combat.prepare_attack(
+                    peer_id, user_id, target.strip(),
+                    weapon.strip() if separator and weapon.strip() else None,
+                ),
+            )
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+
+    if sub in {"защита", "защищаться"}:
+        try:
+            send_message(peer_id, vk_combat.defend(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+
+    if sub in {"пропустить", "конец_хода", "ход"}:
+        try:
+            send_message(peer_id, vk_combat.skip_turn(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+
+    send_message(peer_id, "Неизвестная команда боя. Отправь /бой помощь.")
+
+
+
+
+
 def ask_master(peer_id, user_id, player_message):
+    if not vk_sessions.is_session_active(peer_id):
+        return "Игровая сессия ещё не открыта. Попроси мастера отправить /сессия начать."
     # The current message is stored before this function is called. Remove
     # that last copy from context; the pipeline/fallback adds it explicitly.
     history = get_history(peer_id)
@@ -757,6 +962,9 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command in {"хп", "хпмакс", "золото", "предмет"}:
+        if command in {"хп", "хпмакс", "золото"} and not vk_permissions.is_master(user_id):
+            send_message(peer_id, "Изменять ХП и золото командами может только мастер.")
+            return
         active = characters.get_active_character(user_id)
         if not active:
             send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID")
@@ -920,6 +1128,9 @@ def handle_economy_command(user_id, peer_id, text):
     sub = parts[1].lower() if len(parts) > 1 else ""
 
     if command in ("/кошелёк", "!кошелёк", "/кошелек", "!кошелек"):
+        if sub == "установить" and not vk_permissions.is_master(user_id):
+            send_message(peer_id, "Начальный баланс может устанавливать только мастер.")
+            return
         if sub == "установить":
             amount = parse_bounded_int(parts[2], 0) if len(parts) >= 3 else None
             if amount is None:
@@ -940,6 +1151,9 @@ def handle_economy_command(user_id, peer_id, text):
         return
 
     if command in ("/торговля", "!торговля"):
+        if sub == "предложение" and not vk_permissions.is_master(user_id):
+            send_message(peer_id, "Создавать предложения торговцев может только мастер.")
+            return
         if sub == "предложение":
             if len(parts) < 3:
                 send_message(peer_id, "Формат: /торговля предложение NPC|предмет|цена_в_зм")
@@ -998,6 +1212,8 @@ def main():
     characters.init_characters()
     characters.init_active_characters()
     world.init_world_facts()
+    vk_sessions.init_sessions()
+    vk_combat.init_combat_storage()
     init_pending_checks()
     from app import economy
     economy.init_economy()
@@ -1050,6 +1266,19 @@ def main():
 
                 lower = text.lower()
 
+                if lower in {"/помощь", "!помощь", "/help", "!help"}:
+                    handle_help_command(user_id, peer_id, text)
+                    continue
+
+                if lower.startswith(("/сессия", "!сессия")):
+                    handle_session_command(user_id, peer_id, text)
+                    continue
+
+                if lower.startswith(("/бой", "!бой")):
+                    party.register_member(peer_id, user_id)
+                    handle_battle_command(user_id, peer_id, text)
+                    continue
+
                 if lower.startswith("/персонаж") or lower.startswith("!персонаж"):
                     party.register_member(peer_id, user_id)
                     handle_character_command(user_id, peer_id, text)
@@ -1065,13 +1294,20 @@ def main():
                     continue
 
                 if lower.startswith(("/факт", "!факт")):
-                    handle_fact_command(peer_id, text)
+                    if lower.startswith(("/факт добавить", "!факт добавить")) and not vk_permissions.is_master(user_id):
+                        send_message(peer_id, "Добавлять подтверждённые факты в мир может только мастер.")
+                    else:
+                        handle_fact_command(peer_id, text)
                     continue
 
                 if not lower.startswith(("/мастер", "!мастер")):
                     continue
 
                 party.register_member(peer_id, user_id)
+
+                if not vk_sessions.is_session_active(peer_id):
+                    send_message(peer_id, "Игровая сессия не открыта. Попроси мастера отправить /сессия начать.")
+                    continue
 
                 parts = text.split(" ", 1)
                 if len(parts) < 2 or not parts[1].strip():
