@@ -364,24 +364,26 @@ def _parse_hp_value(value):
     return None, None
 
 
-def get_game_state(character):
-    data = character["data"]
-    state = data.setdefault("game_state", {})
-    current, legacy_maximum = _parse_hp_value(data.get("hp"))
+def _maximum_hp_from_data(data):
     fields = data.get("fields") or {}
-
-    # New imports keep current and maximum HP in separate fields. Older
-    # imports occasionally stored max HP in armor_class by mistake; recover
-    # it from the original form widget without altering the saved record.
-    maximum = (
+    _, legacy_maximum = _parse_hp_value(data.get("hp"))
+    old_ac = _safe_int(data.get("armor_class"), 31, 999)
+    return (
         _safe_int(data.get("max_hp"), 1, 999)
         or _safe_int(fields.get("text_9efgi"), 1, 999)
         or legacy_maximum
+        or old_ac
     )
-    old_ac = _safe_int(data.get("armor_class"), 31, 999)
-    if maximum is None and old_ac is not None:
-        maximum = old_ac
 
+
+def get_game_state(character):
+    data = character["data"]
+    state = data.setdefault("game_state", {})
+    current, _ = _parse_hp_value(data.get("hp"))
+    maximum = _maximum_hp_from_data(data)
+
+    # Old records may have maximum HP stored in armor_class by the previous
+    # parser. The actual AC remains recoverable from text_16wgea.
     if "max_hp" not in state and maximum is not None:
         state["max_hp"] = maximum
     if "current_hp" not in state and current is not None:
@@ -411,8 +413,7 @@ def update_character_data(vk_user_id, character_id, mutate):
 def set_current_hp(vk_user_id, character_id, value):
     def mutate(data):
         state = data.setdefault("game_state", {})
-        current, maximum = _parse_hp_value(data.get("hp"))
-        maximum = int(state.get("max_hp", maximum or 0))
+        maximum = int(state.get("max_hp") or _maximum_hp_from_data(data) or 0)
         if maximum <= 0:
             raise ValueError("Максимум хитов не распознан. Укажи его: /персонаж хпмакс ЧИСЛО")
         new_value = int(value)
@@ -435,7 +436,7 @@ def set_max_hp(vk_user_id, character_id, value):
         maximum = int(value)
         if maximum < 1:
             raise ValueError("Максимум хитов должен быть положительным числом.")
-        current, old_max = _parse_hp_value(data.get("hp"))
+        current, _ = _parse_hp_value(data.get("hp"))
         current = int(state.get("current_hp", current or maximum))
         state["max_hp"] = maximum
         state["current_hp"] = min(current, maximum)
@@ -513,39 +514,41 @@ def format_game_state(character):
 def format_character(character):
     data = character["data"]
     fields = data.get("fields", {})
+    game_state = get_game_state(character)
 
     def value(key, fallback="не указано"):
         return fields.get(key) or fallback
 
-    # Repair legacy imported records at display time too (no DB rewrite).
-    max_hp = data.get("max_hp")
+    current_hp = game_state.get("current_hp", data.get("hp") or "не указаны")
+    max_hp = game_state.get("max_hp") or data.get("max_hp")
     armor_class = data.get("armor_class")
     try:
         if armor_class not in (None, "") and int(armor_class) > 30:
-            # Older records confused max HP with AC. Recover AC from the
-            # original 2024 sheet widget whenever the raw PDF fields remain.
-            max_hp = max_hp or armor_class
+            # Older records confused max HP with AC. Recover actual AC from
+            # the original PDF form field; keep max HP from its own field.
             armor_class = fields.get("text_16wgea") or ""
     except (TypeError, ValueError):
         pass
+    if not armor_class:
+        armor_class = fields.get("text_16wgea") or ""
 
     return (
-        f"📜 ПЕРСОНАЖ: {character['name']}\n"
-        f"ID: {character['id']}\n\n"
-        f"Раса: {data.get('race') or 'не указана'}\n"
-        f"Класс: {value('text_2qgox_class')}\n"
-        f"Подкласс: {value('text_3bfkv_subclass')}\n"
-        f"Предыстория: {data.get('background') or 'не указана'}\n"
-        f"Уровень: {data.get('level') or 'не указан'}\n\n"
-        f"❤️ Хиты: {data.get('hp') or 'не указаны'}"
-        f"{('/' + str(max_hp)) if max_hp else ''}\n"
-        f"🛡 Класс защиты: {armor_class or 'не распознана — проверь PDF'}\n\n"
-        f"СИЛ: {data.get('strength') or '?'}\n"
-        f"ЛОВ: {data.get('dexterity') or '?'}\n"
-        f"ТЕЛ: {data.get('constitution') or '?'}\n"
-        f"ИНТ: {data.get('intelligence') or '?'}\n"
-        f"МДР: {data.get('wisdom') or '?'}\n"
-        f"ХАР: {data.get('charisma') or '?'}\n\n"
-        f"Языки: {fields.get('textarea_259fnwq', 'не указаны')}\n"
-        f"Снаряжение: {fields.get('textarea_260nudr', 'не указано')}\n"
+        f"📜 ПЕРСОНАЖ: {character['name']}\\n"
+        f"ID: {character['id']}\\n\\n"
+        f"Раса: {data.get('race') or 'не указана'}\\n"
+        f"Класс: {value('text_2qgox_class')}\\n"
+        f"Подкласс: {value('text_3bfkv_subclass')}\\n"
+        f"Предыстория: {data.get('background') or 'не указана'}\\n"
+        f"Уровень: {data.get('level') or 'не указан'}\\n\\n"
+        f"❤️ Хиты: {current_hp or 'не указаны'}"
+        f"{('/' + str(max_hp)) if max_hp else ''}\\n"
+        f"🛡 Класс защиты: {armor_class or 'не распознана — проверь PDF'}\\n\\n"
+        f"СИЛ: {data.get('strength') or '?'}\\n"
+        f"ЛОВ: {data.get('dexterity') or '?'}\\n"
+        f"ТЕЛ: {data.get('constitution') or '?'}\\n"
+        f"ИНТ: {data.get('intelligence') or '?'}\\n"
+        f"МДР: {data.get('wisdom') or '?'}\\n"
+        f"ХАР: {data.get('charisma') or '?'}\\n\\n"
+        f"Языки: {fields.get('textarea_259fnwq', 'не указаны')}\\n"
+        f"Снаряжение: {fields.get('textarea_260nudr', 'не указано')}\\n"
     )
