@@ -477,7 +477,7 @@ def set_armor_class(vk_user_id, character_id, value):
         if not isinstance(fields, dict):
             fields = {}
             data["fields"] = fields
-        fields["text_9efgi"] = str(armor_class)
+        fields["text_6agjh"] = str(armor_class)
 
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
