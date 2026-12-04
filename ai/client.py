@@ -170,8 +170,12 @@ class AIClient:
             response.raise_for_status()
         except httpx.ConnectError as exc:
             logger.exception("AI provider connection failed: provider=%s url=%s", provider, base_url)
+            hint = (
+                " Проверь, что Ollama запущен и доступен по указанному адресу."
+                if provider == "ollama" else ""
+            )
             raise AIProviderUnavailableError(
-                f"Не удалось подключиться к провайдеру ИИ ({provider}): {base_url}"
+                f"Не удалось подключиться к провайдеру ИИ ({provider}): {base_url}.{hint}"
             ) from exc
         except httpx.TimeoutException as exc:
             logger.exception("AI provider request timed out: provider=%s model=%s", provider, effective_model)
