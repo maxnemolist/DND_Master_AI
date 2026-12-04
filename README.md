@@ -21,39 +21,47 @@ This version keeps the existing VK Long Poll bot and PDF character-card workflow
 
 ## Install / update
 
-Stop the old bot with `Ctrl+C`. Extract this archive to a temporary folder, then run the included installer from the extracted folder:
+The working source is the GitHub repository. To update an existing Linux Mint checkout, stop the VK bot with \`Ctrl+C\`, then pull the latest code:
 
-```bash
-chmod +x scripts/install_update.sh
-./scripts/install_update.sh "$HOME/DND_Master_AI"
-```
+\`\`\`bash
+cd ~/DND_Master_AI_github
+git pull --ff-only origin main
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+\`\`\`
 
-The installer backs up the source files it replaces to a timestamped sibling folder. It preserves the existing `.env`, `campaign.db`, PDFs and old virtual environment. It uses an existing Python 3.12+ `.venv` when available; otherwise it creates a separate `.venv-realm-*` environment instead of replacing an older one. Dependencies are installed and imports are checked.
+Keep your existing \`.env\`, \`campaign.db\`, \`data/realmai.db\` and \`data/ai_provider.json\`. Do not replace \`.env\` with \`.env.example\`. API keys and VK tokens are local secrets and are excluded from Git.
 
-Keep the existing `.env` with `VK_TOKEN` and `VK_GROUP_ID`; add `OLLAMA_HOST=http://localhost:11434` and `OLLAMA_MODEL=qwen3.5:4b`. The file `.env.example` is only a template; do not overwrite a working `.env`. No VEGA key or paid API is needed. Make sure Ollama is running and the model is downloaded (`ollama pull qwen3.5:4b`, only if it is not already in `ollama list`).
+Start the web control panel in one terminal:
 
-The PDF importer now supports several fillable and text-based character sheet layouts. For raster/scanned PDFs, install the optional OCR engine on Linux Mint:
+\`\`\`bash
+python admin_server.py
+\`\`\`
 
-```bash
-sudo apt install tesseract-ocr tesseract-ocr-rus
-```
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The panel binds to localhost only; it is intended for use on the same computer, not as an internet-facing service.
 
-Without Tesseract, form-based and text-layer PDFs still import; scanned PDFs will show a warning that OCR is unavailable.
+Start the VK bot in a second terminal:
 
-The installer prints the exact activation command for the Python environment it prepared. Activate that environment, then start the bot:
-
-```bash
+\`\`\`bash
 python main.py
-```
+\`\`\`
 
-The bot creates `data/realmai.db` for RealmAI state. Your existing `campaign.db` is kept and continues to store VK characters, messages, confirmed facts and pending physical checks.
+The AI provider/model selection is read for each model request, so changing it in the panel does not require restarting the VK bot. Database edits and a newly imported campaign are read into the bot's in-memory game sessions when those sessions are created; restart the VK bot after importing a campaign or editing NPC stats to ensure all active sessions reload the changes.
+
+The PDF character importer supports fillable and text-based character sheets. For scanned/image-only character sheets, install optional OCR on Linux Mint:
+
+\`\`\`bash
+sudo apt install tesseract-ocr tesseract-ocr-rus
+\`\`\`
+
+Without Tesseract, form-based and text-layer PDFs still work; scanned PDFs show an OCR warning.
 
 ## Regression checks
 
 The repository includes focused regression tests for VK action routing and D&D skill-check rules. Run them after updating:
 
 ```bash
-python -m compileall -q main.py app ai bot db engine memory world
+python -m compileall -q main.py admin_server.py app ai bot db engine memory world
 python -m unittest discover -s tests -v
 ```
 
@@ -61,7 +69,20 @@ GitHub Actions runs the same compile and regression checks on pushes and pull re
 
 ## Model configuration
 
-The default AI provider is local Ollama (`http://localhost:11434`) and the default model is `qwen3.5:4b`. All AI roles use `OLLAMA_MODEL` unless overridden with `REALM_INTERPRETER_MODEL`, `REALM_NARRATOR_MODEL`, `REALM_SUMMARIZER_MODEL`, `REALM_WORLD_MODEL`, `REALM_ARC_MODEL`, `REALM_DIRECTOR_MODEL` or `REALM_NPC_MODEL` in `.env`. Every selected model must already be available in the local Ollama installation.
+The default AI provider is local Ollama (`http://localhost:11434`) and the default model is `qwen3.5:4b`. The control panel supports Ollama, VEGA and a reserved generic OpenAI-compatible provider slot. VEGA uses `https://api.vega.chat/api/v1`; its catalogue is loaded from `GET /models` and chat requests use `POST /chat/completions`. Add `VEGA_API_KEY` through the local panel or directly to the local `.env`; the key is never written to Git or returned to the browser. The selected provider/model in `data/ai_provider.json` takes precedence over legacy per-role model environment variables. Ollama remains available as a local option.
+
+## Web control panel
+
+The web panel is a configuration and campaign-preparation tool; the VK bot remains the AI Dungeon Master.
+
+- **AI provider** — select Ollama, VEGA or a future OpenAI-compatible endpoint, load the available model list, save an API key locally and run a test prompt.
+- **Campaigns and NPCs** — browse RealmAI campaigns, locations and NPCs/enemies; manually adjust AC, HP, ability scores, disposition, description and personality.
+- **Player characters** — edit imported VK character identity, class, level, HP, AC and ability scores in the existing \`campaign.db\`.
+- **Adventure import** — upload PDF, DOCX, TXT or Markdown, ask the selected model to extract a campaign draft, inspect extracted NPC stats and warnings, then import locations and NPCs into \`data/realmai.db\`. An optional VK \`peer_id\` binds the imported campaign to the conversation.
+
+Missing NPC stats are flagged and replaced by conservative temporary values so the database remains valid; always review warnings and correct imported values before play. The first version does not yet expose every field of advanced NPC combat stat blocks in a structured editor. Scanned adventure PDFs without a text layer need OCR support before import.
+
+The panel stores non-secret model settings in ignored \`data/ai_provider.json\`. API keys remain in ignored \`.env\` with restrictive file permissions. The panel binds to \`127.0.0.1\` only and has no remote-login mechanism; do not expose its port to the internet.
 
 ## Commands kept from the VK bot
 
