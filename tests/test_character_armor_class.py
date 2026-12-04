@@ -18,6 +18,49 @@ def sample_pdf_data(fields=None, text=""):
 
 
 class ArmorClassImportTests(unittest.TestCase):
+    def test_magnus_sheet_widget_ids_keep_ac_separate_from_max_hp(self):
+        parsed = characters.parse_character(
+            sample_pdf_data({
+                "text_1imkp": "Магнус",
+                "text_3bfkv": "Гифф",
+                "text_4deth": "7",
+                "text_6agjh": "19",
+                "text_9efgi": "81",
+            })
+        )
+        self.assertEqual(parsed["armor_class"], "19")
+        self.assertEqual(parsed["max_hp"], "81")
+        # No current-HP value was filled in on this PDF, so import starts full.
+        self.assertEqual(parsed["hp"], "81")
+
+    def test_legacy_record_with_ac_copied_to_hp_is_repaired(self):
+        character = {
+            "data": {
+                "hp": "19",
+                "max_hp": "81",
+                "armor_class": "19",
+                "fields": {"text_6agjh": "19", "text_9efgi": "81"},
+            }
+        }
+        state = characters.get_game_state(character)
+        self.assertEqual(state["max_hp"], 81)
+        self.assertEqual(state["current_hp"], 81)
+        self.assertEqual(character["data"]["hp"], "81")
+
+    def test_legacy_hp_repair_preserves_actual_damage(self):
+        character = {
+            "data": {
+                "hp": "19",
+                "max_hp": "81",
+                "armor_class": "19",
+                "fields": {"text_6agjh": "19", "text_9efgi": "81"},
+                "game_state": {"current_hp": 12, "max_hp": 19},
+            }
+        }
+        state = characters.get_game_state(character)
+        self.assertEqual(state["max_hp"], 81)
+        self.assertEqual(state["current_hp"], 12)
+
     def test_reads_armor_class_from_semantic_pdf_field(self):
         parsed = characters.parse_character(
             sample_pdf_data({"armor_class": "16"})
