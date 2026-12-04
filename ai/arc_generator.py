@@ -1,6 +1,7 @@
 """Arc Generator --- creates campaign story arcs using the LLM."""
 
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,7 +39,7 @@ class ArcGenerator:
     is given (legacy path).
     """
 
-    MODEL = "qwen3.5:9b"
+    MODEL = os.getenv("REALM_ARC_MODEL", "qwen3.5:4b")
 
     NUM_PREDICT_CAP = 3072
     """Hard output-token cap for the arc call.
