@@ -145,7 +145,9 @@ def _integer(value, *, minimum=None, maximum=None):
 
 def _signed_text(value):
     number = _integer(value, minimum=-99, maximum=999)
-    return str(number) if number is not None else ""
+    if number is None:
+        return ""
+    return f"+{number}" if number > 0 else str(number)
 
 
 def _page_words_to_dict(words):
@@ -610,7 +612,7 @@ def _extract_attacks(fields, text, pages):
         for _, row_words in sorted(rows.items()):
             row_words.sort(key=lambda word: word["x0"])
             name = " ".join(
-                word["text"] for word in row_words if width * 0.36 <= word["x0"] < width * 0.48
+                word["text"] for word in row_words if width * 0.36 <= word["x0"] < width * 0.46
             ).strip()
             bonus = next(
                 (word["text"] for word in row_words
@@ -708,6 +710,18 @@ def _extract_character_header(fields, text, pages):
         ]
         if candidates:
             name = min(candidates, key=lambda word: (word["y0"], word["x0"]))["text"]
+    if not name:
+        lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+        for candidate in lines[:8]:
+            normalised = _normalise_key(candidate)
+            if (
+                len(candidate) >= 3
+                and not re.search(r"(?i)dungeons|dragons|расы?|класс|предыстория|уровень|мировоззрение", candidate)
+                and not re.search(r"\\d", candidate)
+                and normalised not in {"имяперсонажа", "имя", "персонаж"}
+            ):
+                name = candidate
+                break
     if not name:
         name = "Неизвестный персонаж"
 
