@@ -178,6 +178,20 @@ def resolve_skill_check(die, bonus, dc):
     return total, total >= dc
 
 
+def parse_bounded_int(value, minimum=0, maximum=2_147_483_647):
+    """Parse user-supplied integers without accepting huge or out-of-range values."""
+    raw = str(value).strip()
+    if not re.fullmatch(r"[+-]?\d{1,10}", raw):
+        return None
+    try:
+        number = int(raw)
+    except ValueError:
+        return None
+    if not minimum <= number <= maximum:
+        return None
+    return number
+
+
 
 
 
