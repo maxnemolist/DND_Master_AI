@@ -694,6 +694,52 @@ def _extract_character_header(fields, text, pages):
     race = _field_value(fields, "text_3bfkv", "race", "раса", "вид", "fill_2")
     if not race:
         race = _extract_race_from_text(text)
+
+    if not background:
+        # Some OCR/text exports collapse the top header row into a single
+        # line, e.g. "Гифф Солдат Нейтрально-добрый".
+        alignment_tokens = {
+            "нейтрально-добрый", "истинно нейтральный", "нейтральный",
+            "хаотично нейтральный", "законно добрый", "хаотично добрый",
+            "нейтрально злой", "законно злой", "хаотично злой",
+        }
+        if race:
+            race_pattern = re.compile(
+                re.escape(race.split("(")[0].strip())
+                + r"(?:\\s*\\([^()]*\\))?\\s+([^\\n]+)",
+                re.IGNORECASE,
+            )
+            for line in (text or "").splitlines():
+                match = race_pattern.search(line)
+                if not match:
+                    continue
+                tail = match.group(1).strip()
+                tokens = tail.split()
+                if tokens:
+                    candidate = tokens[0].strip(",;:")
+                    if _normalise_key(candidate) not in {
+                        _normalise_key(item) for item in alignment_tokens
+                    } and not re.fullmatch(r"\\d+", candidate):
+                        background = candidate
+                        break
+
+        if not background:
+            # Other flattened sheets put background after the class/subclass
+            # in the same header line: "Монах (Уровень 3) Мудрец".
+            for line in (text or "").splitlines():
+                match = re.search(
+                    r"(?i)(?:монах|воин|плут|варвар|бард|жрец|друид|паладин|следопыт|"
+                    r"чародей|колдун|волшебник|изобретатель)"
+                    r"[^\\n]*?\\)\\s*(?:уровень\\s*)?\\d{1,2}\\s+([а-яё-]{3,30})",
+                    line,
+                )
+                if match:
+                    candidate = match.group(1).strip()
+                    if _normalise_key(candidate) not in {
+                        _normalise_key(item) for item in alignment_tokens
+                    }:
+                        background = candidate
+                        break
     name = _field_value(fields, "text_1imkp", "имя персонажа", "charactername", "name")
     if not name and pages:
         words = _page_words_to_dict(pages[0].get("words"))
