@@ -226,13 +226,6 @@ for _race in (
     RACIAL_SIZE[_race] = Size.SMALL
 for _race in (Race.CENTAUR,):
     RACIAL_SPEED[_race] = 40
-for _race in (Race.AARAKOCRA, Race.OWLIN, Race.FAIRY, Race.HADOZEE):
-    RACIAL_FEATURES[_race] = [
-        Feature(
-            name="Flight",
-            source=_RS,
-            source_name=_race.value,
-            description="This ancestry has a flight movement trait; its exact restrictions depend on the source version.",
-            effects=[MechanicalEffect(effect_type="flight", value=30)],
-        )
-    ]
+# Distinct movement modes (flight, swim, climb) remain descriptive traits;
+# the current combat map has a single ground-speed field and must not silently
+# replace that value with an unsupported movement mode.
