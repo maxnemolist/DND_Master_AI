@@ -84,7 +84,7 @@ class SkillCheckTests(unittest.TestCase):
 
     def test_dm_can_express_dc_as_difficulty(self):
         result = detect_pending_check_from_answer(
-            "Проверка Скрытности. Сложность проверки 13. Брось d20.",
+            "Проверка Скрытности. Сложность проверки — 13. Брось d20.",
             {"id": 42},
         )
         self.assertEqual(result[:3], ("скрытность", 13, 42))
