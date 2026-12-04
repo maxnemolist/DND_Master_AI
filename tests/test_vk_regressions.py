@@ -78,6 +78,12 @@ class PaymentIntentTests(unittest.TestCase):
     def test_currency_transfer_is_intercepted(self):
         self.assertTrue(is_payment_intent("Я передаю торговцу 5 золотых монет."))
 
+    def test_handing_over_a_gold_key_is_not_a_payment(self):
+        self.assertFalse(is_payment_intent("Я передаю торговцу золотой ключ."))
+
+    def test_negated_purchase_is_not_intercepted(self):
+        self.assertFalse(is_payment_intent("Я не покупаю зелье, только смотрю."))
+
 
 class SkillCheckTests(unittest.TestCase):
     def test_natural_one_is_not_automatic_failure(self):
