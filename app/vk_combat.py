@@ -368,7 +368,16 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     )
 
     inventory = create_inventory()
-    equipment_text = str(fields.get("textarea_260nudr") or "").casefold()
+    equipment_text = str(
+        fields.get("textarea_260nudr")
+        or fields.get("снаряжение")
+        or data.get("equipment")
+        or ""
+    ).casefold()
+    parsed_attacks = data.get("attacks") or []
+    equipment_text += " " + " ".join(
+        str(attack.get("name") or "") for attack in parsed_attacks
+    ).casefold()
     extra_items = state.get("extra_inventory") or []
     equipment_text += " " + " ".join(str(x) for x in extra_items).casefold()
     weapons = [
