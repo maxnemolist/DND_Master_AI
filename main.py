@@ -450,9 +450,9 @@ def ask_master(peer_id, user_id, player_message):
         print(f"RealmAI недоступен, используется резервный мастер: {error}")
 
     context = []
-    for role, content in history:
+    for role, content in history[-16:]:
         speaker = "Игрок" if role == "user" else "Мастер"
-        context.append(f"{speaker}: {content}")
+        context.append(f"{speaker}: {content[:700]}")
     context.append(f"Игрок: {player_message}")
 
     active = characters.get_active_character(user_id)
@@ -491,7 +491,11 @@ def ask_master(peer_id, user_id, player_message):
             ],
             "stream": False,
             "think": False,
-            "options": {"temperature": 0.7, "num_predict": 700}
+            "options": {
+                "temperature": 0.7,
+                "num_predict": 700,
+                "num_ctx": 8192,
+            }
         },
         timeout=180
     )
