@@ -194,7 +194,7 @@ class RealmVKService:
         ]
         try:
             data = client.chat_json(
-                os.getenv("REALM_WORLD_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL,
+                os.getenv("REALM_WORLD_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL,
                 messages,
                 temperature=0.65,
                 num_predict=700,
@@ -488,7 +488,7 @@ class RealmVKService:
                         return self._describe_current_scene(session.current_location)
                     return (
                         "Пока не удалось создать стартовую сцену: модель не вернула корректное описание. "
-                        "Проверь VEGA_API_KEY и доступность модели Aion 3.5 Mini, затем повтори вопрос."
+                        "Проверь, что локальный Ollama запущен и модель из OLLAMA_MODEL загружена, затем повтори вопрос."
                     )
                 return result.narrative.strip() or None
             if isinstance(result, UnknownEntityResult):
