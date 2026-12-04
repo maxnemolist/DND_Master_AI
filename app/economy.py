@@ -4,8 +4,8 @@ All amounts are integer gold pieces (gp). AI narration never mutates balances.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
-from pathlib import Path
 from typing import Any
 
 from app.characters import DB_PATH, get_character
@@ -93,6 +93,59 @@ def set_balance(vk_user_id: int, character_id: int, balance_gp: int) -> None:
             (character_id, vk_user_id, balance_gp),
         )
 
+def get_or_migrate_balance(vk_user_id: int, character_id: int) -> int | None:
+    """Read the wallet, importing a pre-wallet gold value once when present."""
+    balance = get_balance(vk_user_id, character_id)
+    if balance is not None:
+        return balance
+
+    character = get_character(vk_user_id, character_id)
+    if character is None:
+        return None
+
+    try:
+        data = json.loads(character[2])
+        legacy_gold = (data.get("game_state") or {}).get("gold")
+        if legacy_gold is None:
+            return None
+        legacy_gold = int(legacy_gold)
+        if legacy_gold < 0:
+            return None
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+    set_balance(vk_user_id, character_id, legacy_gold)
+    return legacy_gold
+
+
+def adjust_balance(
+    vk_user_id: int, character_id: int, amount_gp: int
+) -> tuple[bool, str]:
+    """Atomically add or subtract gold from the single authoritative wallet."""
+    if not _owned_character(vk_user_id, character_id):
+        return False, "Персонаж не найден."
+
+    get_or_migrate_balance(vk_user_id, character_id)
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            """SELECT balance_gp FROM character_wallets
+               WHERE character_id=? AND vk_user_id=?""",
+            (character_id, vk_user_id),
+        ).fetchone()
+        if row is None:
+            return False, "Баланс золота ещё не задан. Сначала установи его командой /кошелёк установить СУММА."
+        new_balance = int(row["balance_gp"]) + int(amount_gp)
+        if new_balance < 0:
+            return False, "Недостаточно золота."
+        db.execute(
+            """UPDATE character_wallets
+               SET balance_gp=?, updated_at=CURRENT_TIMESTAMP
+               WHERE character_id=? AND vk_user_id=?""",
+            (new_balance, character_id, vk_user_id),
+        )
+    return True, f"Золото: {new_balance} зм."
+
 
 def create_offer(
     vk_user_id: int, character_id: int, npc_name: str,
@@ -147,8 +200,8 @@ def purchase(vk_user_id: int, character_id: int, offer_id: int) -> tuple[bool, s
         if balance < price:
             return False, f"Недостаточно золота: есть {balance} зм, требуется {price} зм."
         db.execute(
-            "UPDATE character_wallets SET balance_gp=balance_gp-?, updated_at=CURRENT_TIMESTAMP WHERE character_id=?",
-            (price, character_id),
+            "UPDATE character_wallets SET balance_gp=balance_gp-?, updated_at=CURRENT_TIMESTAMP WHERE character_id=? AND vk_user_id=?",
+            (price, character_id, vk_user_id),
         )
         db.execute(
             "INSERT INTO character_inventory(character_id, item_name, quantity) VALUES (?, ?, 1) "
