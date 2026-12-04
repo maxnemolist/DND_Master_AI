@@ -166,7 +166,7 @@ class AIClient:
         Legacy transport arguments remain accepted for call-site compatibility.
         VEGA uses response_format; Aion 3.5 Mini has built-in reasoning.
         """
-        del num_ctx, keep_alive, think
+        del num_ctx, keep_alive
         max_tokens = num_predict if num_predict > 0 else None
         if max_tokens is None and thinking_budget is not None:
             max_tokens = thinking_budget
@@ -175,7 +175,7 @@ class AIClient:
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
-            timeout=timeout or self.THINKING_TIMEOUT,
+            timeout=timeout or (self.THINKING_TIMEOUT if think else None),
             response_format={"type": "json_object"},
         )
         try:
