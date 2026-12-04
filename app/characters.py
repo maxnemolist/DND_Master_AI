@@ -100,7 +100,7 @@ def _extract_armor_class(fields, text=""):
         return str(number) if 1 <= number <= 40 else ""
 
     aliases = {
-        "text9efgi", "armorclass", "ac", "кз", "классзащиты",
+        "text6agjh", "armorclass", "ac", "кз", "классзащиты",
         "classarmor", "armourclass", "defenseclass", "defenceclass",
     }
     for key, value in (fields or {}).items():
@@ -140,16 +140,28 @@ def parse_character(pdf_data):
     if not name:
         name = "Неизвестный персонаж"
 
-    hp_value = fields.get("text_6agjh", "").strip()
-    # Some older sheets accidentally mapped maximum HP into this widget.
-    legacy_ac_value = fields.get("text_9efgi", "").strip()
-    max_hp = ""
-    try:
-        if legacy_ac_value and int(legacy_ac_value) > 30:
-            max_hp = legacy_ac_value
-    except ValueError:
-        pass
-    armor_class = _extract_armor_class(fields, text)
+    # This fillable D&D sheet's widget IDs are not semantic:
+    # text_6agjh = Armor Class (КД), text_9efgi = Maximum HP.
+    # Older importer versions swapped their meanings and read AC as HP.
+    ac_widget = fields.get("text_6agjh", "").strip()
+    max_hp_widget = fields.get("text_9efgi", "").strip()
+
+    def bounded_widget_number(value, minimum, maximum):
+        import re
+        match = re.fullmatch(r"\\s*(\\d{1,3})\\s*", str(value or ""))
+        if not match:
+            return ""
+        number = int(match.group(1))
+        return str(number) if minimum <= number <= maximum else ""
+
+    armor_class = bounded_widget_number(ac_widget, 1, 40)
+    if not armor_class:
+        armor_class = _extract_armor_class(fields, text)
+
+    max_hp = bounded_widget_number(max_hp_widget, 1, 999)
+    # This sheet leaves "current HP" empty until play; assume a fresh import
+    # starts at full HP, while preserving max HP as its own value.
+    hp_value = max_hp or fields.get("text_6agjh", "").strip()
 
     return {
         "name": name,
