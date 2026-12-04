@@ -103,7 +103,7 @@ class ArmorClassImportTests(unittest.TestCase):
                 row = characters.get_character(123, character_id)
                 stored = json.loads(row[2])
                 self.assertEqual(stored["armor_class"], "17")
-                self.assertEqual(stored["fields"]["text_9efgi"], "17")
+                self.assertEqual(stored["fields"]["text_6agjh"], "17")
 
     def test_manual_armor_class_rejects_out_of_range_value(self):
         ok, message = characters.set_armor_class(123, 1, 41)
