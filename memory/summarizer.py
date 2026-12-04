@@ -40,7 +40,7 @@ class Summarizer:
     """Generates compressed summaries using the configured AI provider (Layer 3)."""
 
     SUMMARY_INTERVAL: int = 20
-    MODEL: str = os.getenv("REALM_SUMMARIZER_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
+    MODEL: str = os.getenv("REALM_SUMMARIZER_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     def __init__(
         self,
