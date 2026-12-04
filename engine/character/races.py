@@ -224,8 +224,20 @@ for _race in (
     Race.GRUNG, Race.KHENRA,
 ):
     RACIAL_SIZE[_race] = Size.SMALL
-for _race in (Race.CENTAUR,):
-    RACIAL_SPEED[_race] = 40
+RACIAL_SPEED.update({
+    Race.CENTAUR: 40,
+    Race.LEONIN: 35,
+    Race.SATYR: 35,
+    Race.KHENRA: 35,
+    Race.DHAMPIR: 35,
+    Race.DWARF: 25,
+    Race.HALFLING: 25,
+    Race.GNOME: 25,
+    Race.DEEP_GNOME: 25,
+    Race.DUERGAR: 25,
+    Race.GRUNG: 25,
+    Race.WINTERFOLK_HALFLING: 25,
+})
 # Distinct movement modes (flight, swim, climb) remain descriptive traits;
 # the current combat map has a single ground-speed field and must not silently
 # replace that value with an unsupported movement mode.
