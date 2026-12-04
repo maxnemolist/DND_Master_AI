@@ -21,6 +21,8 @@ from engine.character import (
     Race,
     Size,
     compute_proficiency_bonus,
+    RACIAL_SIZE,
+    RACIAL_SPEED,
 )
 from engine.character.classes import CLASS_HIT_DIE, CLASS_SAVING_THROWS
 from engine.combat import (
@@ -70,6 +72,7 @@ _RACE_ALIASES = {
     "halfling": Race.HALFLING, "полурослик": Race.HALFLING,
     "half-orc": Race.HALF_ORC, "полуорк": Race.HALF_ORC,
     "gnome": Race.GNOME, "гном": Race.GNOME,
+    "giff": Race.GIFF, "гифф": Race.GIFF,
     "tiefling": Race.TIEFLING, "тифлинг": Race.TIEFLING,
 }
 _CLASS_ALIASES = {
@@ -159,7 +162,7 @@ def _enum_from_alias(raw: Any, aliases: dict[str, Any], label: str):
             return item
     raise ValueError(
         f"Не удалось распознать {label} «{raw}». "
-        "Проверь PDF-лист: VK-боевой адаптер поддерживает только классы и расы SRD-движка."
+        "Проверь PDF-лист: для VK-боя должны быть явно поддерживаемые раса и класс."
     )
 
 
@@ -196,11 +199,11 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         hp=current_hp,
         max_hp=max_hp,
         ac=ac,
-        speed=25 if race in {Race.HALFLING, Race.GNOME} else 30,
+        speed=RACIAL_SPEED[race],
         proficiency_bonus=compute_proficiency_bonus(level),
         saving_throw_proficiencies=CLASS_SAVING_THROWS[char_class],
         hit_die=CLASS_HIT_DIE[char_class],
-        size=Size.SMALL if race in {Race.HALFLING, Race.GNOME} else Size.MEDIUM,
+        size=RACIAL_SIZE[race],
     )
 
     inventory = create_inventory()
