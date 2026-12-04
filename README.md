@@ -5,7 +5,7 @@ This version keeps the existing VK Long Poll bot and PDF character-card workflow
 ## What is connected
 
 - VK Long Poll remains the only frontend and command interface.
-- RealmAI interpreter + deterministic exploration pipeline + Russian narrator handle supported non-combat actions via VEGA and AionLabs Aion 3.5 Mini.
+- RealmAI interpreter + deterministic exploration pipeline + Russian narrator handle supported non-combat actions via local Ollama (`qwen3.5:4b` by default).
 - RealmAI SQLite stores the persistent game world and interaction memory in `data/realmai.db`.
 - A small mapping in the existing `campaign.db` links each VK `peer_id` to its RealmAI campaign.
 - Existing characters, PDF imports, `/персонаж`, `/факт`, `/бросок` and physical d20 flow are preserved.
@@ -14,7 +14,7 @@ This version keeps the existing VK Long Poll bot and PDF character-card workflow
 ## Requirements
 
 - Python 3.12 or newer
-- VEGA API key (`VEGA_API_KEY`) with access to `aion-labs/aion-3.5-mini`
+- Local Ollama server with the `qwen3.5:4b` model available
 - A VK community token with message access and a configured Long Poll server
 
 ## Install / update
@@ -28,7 +28,7 @@ chmod +x scripts/install_update.sh
 
 The installer backs up the source files it replaces to a timestamped sibling folder. It preserves the existing `.env`, `campaign.db`, PDFs and old virtual environment. It uses an existing Python 3.12+ `.venv` when available; otherwise it creates a separate `.venv-realm-*` environment instead of replacing an older one. Dependencies are installed and imports are checked.
 
-Keep the existing `.env` with `VK_TOKEN`, `VK_GROUP_ID` and your `VEGA_API_KEY`. The file `.env.example` is only a template; do not overwrite a working `.env`. Set `VEGA_BASE_URL=https://api.vega.chat/api/v1` and `VEGA_MODEL=aion-labs/aion-3.5-mini`; the model runs remotely through VEGA, so no local Ollama installation or model download is required.
+Keep the existing `.env` with `VK_TOKEN` and `VK_GROUP_ID`; add `OLLAMA_HOST=http://localhost:11434` and `OLLAMA_MODEL=qwen3.5:4b`. The file `.env.example` is only a template; do not overwrite a working `.env`. No VEGA key or paid API is needed. Make sure Ollama is running and the model is downloaded (`ollama pull qwen3.5:4b`, only if it is not already in `ollama list`).
 
 The installer prints the exact activation command for the Python environment it prepared. Activate that environment, then start the bot:
 
@@ -51,7 +51,7 @@ GitHub Actions runs the same compile and regression checks on pushes and pull re
 
 ## Model configuration
 
-The default AI provider is VEGA (`https://api.vega.chat/api/v1`) and the default model is `aion-labs/aion-3.5-mini`. All AI roles use this model unless overridden with `REALM_INTERPRETER_MODEL`, `REALM_NARRATOR_MODEL`, `REALM_SUMMARIZER_MODEL`, `REALM_WORLD_MODEL`, `REALM_ARC_MODEL`, `REALM_DIRECTOR_MODEL` or `REALM_NPC_MODEL` in `.env`. Model identifiers must be available in the VEGA model catalogue.
+The default AI provider is local Ollama (`http://localhost:11434`) and the default model is `qwen3.5:4b`. All AI roles use `OLLAMA_MODEL` unless overridden with `REALM_INTERPRETER_MODEL`, `REALM_NARRATOR_MODEL`, `REALM_SUMMARIZER_MODEL`, `REALM_WORLD_MODEL`, `REALM_ARC_MODEL`, `REALM_DIRECTOR_MODEL` or `REALM_NPC_MODEL` in `.env`. Every selected model must already be available in the local Ollama installation.
 
 ## Commands kept from the VK bot
 
