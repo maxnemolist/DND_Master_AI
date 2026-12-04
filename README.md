@@ -9,6 +9,7 @@ This version keeps the existing VK Long Poll bot and PDF character-card workflow
 - RealmAI SQLite stores the persistent game world and interaction memory in `data/realmai.db`.
 - A small mapping in the existing `campaign.db` links each VK `peer_id` to its RealmAI campaign.
 - Existing characters, PDF imports, `/персонаж`, `/факт`, `/бросок` and physical d20 flow are preserved.
+- Persistent VK reply keyboard provides quick access to the character, character card, status, combat, scene inspection and help; a contextual digital-roll button joins the same keyboard only while a roll is pending.
 - VK combat is connected to the existing RealmAI combat engine through a text-command adapter. Players roll physical attack and damage dice; the bot controls initiative, NPC turns, damage and combat state. Full spellcasting and some class features are not yet exposed in VK.
 
 ## Requirements
@@ -16,6 +17,7 @@ This version keeps the existing VK Long Poll bot and PDF character-card workflow
 - Python 3.12 or newer
 - Local Ollama server with the `qwen3.5:4b` model available
 - A VK community token with message access and a configured Long Poll server
+- Optional for scanned/image-only character sheets: Tesseract OCR with Russian and English language data
 
 ## Install / update
 
@@ -29,6 +31,14 @@ chmod +x scripts/install_update.sh
 The installer backs up the source files it replaces to a timestamped sibling folder. It preserves the existing `.env`, `campaign.db`, PDFs and old virtual environment. It uses an existing Python 3.12+ `.venv` when available; otherwise it creates a separate `.venv-realm-*` environment instead of replacing an older one. Dependencies are installed and imports are checked.
 
 Keep the existing `.env` with `VK_TOKEN` and `VK_GROUP_ID`; add `OLLAMA_HOST=http://localhost:11434` and `OLLAMA_MODEL=qwen3.5:4b`. The file `.env.example` is only a template; do not overwrite a working `.env`. No VEGA key or paid API is needed. Make sure Ollama is running and the model is downloaded (`ollama pull qwen3.5:4b`, only if it is not already in `ollama list`).
+
+The PDF importer now supports several fillable and text-based character sheet layouts. For raster/scanned PDFs, install the optional OCR engine on Linux Mint:
+
+```bash
+sudo apt install tesseract-ocr tesseract-ocr-rus
+```
+
+Without Tesseract, form-based and text-layer PDFs still import; scanned PDFs will show a warning that OCR is unavailable.
 
 The installer prints the exact activation command for the Python environment it prepared. Activate that environment, then start the bot:
 
@@ -80,7 +90,7 @@ Players cannot directly set HP, maximum HP, gold, merchant prices or confirmed w
 
 ## VK combat adapter
 
-VK combat uses the existing RealmAI `CombatState`, initiative, turn advancement, weapon modifiers, conditions, HP/death handling, NPC AI and combat finalisation. The interface uses text commands plus inline VK buttons where useful. Players can use physical attack and damage dice as the default, or explicitly press the digital-roll fallback button when they do not have dice available. Digital rolls use the same dice expressions and combat resolution path as physical results; attack advantage/disadvantage rolls two d20s when required, and damage rolls use the weapon's actual damage expression. A digital roll is never generated until the player presses its button. NPCs use the engine's automated dice and NPC turn logic.
+VK combat uses the existing RealmAI `CombatState`, initiative, turn advancement, weapon modifiers, conditions, HP/death handling, NPC AI and combat finalisation. The interface uses text commands plus an always-visible persistent VK reply keyboard. A contextual digital-roll button is added to that keyboard while a skill check, attack or damage roll is pending. Players can use physical attack and damage dice as the default, or explicitly press the digital-roll fallback button when they do not have dice available. Digital rolls use the same dice expressions and combat resolution path as physical results; attack advantage/disadvantage rolls two d20s when required, and damage rolls use the weapon's actual damage expression. A digital roll is never generated until the player presses its button. NPCs use the engine's automated dice and NPC turn logic.
 
 The first VK adapter supports initiative, main-hand weapon attacks, damage, Dodge/Defend, skipping a turn, NPC turns, death saves, HP synchronisation and combat end. It reads race, class and ability scores from the imported PDF and recognises the complete current race/class index on dnd.su, including setting-specific and Homebrew entries.
 
