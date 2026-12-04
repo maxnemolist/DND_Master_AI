@@ -84,6 +84,20 @@ class VEGAClientTests(unittest.TestCase):
         self.assertNotIn("options", payload)
         self.assertNotIn("think", payload)
 
+
+    @patch("ai.client.httpx.Client")
+    def test_legacy_ollama_model_setting_falls_back_to_aion(self, http_client_cls) -> None:
+        http_client = http_client_cls.return_value
+        http_client.post.return_value = FakeResponse("OK")
+
+        AIClient().chat_text(
+            "qwen3.5:4b",
+            [{"role": "user", "content": "Проверка"}],
+        )
+
+        payload = http_client.post.call_args.kwargs["json"]
+        self.assertEqual(payload["model"], "aion-labs/aion-3.5-mini")
+
     def test_missing_api_key_fails_with_actionable_message(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(AIProviderUnavailableError, "VEGA_API_KEY"):
