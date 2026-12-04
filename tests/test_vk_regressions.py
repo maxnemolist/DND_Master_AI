@@ -146,6 +146,18 @@ class SkillCheckTests(unittest.TestCase):
         )
         self.assertEqual(result[:3], ("скрытность", 13, 42))
 
+    def test_dm_skill_names_are_matched_in_russian_cases(self):
+        cases = [
+            ("Проверка Акробатики, КС 12. Брось d20.", "акробатика", 12),
+            ("Нужна проверка Выживания, сложность 14. Брось d20.", "выживание", 14),
+            ("Проверка Проницательности — СЛ 11. Кинь d20.", "проницательность", 11),
+        ]
+        for answer, expected_skill, expected_dc in cases:
+            with self.subTest(answer=answer):
+                result = detect_pending_check_from_answer(answer, {"id": 42})
+                self.assertIsNotNone(result)
+                self.assertEqual(result[:3], (expected_skill, expected_dc, 42))
+
     def test_invalid_die_or_dc_is_rejected(self):
         with self.assertRaises(ValueError):
             resolve_skill_check(0, 5, 10)
