@@ -10,7 +10,6 @@ from engine.character import (
     CharacterClass,
     Race,
     Size,
-    CharacterClass,
     RACIAL_SIZE,
     RACIAL_SPEED,
     RACIAL_ABILITY_BONUSES,
