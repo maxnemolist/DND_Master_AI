@@ -397,11 +397,11 @@ def get_history(peer_id, limit=16):
 
 def is_new_adventure_request(message):
     normalized = (message or "").strip().lower().replace("ё", "е")
-    if re.match(r"^(?:новая игра|новое приключение|новая кампания)(?:\\s|:|$)", normalized):
+    if re.match(r"^(?:новая игра|новое приключение|новая кампания)(?:\s|:|$)", normalized):
         return True
     return bool(re.search(
-        r"\\b(?:начинаем|начать|создаем|создать|запускаем|запустить)\\s+"
-        r"(?:новое приключение|новую кампанию|новую игру)\\b",
+        r"\b(?:начинаем|начать|создаем|создать|запускаем|запустить)\s+"
+        r"(?:новое приключение|новую кампанию|новую игру)\b",
         normalized,
     ))
 
