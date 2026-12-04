@@ -152,7 +152,7 @@ class Narrator:
     happened (ActionResult). Describes it — never decides mechanics.
     """
 
-    MODEL = os.getenv("REALM_NARRATOR_MODEL") or os.getenv("VEGA_MODEL") or OllamaClient.DEFAULT_MODEL
+    MODEL = os.getenv("REALM_NARRATOR_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL
 
     NUM_PREDICT = 1024
     """Generation cap — 2-4 sentences plus JSON meta fields never need
