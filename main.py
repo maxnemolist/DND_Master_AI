@@ -160,6 +160,22 @@ def clear_pending_check(user_id, peer_id):
 
 
 
+def resolve_skill_check(die, bonus, dc):
+    """Resolve an ability/skill check using its total only.
+
+    Natural 1 and natural 20 are not automatic failures/successes on
+    ordinary ability checks in D&D 5e; those automatic results apply to
+    attack rolls (and specific rules such as death saves), not this helper.
+    """
+    if not 1 <= die <= 20:
+        raise ValueError("d20 result must be between 1 and 20")
+    if not 1 <= dc <= 30:
+        raise ValueError("DC must be between 1 and 30")
+    total = die + bonus
+    return total, total >= dc
+
+
+
 
 
 
@@ -273,8 +289,7 @@ def handle_roll_command(user_id, peer_id, text):
         send_message(peer_id, f"В карточке {active['name']} не найден бонус «{skill_name}».")
         return
 
-    total = die + bonus
-    success = (die == 20) or (die != 1 and total >= dc)
+    total, success = resolve_skill_check(die, bonus, dc)
     result = "УСПЕХ" if success else "ПРОВАЛ"
 
     if pending:
