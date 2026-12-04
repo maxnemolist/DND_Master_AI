@@ -1,0 +1,118 @@
+"""Tests for physical-dice combat resolution exposed to the VK adapter."""
+
+import unittest
+
+from engine.character import (
+    AbilityScores,
+    Character,
+    CharacterClass,
+    Race,
+    Size,
+)
+from engine.combat import (
+    CombatSide,
+    Combatant,
+    attack_damage_dice,
+    resolve_attack_with_rolls,
+)
+from engine.inventory import (
+    EquipmentSlot,
+    add_item,
+    create_inventory,
+    default_weapon_for_class,
+    equip_item,
+)
+
+
+def make_combatant(name: str, side: CombatSide, hp: int = 20, ac: int = 13):
+    character = Character(
+        name=name,
+        race=Race.HUMAN,
+        char_class=CharacterClass.FIGHTER,
+        level=1,
+        ability_scores=AbilityScores(
+            STR=16, DEX=12, CON=14, INT=10, WIS=10, CHA=10,
+        ),
+        hp=hp,
+        max_hp=hp,
+        ac=ac,
+        speed=30,
+        proficiency_bonus=2,
+        saving_throw_proficiencies=(
+            __import__("engine.character", fromlist=["Ability"]).Ability.STR,
+            __import__("engine.character", fromlist=["Ability"]).Ability.CON,
+        ),
+        hit_die="1d10",
+        size=Size.MEDIUM,
+    )
+    inventory = create_inventory()
+    weapon = default_weapon_for_class(CharacterClass.FIGHTER)
+    add_item(inventory, weapon)
+    equip_item(inventory, weapon.name, EquipmentSlot.MAIN_HAND)
+    return Combatant(
+        name=name,
+        side=side,
+        character=character,
+        inventory=inventory,
+    ), weapon
+
+
+class PhysicalCombatRollTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.hero, self.weapon = make_combatant("Hero", CombatSide.PLAYER)
+        self.goblin, _ = make_combatant("Goblin", CombatSide.ENEMY)
+
+    def test_attack_check_uses_supplied_physical_d20(self) -> None:
+        result = resolve_attack_with_rolls(
+            self.hero, self.goblin, self.weapon, [10],
+        )
+        # STR +3 and proficiency +2: 10 + 5 = 15 against AC 13.
+        self.assertTrue(result.hit)
+        self.assertEqual(result.attack_total, 15)
+        self.assertEqual(result.damage, 0)
+        self.assertEqual(self.goblin.character.hp, 20)
+
+    def test_damage_is_applied_only_after_damage_roll_is_supplied(self) -> None:
+        result = resolve_attack_with_rolls(
+            self.hero, self.goblin, self.weapon, [10],
+        )
+        self.assertTrue(result.hit)
+        applied = resolve_attack_with_rolls(
+            self.hero, self.goblin, self.weapon, [10], damage_roll_total=4,
+        )
+        # Longsword's raw 1d8 result 4 plus STR damage modifier +3.
+        self.assertEqual(applied.damage, 7)
+        self.assertEqual(applied.defender_hp_remaining, 13)
+
+    def test_natural_one_always_misses(self) -> None:
+        result = resolve_attack_with_rolls(
+            self.hero, self.goblin, self.weapon, [1],
+        )
+        self.assertFalse(result.hit)
+        self.assertEqual(self.goblin.character.hp, 20)
+
+    def test_critical_hit_requests_double_weapon_dice(self) -> None:
+        result = resolve_attack_with_rolls(
+            self.hero, self.goblin, self.weapon, [20],
+        )
+        self.assertTrue(result.hit)
+        self.assertTrue(result.critical)
+        self.assertEqual(attack_damage_dice(self.weapon, critical=True), "2d8")
+
+    def test_critical_damage_is_applied_from_supplied_dice_total(self) -> None:
+        result = resolve_attack_with_rolls(
+            self.hero, self.goblin, self.weapon, [20], damage_roll_total=8,
+        )
+        # 2d8 raw total 8 + STR modifier +3.
+        self.assertEqual(result.damage, 11)
+        self.assertEqual(self.goblin.character.hp, 9)
+
+    def test_damage_total_outside_physical_dice_range_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            resolve_attack_with_rolls(
+                self.hero, self.goblin, self.weapon, [10], damage_roll_total=99,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
