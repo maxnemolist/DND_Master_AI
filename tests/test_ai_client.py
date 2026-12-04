@@ -53,7 +53,9 @@ class VEGAClientTests(unittest.TestCase):
 
         self.assertEqual(result, {"action_type": "LOOK"})
         http_client_cls.assert_called_once()
-        headers = http_client_cls.call_args.kwargs["headers"]
+        client_options = http_client_cls.call_args.kwargs
+        self.assertFalse(client_options["trust_env"])
+        headers = client_options["headers"]
         self.assertEqual(headers["Authorization"], "Bearer vega_test_key")
 
         args, kwargs = http_client.post.call_args
