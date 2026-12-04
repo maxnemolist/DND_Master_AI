@@ -636,6 +636,7 @@ def handle_help_command(user_id, peer_id, text):
         "/персонаж — список персонажей",
         "/персонаж карточка — лист активного персонажа",
         "/персонаж состояние — ХП, золото и инвентарь",
+        "/персонаж кз 15 — исправить класс защиты активного персонажа",
         "/факт список — журнал подтверждённых фактов мира",
         "",
         "КУБИКИ:",
@@ -943,7 +944,10 @@ def import_pdf_from_url(url, vk_user_id, peer_id):
             f"Класс: {fields.get('text_2qgox_class', 'не распознан')}\n"
             f"Подкласс: {fields.get('text_3bfkv_subclass', 'не распознан')}\n"
             f"Уровень: {character.get('level') or 'не распознан'}\n"
-            f"Хиты: {character.get('hp') or 'не распознаны'}\n\n"
+            f"Хиты: {character.get('hp') or 'не распознаны'}\n"
+            f"Класс защиты: {character.get('armor_class') or 'не распознан'}\n\n"
+            "Если КЗ не распознана, после подтверждения выбери персонажа и задай её командой "
+            "/персонаж кз 15 (вместо 15 укажи значение из листа).\n\n"
             "Проверь данные в исходном листе. Если всё верно, отправь:\n"
             "/персонаж подтвердить\n\n"
             "Чтобы отменить импорт: /персонаж отмена"
@@ -1049,6 +1053,19 @@ def handle_character_command(user_id, peer_id, text):
                 f"- {name} × {quantity}" for name, quantity in purchased_items
             )
         send_message(peer_id, state_text)
+        return
+
+    if command in {"кз", "защита", "классзащиты", "ac"}:
+        active = characters.get_active_character(user_id)
+        if not active:
+            send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
+            return
+        armor_class = parse_bounded_int(parts[2], 1, 40) if len(parts) >= 3 else None
+        if armor_class is None:
+            send_message(peer_id, "Формат: /персонаж кз 15 (значение от 1 до 40).")
+            return
+        ok, result = characters.set_armor_class(user_id, active["id"], armor_class)
+        send_message(peer_id, result)
         return
 
     if command in {"хп", "хпмакс", "золото"}:
