@@ -72,7 +72,7 @@ def format_party_context(peer_id: int) -> str:
         ac = data.get("armor_class") or "не распознана"
         lines.append(
             f"- {member['name']}: {data.get('race') or 'раса не указана'}, "
-            f"{fields.get('text_2qgox_class') or 'класс не распознан'}, "
+            f"{data.get('class') or fields.get('text_2qgox_class') or 'класс не распознан'}, "
             f"ур. {data.get('level') or '?'}, HP {hp}, КЗ {ac}."
         )
     lines.append("Учитывай весь состав партии, но решения и действия принимает каждый игрок за своего героя.")
