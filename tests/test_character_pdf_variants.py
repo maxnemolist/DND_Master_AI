@@ -2,7 +2,7 @@
 
 import unittest
 
-from app.characters import parse_character
+from app.characters import format_character, get_skill_bonus, parse_character
 
 
 class CharacterPDFVariantTests(unittest.TestCase):
@@ -145,6 +145,53 @@ class CharacterPDFVariantTests(unittest.TestCase):
         self.assertEqual(parsed["skills"]["акробатика"], "+5")
         self.assertEqual(parsed["attacks"][0]["name"], "Посох")
         self.assertEqual(parsed["attacks"][0]["attack_bonus"], "5")
+
+
+    def test_skill_bonus_lookup_uses_normalized_parsed_skills(self):
+        character = {
+            "data": {
+                "skills": {"атлетика": "+8", "восприятие": "+3"},
+                "fields": {},
+            }
+        }
+        self.assertEqual(get_skill_bonus(character, "атлетика"), 8)
+        self.assertEqual(get_skill_bonus(character, "восприятие"), 3)
+        self.assertIsNone(get_skill_bonus(character, "скрытность"))
+
+    def test_skill_bonus_lookup_supports_legacy_and_semantic_fields(self):
+        legacy = {"data": {"fields": {"text_61knsn": "+8"}}}
+        semantic = {"data": {"fields": {"знч.Атл": "+5"}}}
+        self.assertEqual(get_skill_bonus(legacy, "атлетика"), 8)
+        self.assertEqual(get_skill_bonus(semantic, "атлетика"), 5)
+
+    def test_character_card_shows_parsed_skills_and_attacks(self):
+        parsed = parse_character({
+            "sha256": "card",
+            "text": "",
+            "fields": {},
+            "pages": [],
+        })
+        parsed.update({
+            "name": "Никиква", "class": "Монах", "subclass": "",
+            "race": "Грунг", "level": "3", "background": "Мудрец",
+            "hp": "0", "max_hp": "26", "armor_class": "15",
+            "strength": "8", "dexterity": "17", "constitution": "15",
+            "intelligence": "10", "wisdom": "14", "charisma": "10",
+            "initiative": "+3", "speed": "25", "proficiency_bonus": "+2",
+            "passive_perception": "14", "hit_dice": "3к8",
+            "languages": "Общий, Грунгский, Сильван",
+            "equipment": "Посох, меч",
+            "skills": {"акробатика": "+5", "скрытность": "+3"},
+            "saving_throws": {"ловкость": "+3"},
+            "attacks": [{"name": "Посох", "attack_bonus": "5", "damage": "1к8+3 дроб"}],
+            "features": "Поступь ветра",
+        })
+        card = format_character({"id": 7, "name": "Никиква", "data": parsed})
+        self.assertIn("❤️ Хиты: 0/26", card)
+        self.assertIn("🛡 КД: 15", card)
+        self.assertIn("Акробатика: +5", card)
+        self.assertIn("Посох", card)
+        self.assertIn("Поступь ветра", card)
 
     def test_raster_ocr_text_extracts_class_skills_and_attacks(self):
         ocr = """
