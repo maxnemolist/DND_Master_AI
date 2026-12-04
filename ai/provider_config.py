@@ -118,7 +118,7 @@ def _write_env_value(key: str, value: str) -> None:
         if lines and lines[-1].strip():
             lines.append("")
         lines.append(replacement)
-    ENV_PATH.write_text("\\n".join(lines).rstrip() + "\\n", encoding="utf-8")
+    ENV_PATH.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     try:
         ENV_PATH.chmod(0o600)
     except OSError:
@@ -153,7 +153,7 @@ def save_provider_settings(
             raise ValueError("Слишком длинный адрес API.")
 
     if api_key:
-        if "\\n" in api_key or "\\r" in api_key:
+        if "\n" in api_key or "\r" in api_key:
             raise ValueError("Ключ API не должен содержать перевод строки.")
         key_env = PROVIDER_DEFAULTS[selected]["key_env"]
         if key_env:
@@ -165,7 +165,7 @@ def save_provider_settings(
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\\n")
+            handle.write("\n")
         os.replace(temp_name, CONFIG_PATH)
     finally:
         try:
