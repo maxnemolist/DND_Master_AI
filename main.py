@@ -19,7 +19,7 @@ except ValueError:
 VERSION = "5.199"
 
 API_URL = "https://api.vk.com/method"
-MODEL = (os.getenv("VEGA_MODEL") or "aion-labs/aion-3.5-mini").strip()
+MODEL = (os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL).strip()
 _ai_client = None
 
 
