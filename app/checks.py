@@ -40,3 +40,18 @@ def infer_skill_check(text: str, dc: int = 15) -> SkillCheck | None:
         if any(pattern.search(normalized) for pattern in patterns):
             return SkillCheck(skill, dc, reason)
     return None
+
+def resolve_ability_check(die: int, bonus: int, dc: int) -> tuple[int, bool]:
+    """Resolve a D&D 2024 ability check from a physical d20 result.
+
+    Natural 1 and 20 have no automatic failure/success on ability checks.
+    Attack rolls and death saves have their own rules in the combat engine.
+    """
+    if not isinstance(die, int) or not 1 <= die <= 20:
+        raise ValueError("d20 result must be between 1 and 20")
+    if not isinstance(bonus, int):
+        raise TypeError("ability-check bonus must be an integer")
+    if not isinstance(dc, int) or not 1 <= dc <= 30:
+        raise ValueError("DC must be between 1 and 30")
+    total = die + bonus
+    return total, total >= dc
