@@ -16,21 +16,71 @@ from main import (
     make_digital_roll_keyboard,
     digital_roll_kind_from_message,
     handle_digital_roll_command,
+    make_navigation_keyboard,
+    menu_command_from_message,
 )
 
 
 class DigitalDiceButtonTests(unittest.TestCase):
-    def test_skill_keyboard_is_inline_and_contains_opt_in_payload(self):
-        keyboard = make_digital_roll_keyboard("skill")
-        self.assertTrue(keyboard["inline"])
+    def test_skill_keyboard_keeps_navigation_and_adds_contextual_roll(self):
+        keyboard = make_digital_roll_keyboard(
+            "skill", {"skill_key": "скрытность", "dc": 15, "character_id": 7}
+        )
         self.assertFalse(keyboard["one_time"])
-        button = keyboard["buttons"][0][0]
+        labels = [
+            button["action"]["label"]
+            for row in keyboard["buttons"] for button in row
+        ]
+        self.assertIn("🎭 Мой герой", labels)
+        self.assertIn("⚔️ Бой", labels)
+        self.assertIn("🧭 Осмотреться", labels)
+        self.assertIn("🎲 Автобросок d20", labels)
+        button = next(
+            button for row in keyboard["buttons"] for button in row
+            if button["action"]["label"] == "🎲 Автобросок d20"
+        )
         self.assertEqual(button["action"]["type"], "text")
-        self.assertEqual(button["action"]["label"], "🎲 Автобросок d20")
         import json
         self.assertEqual(
             json.loads(button["action"]["payload"]),
-            {"action": "digital_roll", "kind": "skill"},
+            {
+                "action": "digital_roll", "kind": "skill",
+                "skill_key": "скрытность", "dc": 15, "character_id": 7,
+            },
+        )
+
+    def test_default_navigation_keyboard_is_persistent_without_roll_button(self):
+        keyboard = make_navigation_keyboard()
+        self.assertFalse(keyboard["one_time"])
+        labels = [
+            button["action"]["label"]
+            for row in keyboard["buttons"] for button in row
+        ]
+        self.assertIn("🎭 Мой герой", labels)
+        self.assertIn("📋 Карточка", labels)
+        self.assertIn("❤️ Состояние", labels)
+        self.assertIn("⚔️ Бой", labels)
+        self.assertIn("❔ Помощь", labels)
+        self.assertFalse(any(label.startswith("🎲 Автобросок") for label in labels))
+
+    def test_navigation_button_payload_and_label_fallback(self):
+        import json
+        self.assertEqual(
+            menu_command_from_message({
+                "text": "⚔️ Бой",
+                "payload": json.dumps({"action": "menu", "command": "/бой статус"}),
+            }),
+            "/бой статус",
+        )
+        self.assertEqual(
+            menu_command_from_message({"text": "📋 Карточка"}),
+            "/персонаж карточка",
+        )
+        self.assertIsNone(
+            menu_command_from_message({
+                "text": "unknown",
+                "payload": '{"action":"menu","command":"/admin"}',
+            })
         )
 
     def test_payload_and_label_fallback_resolve_the_roll_kind(self):
