@@ -506,8 +506,10 @@ def format_character(character):
     armor_class = data.get("armor_class")
     try:
         if armor_class not in (None, "") and int(armor_class) > 30:
+            # Older records confused max HP with AC. Recover AC from the
+            # original 2024 sheet widget whenever the raw PDF fields remain.
             max_hp = max_hp or armor_class
-            armor_class = ""
+            armor_class = fields.get("text_16wgea") or ""
     except (TypeError, ValueError):
         pass
 
