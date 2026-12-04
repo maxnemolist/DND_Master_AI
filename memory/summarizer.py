@@ -1,10 +1,11 @@
 """Layer 3 — Compressed summaries via Ollama LLM.
 
 Auto-generates summaries every ~20 interactions using
-the native Ollama API via OllamaClient (qwen3.5:9b).
+the native Ollama API via OllamaClient.
 """
 
 import logging
+import os
 
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -39,7 +40,7 @@ class Summarizer:
     """Generates compressed summaries using Ollama (Layer 3)."""
 
     SUMMARY_INTERVAL: int = 20
-    MODEL: str = "qwen3.5:9b"
+    MODEL: str = os.getenv("REALM_SUMMARIZER_MODEL", "qwen3.5:4b")
 
     def __init__(
         self,
