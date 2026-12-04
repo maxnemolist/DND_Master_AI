@@ -511,47 +511,53 @@ def import_pdf_from_url(url, vk_user_id, peer_id):
         send_message(peer_id, "Не удалось получить ссылку на PDF. Прикрепи PDF-файл к сообщению.")
         return
 
+    response = None
+    path = None
     try:
         response = requests.get(url, timeout=60, stream=True)
         response.raise_for_status()
 
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as file:
+            path = file.name
             size = 0
             for chunk in response.iter_content(65536):
+                if not chunk:
+                    continue
                 size += len(chunk)
                 if size > 20 * 1024 * 1024:
                     raise ValueError("PDF больше 20 МБ.")
                 file.write(chunk)
-            path = file.name
 
-        try:
-            with open(path, "rb") as file:
-                if not file.read(5).startswith(b"%PDF-"):
-                    raise ValueError("Файл не похож на PDF.")
+        with open(path, "rb") as file:
+            if not file.read(5).startswith(b"%PDF-"):
+                raise ValueError("Файл не похож на PDF.")
 
-            data = characters.extract_pdf(path)
-            character = characters.parse_character(data)
-            characters.save_pending(vk_user_id, character)
+        data = characters.extract_pdf(path)
+        character = characters.parse_character(data)
+        characters.save_pending(vk_user_id, character)
 
-            fields = character["fields"]
-            summary = (
-                f"📜 Предварительный импорт персонажа\n\n"
-                f"Имя: {character['name']}\n"
-                f"Класс: {fields.get('text_2qgox_class', 'не распознан')}\n"
-                f"Подкласс: {fields.get('text_3bfkv_subclass', 'не распознан')}\n"
-                f"Уровень: {character.get('level') or 'не распознан'}\n"
-                f"Хиты: {character.get('hp') or 'не распознаны'}\n\n"
-                "Проверь данные в исходном листе. Если всё верно, отправь:\n"
-                "/персонаж подтвердить\n\n"
-                "Чтобы отменить импорт: /персонаж отмена"
-            )
-            send_message(peer_id, summary)
-        finally:
-            os.unlink(path)
+        fields = character["fields"]
+        summary = (
+            f"📜 Предварительный импорт персонажа\n\n"
+            f"Имя: {character['name']}\n"
+            f"Класс: {fields.get('text_2qgox_class', 'не распознан')}\n"
+            f"Подкласс: {fields.get('text_3bfkv_subclass', 'не распознан')}\n"
+            f"Уровень: {character.get('level') or 'не распознан'}\n"
+            f"Хиты: {character.get('hp') or 'не распознаны'}\n\n"
+            "Проверь данные в исходном листе. Если всё верно, отправь:\n"
+            "/персонаж подтвердить\n\n"
+            "Чтобы отменить импорт: /персонаж отмена"
+        )
+        send_message(peer_id, summary)
 
     except Exception as error:
         print(f"Ошибка импорта PDF: {error}")
         send_message(peer_id, f"Не удалось обработать PDF: {error}")
+    finally:
+        if path and os.path.exists(path):
+            os.unlink(path)
+        if response is not None:
+            response.close()
 
 
 def handle_character_command(user_id, peer_id, text):
