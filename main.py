@@ -7,6 +7,7 @@ import requests
 
 from dotenv import load_dotenv
 from app import characters, world, party
+from ai.client import OllamaClient
 
 load_dotenv()
 
@@ -18,9 +19,16 @@ except ValueError:
 VERSION = "5.199"
 
 API_URL = "https://api.vk.com/method"
-OLLAMA_HOST = (os.getenv("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
-OLLAMA_URL = f"{OLLAMA_HOST}/api/chat"
-MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
+MODEL = (os.getenv("VEGA_MODEL") or "aion-labs/aion-3.5-mini").strip()
+_ai_client = None
+
+
+def get_ai_client():
+    """Create one shared VEGA client for the legacy VK fallback."""
+    global _ai_client
+    if _ai_client is None:
+        _ai_client = OllamaClient()
+    return _ai_client
 
 SYSTEM_PROMPT = """
 Ты — Dungeon Master, ведущий долгую кампанию Dungeons & Dragons 5 редакции (правила 2024 года).
@@ -571,28 +579,16 @@ def ask_master(peer_id, user_id, player_message):
         + "\n\nОтветь на последнее сообщение игрока, соблюдая системные правила."
     )
 
-    response = requests.post(
-        OLLAMA_URL,
-        json={
-            "model": MODEL,
-            "messages": [
-                {"role": "system", "content": system_content},
-                {"role": "user", "content": user_content},
-            ],
-            "stream": False,
-            "think": False,
-            "options": {
-                "temperature": 0.7,
-                "num_predict": 700,
-                "num_ctx": 8192,
-            }
-        },
-        timeout=180
-    )
-    response.raise_for_status()
-    payload = response.json()
-    message = payload.get("message") or {}
-    answer = message.get("content", "").strip() if isinstance(message, dict) else ""
+    answer = get_ai_client().chat_text(
+        model=MODEL,
+        messages=[
+            {"role": "system", "content": system_content},
+            {"role": "user", "content": user_content},
+        ],
+        temperature=0.7,
+        max_tokens=700,
+        timeout=180,
+    ).strip()
 
     # Legacy combat/spell turns do not pass through RealmAI's mechanics
     # pipeline, but their text still belongs in the persistent campaign memory.
@@ -1137,7 +1133,7 @@ def main():
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer)
                 except Exception as error:
-                    print(f"Ошибка Ollama: {error}")
+                    print(f"Ошибка AI API: {error}")
                     send_message(peer_id, "Мастер временно недоступен. Попробуйте позже.")
 
         except (requests.RequestException, RuntimeError) as error:
