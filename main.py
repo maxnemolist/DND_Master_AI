@@ -681,8 +681,9 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command == "карточка":
-        if len(parts) >= 3 and parts[2].isdigit():
-            row = characters.get_character(user_id, int(parts[2]))
+        if len(parts) >= 3:
+            character_id = parse_bounded_int(parts[2], 1)
+            row = characters.get_character(user_id, character_id) if character_id is not None else None
         else:
             active = characters.get_active_character(user_id)
             row = characters.get_character(user_id, active["id"]) if active else None
@@ -697,11 +698,11 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command == "выбрать":
-        if len(parts) < 3 or not parts[2].isdigit():
-            send_message(peer_id, "Укажи ID персонажа: /персонаж выбрать 1")
+        character_id = parse_bounded_int(parts[2], 1) if len(parts) >= 3 else None
+        if character_id is None:
+            send_message(peer_id, "Укажи корректный ID персонажа: /персонаж выбрать 1")
             return
 
-        character_id = int(parts[2])
         if characters.select_character(user_id, character_id):
             row = characters.get_character(user_id, character_id)
             send_message(peer_id, f"🎲 Теперь ты играешь за персонажа «{row[1]}».")
