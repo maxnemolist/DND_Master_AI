@@ -234,6 +234,40 @@ def detect_required_check(user_id, peer_id, player_message):
     return None
 
 
+def detect_pending_check_from_answer(answer, active_character):
+    """Extract a skill/DC request from the DM's reply so /бросок can resolve it."""
+    if not active_character or not isinstance(answer, str):
+        return None
+
+    # A skill name and DC alone are not enough: the DM must explicitly ask
+    # for a physical d20 roll.
+    if not re.search(
+        r"\b(?:брос\w*|кин\w*|кубик\w*|d20|двадцатигран\w*)\b",
+        answer,
+        re.IGNORECASE,
+    ):
+        return None
+
+    dc_match = re.search(r"\b(?:кс|сл|dc)\s*[:=]?\s*(\d{1,2})\b", answer, re.IGNORECASE)
+    if not dc_match:
+        return None
+    dc = int(dc_match.group(1))
+    if not 1 <= dc <= 30:
+        return None
+
+    normalized = answer.casefold().replace("ё", "е")
+    for skill_key, (_, skill_name) in SKILL_FIELDS.items():
+        name = skill_name.casefold().replace("ё", "е")
+        if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", normalized):
+            return (
+                skill_key,
+                dc,
+                active_character["id"],
+                "Проверка, назначенная мастером",
+            )
+    return None
+
+
 def handle_roll_command(user_id, peer_id, text):
     parts = text.strip().lower().split()
     active = characters.get_active_character(user_id)
@@ -985,6 +1019,14 @@ def main():
                     answer = ask_master(peer_id, user_id, player_message)
                     if not answer:
                         answer = "Мастер задумался. Попробуйте ещё раз."
+
+                    pending_request = detect_pending_check_from_answer(answer, active)
+                    if pending_request:
+                        skill_key, dc, character_id, reason = pending_request
+                        save_pending_check(
+                            user_id, peer_id, skill_key, dc, character_id, reason
+                        )
+
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer)
                 except Exception as error:
