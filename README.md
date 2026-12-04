@@ -80,7 +80,7 @@ Players cannot directly set HP, maximum HP, gold, merchant prices or confirmed w
 
 ## VK combat adapter
 
-VK combat uses the existing RealmAI `CombatState`, initiative, turn advancement, weapon modifiers, conditions, HP/death handling, NPC AI and combat finalisation. The interface is text commands, not Discord buttons. Players physically roll attack d20s and damage dice; the bot applies the results to the engine. NPCs use the engine's automated dice and NPC turn logic.
+VK combat uses the existing RealmAI `CombatState`, initiative, turn advancement, weapon modifiers, conditions, HP/death handling, NPC AI and combat finalisation. The interface uses text commands plus inline VK buttons where useful. Players can use physical attack and damage dice as the default, or explicitly press the digital-roll fallback button when they do not have dice available. Digital rolls use the same dice expressions and combat resolution path as physical results; attack advantage/disadvantage rolls two d20s when required, and damage rolls use the weapon's actual damage expression. A digital roll is never generated until the player presses its button. NPCs use the engine's automated dice and NPC turn logic.
 
 The first VK adapter supports initiative, main-hand weapon attacks, damage, Dodge/Defend, skipping a turn, NPC turns, death saves, HP synchronisation and combat end. It reads race, class and ability scores from the imported PDF and recognises the complete current race/class index on dnd.su, including setting-specific and Homebrew entries.
 
