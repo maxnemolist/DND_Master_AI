@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -62,7 +63,7 @@ class StoryDirector:
       2. Generate structured coherence report JSON (think=False)
     """
 
-    MODEL = "qwen3.5:9b"
+    MODEL = os.getenv("REALM_DIRECTOR_MODEL", "qwen3.5:4b")
 
     BRAINSTORM_NUM_PREDICT = 1024
     """Output-token cap for the brainstorm call (3 short options ≈ 300-500
