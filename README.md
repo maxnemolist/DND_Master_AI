@@ -56,7 +56,7 @@ GitHub Actions runs the same compile and regression checks on pushes and pull re
 
 ## Model configuration
 
-The default VK configuration uses `qwen3.5:4b` for interpretation, narration and memory summaries so a second 9B model is not silently required. You can override the memory summarizer with `REALM_SUMMARIZER_MODEL` in `.env`; make sure that model is pulled in Ollama before enabling it.
+The default VK configuration uses `qwen3.5:4b` for interpretation, narration, memory summaries and world generation. Story-arc and Story Director models also default to 4B. This avoids silently requiring an additional 9B model when a player moves to a new location. You can override models with `REALM_NARRATOR_MODEL`, `REALM_SUMMARIZER_MODEL`, `REALM_WORLD_MODEL`, `REALM_ARC_MODEL` and `REALM_DIRECTOR_MODEL` in `.env`; make sure each selected model is pulled in Ollama first.
 
 ## Commands kept from the VK bot
 
