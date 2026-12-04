@@ -924,7 +924,12 @@ class AdminHandler(BaseHTTPRequestHandler):
         if not origin:
             return True
         parsed = urlparse(origin)
-        return parsed.netloc == self.headers.get("Host", "") and parsed.scheme in {"http", "https"}
+        host = (parsed.hostname or "").lower()
+        return (
+            parsed.scheme in {"http", "https"}
+            and host in {"127.0.0.1", "localhost", "::1"}
+            and parsed.netloc == self.headers.get("Host", "")
+        )
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
