@@ -917,8 +917,8 @@ def handle_economy_command(user_id, peer_id, text):
 
 
 def main():
-    if not TOKEN or not GROUP_ID:
-        raise RuntimeError("Проверь настройки .env")
+    if not TOKEN or GROUP_ID <= 0:
+        raise RuntimeError("Проверь VK_TOKEN и положительный VK_GROUP_ID в .env")
 
     characters.init_characters()
     characters.init_active_characters()
