@@ -42,6 +42,17 @@ from app import characters
 
 logger = logging.getLogger(__name__)
 
+
+async def _run_pipeline_locked(pipeline: ActionPipeline, session: GameSession, player_message: str):
+    """Run one VK turn under the same per-campaign lock used by Discord.
+
+    Background NPC/location prefetch tasks wait on this lock, ensuring they
+    cannot put LLM requests ahead of a live player action.
+    """
+    async with session.action_lock:
+        return await pipeline.process(player_message)
+
+
 # These actions are routed to the original VK handler until the full 2024
 # combat/dice adapter exists. This prevents RealmAI's internal RNG from
 # replacing the players' physical dice in attacks and spell resolution.
@@ -443,7 +454,7 @@ class RealmVKService:
                 db_factory=self.db_factory,
             )
             future = asyncio.run_coroutine_threadsafe(
-                pipeline.process(player_message),
+                _run_pipeline_locked(pipeline, session, player_message),
                 self._async_loop,
             )
             result = future.result()
