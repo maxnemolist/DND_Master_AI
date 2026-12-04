@@ -737,37 +737,64 @@ def handle_character_command(user_id, peer_id, text):
         if not active:
             send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID")
             return
+
         if command == "хп":
-            if len(parts) < 3 or not parts[2].isdigit():
+            value = parse_bounded_int(parts[2], 0) if len(parts) >= 3 else None
+            if value is None:
                 send_message(peer_id, "Формат: /персонаж хп 19")
                 return
-            ok, result = characters.set_current_hp(user_id, active["id"], int(parts[2]))
+            ok, result = characters.set_current_hp(user_id, active["id"], value)
+
         elif command == "хпмакс":
-            if len(parts) < 3 or not parts[2].isdigit():
+            value = parse_bounded_int(parts[2], 1) if len(parts) >= 3 else None
+            if value is None:
                 send_message(peer_id, "Формат: /персонаж хпмакс 81")
                 return
-            ok, result = characters.set_max_hp(user_id, active["id"], int(parts[2]))
+            ok, result = characters.set_max_hp(user_id, active["id"], value)
+
         elif command == "золото":
-            if len(parts) < 4:
-                send_message(peer_id, "Формат: /персонаж золото установить 507 или /персонаж золото +7")
+            if len(parts) < 3:
+                send_message(
+                    peer_id,
+                    "Формат: /персонаж золото установить 507, "
+                    "/персонаж золото +7 или /персонаж золото -7",
+                )
                 return
+
             from app import economy
-            mode, raw = parts[2].lower(), parts[3]
-            if mode == "установить" and raw.isdigit():
+            mode = parts[2].lower()
+
+            if mode == "установить":
+                value = parse_bounded_int(parts[3], 0) if len(parts) >= 4 else None
+                if value is None:
+                    send_message(peer_id, "Укажи целый баланс от 0 до 2147483647.")
+                    return
                 try:
-                    economy.set_balance(user_id, active["id"], int(raw))
-                    ok, result = True, f"Золото: {int(raw)} зм."
+                    economy.set_balance(user_id, active["id"], value)
+                    ok, result = True, f"Золото: {value} зм."
                 except ValueError as exc:
                     ok, result = False, str(exc)
-            elif mode == "+" and raw.isdigit():
-                ok, result = economy.adjust_balance(user_id, active["id"], int(raw))
-            elif mode == "-" and raw.isdigit():
-                ok, result = economy.adjust_balance(user_id, active["id"], -int(raw))
-            elif raw.startswith(("+", "-")) and raw[1:].isdigit():
-                ok, result = economy.adjust_balance(user_id, active["id"], int(raw))
+
+            elif mode in {"+", "-"}:
+                value = parse_bounded_int(parts[3], 0) if len(parts) >= 4 else None
+                if value is None:
+                    send_message(peer_id, "Формат: /персонаж золото + 7 или /персонаж золото - 7")
+                    return
+                ok, result = economy.adjust_balance(
+                    user_id, active["id"], value if mode == "+" else -value
+                )
+
+            elif mode.startswith(("+", "-")) and len(parts) == 3:
+                value = parse_bounded_int(mode, -2_147_483_647, 2_147_483_647)
+                if value is None or value == 0:
+                    send_message(peer_id, "Формат: /персонаж золото +7 или /персонаж золото -7")
+                    return
+                ok, result = economy.adjust_balance(user_id, active["id"], value)
+
             else:
-                send_message(peer_id, "Формат: /персонаж золото установить 507 или /персонаж золото +7")
+                send_message(peer_id, "Формат: /персонаж золото установить 507, /персонаж золото +7 или /персонаж золото -7")
                 return
+
         else:
             if len(parts) < 4 or parts[2].lower() not in {"добавить", "убрать"}:
                 send_message(peer_id, "Формат: /персонаж предмет добавить зелье лечения")
@@ -776,6 +803,7 @@ def handle_character_command(user_id, peer_id, text):
                 user_id, active["id"], " ".join(parts[3:]),
                 remove=parts[2].lower() == "убрать"
             )
+
         send_message(peer_id, result)
         return
 
