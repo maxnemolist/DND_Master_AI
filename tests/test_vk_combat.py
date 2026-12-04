@@ -2,6 +2,8 @@
 
 import unittest
 
+from app import vk_combat  # noqa: F401 — ensure the VK adapter imports in CI
+
 from engine.character import (
     AbilityScores,
     Character,
