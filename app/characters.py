@@ -272,6 +272,9 @@ def extract_pdf(path):
                             )
                             if not duplicate:
                                 page_words.append(extra_word)
+                    if not ocr_text and not ocr_alt_text:
+                        # Tesseract may exist while rus+eng trained data is missing.
+                        ocr_unavailable = True
                 else:
                     ocr_unavailable = True
 
@@ -1049,8 +1052,8 @@ def parse_character(pdf_data):
         parser_warnings.append("Бонусы навыков не найдены; проверки могут потребовать ручного уточнения.")
     if pdf_data.get("ocr_unavailable") and not text.strip():
         parser_warnings.append(
-            "PDF состоит из изображений, а Tesseract не установлен. "
-            "Для OCR установи: sudo apt install tesseract-ocr tesseract-ocr-rus"
+            "PDF состоит из изображений, но OCR недоступен: установи Tesseract и русский языковой пакет. "
+            "Linux Mint: sudo apt install tesseract-ocr tesseract-ocr-rus"
         )
 
     return {
