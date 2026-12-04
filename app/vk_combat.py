@@ -411,6 +411,15 @@ def _require_current_player(peer_id: int, user_id: int, state: CombatState):
 def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: str | None = None) -> str:
     _, session, state = _combat_state(peer_id)
     attacker = _require_current_player(peer_id, user_id, state)
+    pending = _get_pending(peer_id)
+    if pending is not None:
+        if pending[0] == int(user_id):
+            stage_label = "бросок атаки" if pending[1] == "attack" else "бросок урона"
+            raise ValueError(
+                f"Сначала заверши ожидаемый {stage_label}: "
+                "/бросок атака РЕЗУЛЬТАТ или /бросок урон СУММА."
+            )
+        _clear_pending(peer_id)
     if attacker.action_budget.action_used:
         raise ValueError("Действие уже потрачено в этом ходу.")
     target = next(
@@ -613,6 +622,8 @@ def skip_turn(peer_id: int, user_id: int) -> str:
 
 
 def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
+    # Any pending physical roll belongs to the turn that just ended.
+    _clear_pending(peer_id)
     state = session.combat_state
     if state is None:
         return message
