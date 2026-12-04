@@ -384,6 +384,7 @@ def _spatial_ability_scores(page):
         label = _find_label_word(words, aliases, x_max=width * 0.40, y_max=page.get("height", 842) * 0.68)
         if label is None:
             continue
+        lx = (label["x0"] + label["x1"]) / 2
         ly = (label["y0"] + label["y1"]) / 2
         candidates = []
         for word in words:
@@ -392,14 +393,19 @@ def _spatial_ability_scores(page):
             token = word["text"].replace(" ", "")
             if not re.fullmatch(r"\d{1,2}", token):
                 continue
+            nx = (word["x0"] + word["x1"]) / 2
+            dx = abs(nx - lx)
+            if dx > max(width * 0.06, 25):
+                continue
             ny = (word["y0"] + word["y1"]) / 2
             # The modifier is printed immediately below the heading; the raw
-            # ability score sits lower in the same left-hand panel.
+            # score sits lower in the same column/panel.
             if not ly + 20 <= ny <= ly + 65:
                 continue
             number = int(token)
             if 1 <= number <= 30:
-                candidates.append((abs((ny - ly) - 38), number))
+                score = dx / max(width, 1) + abs((ny - ly) - 38) / max(float(page.get("height") or 842), 1)
+                candidates.append((score, number))
         if candidates:
             scores[ability] = min(candidates, key=lambda item: item[0])[1]
     return scores
