@@ -1,0 +1,470 @@
+import os
+import json
+import sqlite3
+import hashlib
+import fitz
+
+DB_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "campaign.db"
+)
+
+
+def connect():
+    return sqlite3.connect(DB_PATH)
+
+
+def init_characters():
+    with connect() as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS characters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                vk_user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                data TEXT NOT NULL,
+                pdf_hash TEXT NOT NULL,
+                active INTEGER DEFAULT 1,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS character_archive (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                character_id INTEGER NOT NULL,
+                vk_user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                data TEXT NOT NULL,
+                deleted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS pending_characters (
+                vk_user_id INTEGER PRIMARY KEY,
+                data TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS pending_deletions (
+                vk_user_id INTEGER PRIMARY KEY,
+                character_id INTEGER NOT NULL
+            )
+        """)
+
+
+def extract_pdf(path):
+    document = fitz.open(path)
+    text_parts = []
+    fields = {}
+
+    for page in document:
+        text_parts.append(page.get_text())
+        widgets = page.widgets()
+        if widgets:
+            for widget in widgets:
+                if widget.field_value not in (None, ""):
+                    fields[widget.field_name] = str(widget.field_value)
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(65536), b""):
+            digest.update(chunk)
+
+    return {
+        "text": "\n".join(text_parts),
+        "fields": fields,
+        "sha256": digest.hexdigest()
+    }
+
+
+def parse_character(pdf_data):
+    fields = pdf_data["fields"]
+    text = pdf_data["text"]
+
+    name = fields.get("text_1imkp", "").strip()
+    if not name:
+        name = "Неизвестный персонаж"
+
+    hp_value = fields.get("text_6agjh", "").strip()
+    ac_value = fields.get("text_9efgi", "").strip()
+    # An AC of 81 is not a valid D&D character AC. In the uploaded
+    # character data this value is the likely maximum HP; do not show it as AC.
+    max_hp = ""
+    armor_class = ac_value
+    try:
+        if ac_value and int(ac_value) > 30:
+            max_hp = ac_value
+            armor_class = ""
+    except ValueError:
+        pass
+
+    return {
+        "name": name,
+        "background": fields.get("text_2qgox", ""),
+        "race": fields.get("text_3bfkv", ""),
+        "level": fields.get("text_4deth", ""),
+        "hp": hp_value,
+        "max_hp": max_hp,
+        "armor_class": armor_class,
+        "strength": fields.get("text_23ewgq", ""),
+        "dexterity": fields.get("text_26ccgh", ""),
+        "constitution": fields.get("text_28owjh", ""),
+        "intelligence": fields.get("text_24rqar", ""),
+        "wisdom": fields.get("text_25blbj", ""),
+        "charisma": fields.get("text_27jhio", ""),
+        "fields": fields,
+        "raw_text": text,
+        "pdf_hash": pdf_data["sha256"]
+    }
+
+
+def save_pending(vk_user_id, character):
+    with connect() as db:
+        db.execute(
+            """INSERT OR REPLACE INTO pending_characters (vk_user_id, data)
+               VALUES (?, ?)""",
+            (vk_user_id, json.dumps(character, ensure_ascii=False))
+        )
+
+
+def get_pending(vk_user_id):
+    with connect() as db:
+        row = db.execute(
+            "SELECT data FROM pending_characters WHERE vk_user_id = ?",
+            (vk_user_id,)
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def cancel_pending(vk_user_id):
+    with connect() as db:
+        db.execute(
+            "DELETE FROM pending_characters WHERE vk_user_id = ?",
+            (vk_user_id,)
+        )
+
+
+def save_character(vk_user_id, character):
+    with connect() as db:
+        duplicate = db.execute(
+            """SELECT id FROM characters
+               WHERE vk_user_id = ? AND pdf_hash = ? AND active = 1""",
+            (vk_user_id, character["pdf_hash"])
+        ).fetchone()
+
+        if duplicate:
+            return None, "Этот PDF уже импортирован."
+
+        cursor = db.execute(
+            """INSERT INTO characters (vk_user_id, name, data, pdf_hash)
+               VALUES (?, ?, ?, ?)""",
+            (
+                vk_user_id,
+                character["name"],
+                json.dumps(character, ensure_ascii=False),
+                character["pdf_hash"]
+            )
+        )
+        return cursor.lastrowid, "Персонаж сохранён."
+
+
+def list_characters(vk_user_id):
+    with connect() as db:
+        return db.execute(
+            """SELECT id, name FROM characters
+               WHERE vk_user_id = ? AND active = 1 ORDER BY id""",
+            (vk_user_id,)
+        ).fetchall()
+
+
+def get_character(vk_user_id, character_id):
+    with connect() as db:
+        row = db.execute(
+            """SELECT id, name, data FROM characters
+               WHERE id = ? AND vk_user_id = ? AND active = 1""",
+            (character_id, vk_user_id)
+        ).fetchone()
+    return row
+
+
+def request_delete(vk_user_id, character_id):
+    if not get_character(vk_user_id, character_id):
+        return False
+
+    with connect() as db:
+        db.execute(
+            """INSERT OR REPLACE INTO pending_deletions
+               (vk_user_id, character_id) VALUES (?, ?)""",
+            (vk_user_id, character_id)
+        )
+    return True
+
+
+def confirm_delete(vk_user_id):
+    with connect() as db:
+        row = db.execute(
+            """SELECT character_id FROM pending_deletions
+               WHERE vk_user_id = ?""",
+            (vk_user_id,)
+        ).fetchone()
+
+        if not row:
+            return None
+
+        character_id = row[0]
+        character = db.execute(
+            """SELECT id, name, data FROM characters
+               WHERE id = ? AND vk_user_id = ? AND active = 1""",
+            (character_id, vk_user_id)
+        ).fetchone()
+
+        if not character:
+            db.execute(
+                "DELETE FROM pending_deletions WHERE vk_user_id = ?",
+                (vk_user_id,)
+            )
+            return None
+
+        db.execute(
+            """INSERT INTO character_archive
+               (character_id, vk_user_id, name, data)
+               VALUES (?, ?, ?, ?)""",
+            (character[0], vk_user_id, character[1], character[2])
+        )
+        db.execute(
+            "UPDATE characters SET active = 0 WHERE id = ?",
+            (character_id,)
+        )
+        db.execute(
+            "DELETE FROM pending_deletions WHERE vk_user_id = ?",
+            (vk_user_id,)
+        )
+        return character[1]
+
+
+def init_active_characters():
+    with connect() as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS active_characters (
+                vk_user_id INTEGER PRIMARY KEY,
+                character_id INTEGER NOT NULL
+            )
+        """)
+
+
+def select_character(vk_user_id, character_id):
+    character = get_character(vk_user_id, character_id)
+    if not character:
+        return False
+
+    with connect() as db:
+        db.execute("""
+            INSERT OR REPLACE INTO active_characters
+            (vk_user_id, character_id) VALUES (?, ?)
+        """, (vk_user_id, character_id))
+
+    return True
+
+
+def get_active_character(vk_user_id):
+    with connect() as db:
+        row = db.execute("""
+            SELECT c.id, c.name, c.data
+            FROM active_characters a
+            JOIN characters c ON c.id = a.character_id
+            WHERE a.vk_user_id = ? AND c.active = 1
+        """, (vk_user_id,)).fetchone()
+
+    if not row:
+        return None
+
+    return {
+        "id": row[0],
+        "name": row[1],
+        "data": json.loads(row[2])
+    }
+
+
+
+def _parse_hp_value(value):
+    import re
+    value = str(value or "").strip()
+    match = re.search(r"(\d+)\s*(?:/|из)\s*(\d+)", value, re.I)
+    if match:
+        return int(match.group(1)), int(match.group(2))
+    match = re.search(r"\d+", value)
+    if match:
+        number = int(match.group(0))
+        return number, number
+    return None, None
+
+
+def get_game_state(character):
+    data = character["data"]
+    state = data.setdefault("game_state", {})
+    current, maximum = _parse_hp_value(data.get("hp"))
+    if "max_hp" not in state and maximum is not None:
+        state["max_hp"] = maximum
+    if "current_hp" not in state and current is not None:
+        state["current_hp"] = current
+    state.setdefault("extra_inventory", [])
+    return state
+
+
+def update_character_data(vk_user_id, character_id, mutate):
+    import json
+    with connect() as db:
+        row = db.execute(
+            "SELECT data FROM characters WHERE id = ? AND vk_user_id = ? AND active = 1",
+            (character_id, vk_user_id),
+        ).fetchone()
+        if not row:
+            return False, "Персонаж не найден."
+        data = json.loads(row[0])
+        mutate(data)
+        db.execute(
+            "UPDATE characters SET data = ? WHERE id = ? AND vk_user_id = ?",
+            (json.dumps(data, ensure_ascii=False), character_id, vk_user_id),
+        )
+        return True, data
+
+
+def set_current_hp(vk_user_id, character_id, value):
+    def mutate(data):
+        state = data.setdefault("game_state", {})
+        current, maximum = _parse_hp_value(data.get("hp"))
+        maximum = int(state.get("max_hp", maximum or 0))
+        if maximum <= 0:
+            raise ValueError("Максимум хитов не распознан. Укажи его: /персонаж хпмакс ЧИСЛО")
+        new_value = int(value)
+        if new_value < 0 or new_value > maximum:
+            raise ValueError(f"Хиты должны быть от 0 до {maximum}.")
+        state["max_hp"] = maximum
+        state["current_hp"] = new_value
+    try:
+        ok, result = update_character_data(vk_user_id, character_id, mutate)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, result
+    return True, f"Хиты обновлены: {result['game_state']['current_hp']}/{result['game_state']['max_hp']}."
+
+
+def set_max_hp(vk_user_id, character_id, value):
+    def mutate(data):
+        state = data.setdefault("game_state", {})
+        maximum = int(value)
+        if maximum < 1:
+            raise ValueError("Максимум хитов должен быть положительным числом.")
+        current, old_max = _parse_hp_value(data.get("hp"))
+        current = int(state.get("current_hp", current or maximum))
+        state["max_hp"] = maximum
+        state["current_hp"] = min(current, maximum)
+    try:
+        ok, result = update_character_data(vk_user_id, character_id, mutate)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, result
+    return True, f"Максимум хитов: {result['game_state']['max_hp']}. Текущие: {result['game_state']['current_hp']}."
+
+
+def change_gold(vk_user_id, character_id, amount, set_to=False):
+    def mutate(data):
+        state = data.setdefault("game_state", {})
+        if "gold" not in state and not set_to:
+            raise ValueError("Баланс золота ещё не задан. Сначала: /персонаж золото установить ЧИСЛО")
+        new_gold = int(amount) if set_to else int(state.get("gold", 0)) + int(amount)
+        if new_gold < 0:
+            raise ValueError("Недостаточно золота.")
+        state["gold"] = new_gold
+    try:
+        ok, result = update_character_data(vk_user_id, character_id, mutate)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, result
+    return True, f"Золото: {result['game_state']['gold']} зм."
+
+
+def change_inventory(vk_user_id, character_id, item, remove=False):
+    item = str(item).strip()
+    if not item or len(item) > 120:
+        return False, "Укажи название предмета (до 120 символов)."
+    def mutate(data):
+        state = data.setdefault("game_state", {})
+        items = state.setdefault("extra_inventory", [])
+        if remove:
+            match = next((x for x in items if x.casefold() == item.casefold()), None)
+            if match is None:
+                raise ValueError("Такого предмета нет в дополнительном инвентаре.")
+            items.remove(match)
+        else:
+            if any(x.casefold() == item.casefold() for x in items):
+                raise ValueError("Этот предмет уже есть в дополнительном инвентаре.")
+            items.append(item)
+    try:
+        ok, result = update_character_data(vk_user_id, character_id, mutate)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, result
+    return True, "Предмет удалён." if remove else f"Добавлено: {item}."
+
+
+def format_game_state(character):
+    state = get_game_state(character)
+    if "current_hp" in state and "max_hp" in state:
+        hp = f"{state['current_hp']}/{state['max_hp']}"
+    else:
+        hp = str(character["data"].get("hp") or "не распознаны")
+    gold = f"{state['gold']} зм." if "gold" in state else "не задано"
+    fields = character["data"].get("fields", {})
+    original = fields.get("textarea_260nudr", "не указано")
+    extra = ", ".join(state.get("extra_inventory", [])) or "нет"
+    return (
+        f"📜 {character['name']}\\n"
+        f"❤️ Хиты: {hp}\\n"
+        f"💰 Золото: {gold}\\n"
+        f"🎒 Снаряжение из PDF: {original}\\n"
+        f"➕ Дополнительный инвентарь: {extra}"
+    )
+
+
+def format_character(character):
+    data = character["data"]
+    fields = data.get("fields", {})
+
+    def value(key, fallback="не указано"):
+        return fields.get(key) or fallback
+
+    # Repair legacy imported records at display time too (no DB rewrite).
+    max_hp = data.get("max_hp")
+    armor_class = data.get("armor_class")
+    try:
+        if armor_class not in (None, "") and int(armor_class) > 30:
+            max_hp = max_hp or armor_class
+            armor_class = ""
+    except (TypeError, ValueError):
+        pass
+
+    return (
+        f"📜 ПЕРСОНАЖ: {character['name']}\n"
+        f"ID: {character['id']}\n\n"
+        f"Раса: {data.get('race') or 'не указана'}\n"
+        f"Класс: {value('text_2qgox_class')}\n"
+        f"Подкласс: {value('text_3bfkv_subclass')}\n"
+        f"Предыстория: {data.get('background') or 'не указана'}\n"
+        f"Уровень: {data.get('level') or 'не указан'}\n\n"
+        f"❤️ Хиты: {data.get('hp') or 'не указаны'}"
+        f"{('/' + str(max_hp)) if max_hp else ''}\n"
+        f"🛡 Класс защиты: {armor_class or 'не распознана — проверь PDF'}\n\n"
+        f"СИЛ: {data.get('strength') or '?'}\n"
+        f"ЛОВ: {data.get('dexterity') or '?'}\n"
+        f"ТЕЛ: {data.get('constitution') or '?'}\n"
+        f"ИНТ: {data.get('intelligence') or '?'}\n"
+        f"МДР: {data.get('wisdom') or '?'}\n"
+        f"ХАР: {data.get('charisma') or '?'}\n\n"
+        f"Языки: {fields.get('textarea_259fnwq', 'не указаны')}\n"
+        f"Снаряжение: {fields.get('textarea_260nudr', 'не указано')}\n"
+    )

@@ -1,0 +1,9 @@
+# VK bot frontend
+requests>=2.31.0
+python-dotenv>=1.0.1
+PyMuPDF>=1.24.0
+
+# RealmAI engine/runtime
+pydantic>=2.7,<3
+httpx>=0.27.0
+SQLAlchemy>=2.0.30
