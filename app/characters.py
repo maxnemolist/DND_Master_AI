@@ -386,10 +386,16 @@ def set_max_hp(vk_user_id, character_id, value):
 
 def change_gold(vk_user_id, character_id, amount, set_to=False):
     def mutate(data):
-        state = data.setdefault("game_state", {})
+        state = data.get("game_state")
+        if not isinstance(state, dict):
+            state = {}
+            data["game_state"] = state
         if "gold" not in state and not set_to:
             raise ValueError("Баланс золота ещё не задан. Сначала: /персонаж золото установить ЧИСЛО")
-        new_gold = int(amount) if set_to else int(state.get("gold", 0)) + int(amount)
+        try:
+            new_gold = int(amount) if set_to else int(state.get("gold", 0)) + int(amount)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Золото должно быть целым числом.") from exc
         if new_gold < 0:
             raise ValueError("Недостаточно золота.")
         state["gold"] = new_gold
@@ -407,8 +413,21 @@ def change_inventory(vk_user_id, character_id, item, remove=False):
     if not item or len(item) > 120:
         return False, "Укажи название предмета (до 120 символов)."
     def mutate(data):
-        state = data.setdefault("game_state", {})
-        items = state.setdefault("extra_inventory", [])
+        state = data.get("game_state")
+        if not isinstance(state, dict):
+            state = {}
+            data["game_state"] = state
+
+        raw_items = state.get("extra_inventory")
+        if not isinstance(raw_items, list):
+            raw_items = []
+        items = [
+            str(value).strip()
+            for value in raw_items
+            if value is not None and str(value).strip()
+        ]
+        state["extra_inventory"] = items
+
         if remove:
             match = next((x for x in items if x.casefold() == item.casefold()), None)
             if match is None:
