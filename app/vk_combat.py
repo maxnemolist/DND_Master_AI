@@ -38,7 +38,7 @@ from engine.combat import (
     resolve_attack_with_rolls,
     start_combat as engine_start_combat,
 )
-from engine.combat_entry import enter_combat
+from bot.combat_entry import enter_combat
 from engine.combat_trigger import (
     CombatTrigger,
     CombatTriggerKind,
