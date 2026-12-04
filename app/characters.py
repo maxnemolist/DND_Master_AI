@@ -53,17 +53,18 @@ def init_characters():
 
 
 def extract_pdf(path):
-    document = fitz.open(path)
     text_parts = []
     fields = {}
 
-    for page in document:
-        text_parts.append(page.get_text())
-        widgets = page.widgets()
-        if widgets:
-            for widget in widgets:
-                if widget.field_value not in (None, ""):
-                    fields[widget.field_name] = str(widget.field_value)
+    # Always close the PDF handle, including on malformed/encrypted PDFs.
+    with fitz.open(path) as document:
+        for page in document:
+            text_parts.append(page.get_text())
+            widgets = page.widgets()
+            if widgets:
+                for widget in widgets:
+                    if widget.field_value not in (None, ""):
+                        fields[widget.field_name] = str(widget.field_value)
 
     digest = hashlib.sha256()
     with open(path, "rb") as file:
