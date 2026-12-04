@@ -1,9 +1,10 @@
 """Regression tests for the VK adapter's D&D rules and action routing."""
 
 import unittest
+from unittest.mock import patch
 
 from app.realm_service import RealmVKService
-from main import resolve_skill_check
+from main import detect_required_check, resolve_skill_check
 
 
 class CombatRoutingTests(unittest.TestCase):
@@ -30,6 +31,17 @@ class SkillCheckTests(unittest.TestCase):
     def test_check_uses_total_against_dc(self):
         self.assertEqual(resolve_skill_check(12, 4, 15), (16, True))
         self.assertEqual(resolve_skill_check(8, 2, 15), (10, False))
+
+    def test_negated_search_does_not_request_a_check(self):
+        with patch("main.characters.get_active_character", return_value={"id": 7}):
+            self.assertIsNone(
+                detect_required_check(100, 200, "Я не осматриваю комнату.")
+            )
+
+    def test_search_request_selects_perception(self):
+        with patch("main.characters.get_active_character", return_value={"id": 7}):
+            result = detect_required_check(100, 200, "Я внимательно осматриваю комнату.")
+        self.assertEqual(result[0], "восприятие")
 
     def test_invalid_die_or_dc_is_rejected(self):
         with self.assertRaises(ValueError):
