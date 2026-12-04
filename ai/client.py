@@ -58,12 +58,17 @@ class AIClient:
             raise AIProviderUnavailableError(
                 "Не задан API-ключ VEGA. Добавь VEGA_API_KEY в локальный .env."
             )
+        # VEGA is reachable directly from the host, while the configured
+        # system HTTPS proxy may stall TLS handshakes to api.vega.chat.
+        # Bypass environment proxies for this provider client only; VK
+        # Long Poll and other requests keep their existing proxy behavior.
         self._client = httpx.Client(
             headers={
                 "Authorization": f"Bearer {self._api_key}",
                 "Content-Type": "application/json",
             },
             timeout=httpx.Timeout(timeout, connect=15.0),
+            trust_env=False,
         )
 
     def chat_text(self, model: str, messages: list[dict[str, Any]],
