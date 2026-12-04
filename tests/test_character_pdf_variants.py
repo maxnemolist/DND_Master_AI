@@ -196,6 +196,31 @@ class CharacterPDFVariantTests(unittest.TestCase):
         self.assertIn("Посох", card)
         self.assertIn("Поступь ветра", card)
 
+    def test_raster_three_column_ability_scores_are_not_mixed(self):
+        def w(x, y, text, width=8):
+            return {"x0": x, "y0": y, "x1": x + width, "y1": y + 8, "text": text}
+
+        words = [
+            w(51, 191, "сил"), w(55, 227, "20"),
+            w(115, 191, "лов"), w(120, 227, "12"),
+            w(181, 191, "тел"), w(184, 227, "17"),
+            w(52, 264, "инт"), w(55, 300, "10"),
+            w(116, 264, "муд"), w(120, 300, "11"),
+            w(181, 264, "хар"), w(184, 300, "8"),
+        ]
+        parsed = parse_character({
+            "sha256": "raster-abilities",
+            "text": "",
+            "fields": {},
+            "pages": [{"width": 595, "height": 842, "words": words}],
+        })
+        self.assertEqual(parsed["strength"], "20")
+        self.assertEqual(parsed["dexterity"], "12")
+        self.assertEqual(parsed["constitution"], "17")
+        self.assertEqual(parsed["intelligence"], "10")
+        self.assertEqual(parsed["wisdom"], "11")
+        self.assertEqual(parsed["charisma"], "8")
+
     def test_raster_ocr_text_extracts_class_skills_and_attacks(self):
         ocr = """
         Магнус
