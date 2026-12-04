@@ -302,13 +302,17 @@ def _parse_hp_value(value):
 
 def get_game_state(character):
     data = character["data"]
-    state = data.setdefault("game_state", {})
+    state = data.get("game_state")
+    if not isinstance(state, dict):
+        state = {}
+        data["game_state"] = state
     current, maximum = _parse_hp_value(data.get("hp"))
     if "max_hp" not in state and maximum is not None:
         state["max_hp"] = maximum
     if "current_hp" not in state and current is not None:
         state["current_hp"] = current
-    state.setdefault("extra_inventory", [])
+    if not isinstance(state.get("extra_inventory"), list):
+        state["extra_inventory"] = []
     return state
 
 
@@ -333,11 +337,16 @@ def update_character_data(vk_user_id, character_id, mutate):
 def set_current_hp(vk_user_id, character_id, value):
     def mutate(data):
         state = data.setdefault("game_state", {})
-        current, maximum = _parse_hp_value(data.get("hp"))
-        maximum = int(state.get("max_hp", maximum or 0))
+        if not isinstance(state, dict):
+            raise ValueError("Сохранённое состояние персонажа повреждено.")
+        _, parsed_maximum = _parse_hp_value(data.get("hp"))
+        try:
+            maximum = int(state.get("max_hp") or parsed_maximum or 0)
+            new_value = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Не удалось определить числовые значения хитов.") from exc
         if maximum <= 0:
             raise ValueError("Максимум хитов не распознан. Укажи его: /персонаж хпмакс ЧИСЛО")
-        new_value = int(value)
         if new_value < 0 or new_value > maximum:
             raise ValueError(f"Хиты должны быть от 0 до {maximum}.")
         state["max_hp"] = maximum
@@ -354,13 +363,18 @@ def set_current_hp(vk_user_id, character_id, value):
 def set_max_hp(vk_user_id, character_id, value):
     def mutate(data):
         state = data.setdefault("game_state", {})
-        maximum = int(value)
+        if not isinstance(state, dict):
+            raise ValueError("Сохранённое состояние персонажа повреждено.")
+        try:
+            maximum = int(value)
+            current_from_pdf, _ = _parse_hp_value(data.get("hp"))
+            current = int(state.get("current_hp") if state.get("current_hp") is not None else (current_from_pdf or maximum))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Не удалось определить числовые значения хитов.") from exc
         if maximum < 1:
             raise ValueError("Максимум хитов должен быть положительным числом.")
-        current, old_max = _parse_hp_value(data.get("hp"))
-        current = int(state.get("current_hp", current or maximum))
         state["max_hp"] = maximum
-        state["current_hp"] = min(current, maximum)
+        state["current_hp"] = min(max(current, 0), maximum)
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:
