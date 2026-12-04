@@ -117,6 +117,31 @@ SKILL_FIELDS = {
 }
 
 
+# Skill names are spoken in different grammatical cases by the DM.
+# These patterns cover the nominative labels in the sheet and common
+# Russian forms such as "проверка Восприятия" / "проверка Скрытности".
+SKILL_NAME_PATTERNS = {
+    "атлетика": r"\bатлетик(?:а|и|у|ой|е)\b",
+    "акробатика": r"\bакробатик(?:а|и|у|ой|е)\b",
+    "ловкость рук": r"\bловкост(?:ь|и|ью)\s+рук(?:и|ой)?\b",
+    "скрытность": r"\bскрытност(?:ь|и|ью)\b",
+    "восприятие": r"\bвосприяти(?:е|я|ю|ем|и)\b",
+    "выживание": r"\bвыживани(?:е|я|ю|ем|и)\b",
+    "медицина": r"\bмедицин(?:а|ы|у|ой|е)\b",
+    "проницательность": r"\bпроницательност(?:ь|и|ью)\b",
+    "уход за животными": r"\bуход\s+за\s+животн(?:ыми|ых|ым)\b",
+    "история": r"\bистори(?:я|и|ю|ей)\b",
+    "природа": r"\bприрод(?:а|ы|у|ой|е)\b",
+    "расследование": r"\bрасследовани(?:е|я|ю|ем|и)\b",
+    "религия": r"\bрелиги(?:я|и|ю|ей)\b",
+    "магия": r"\bмаги(?:я|и|ю|ей)\b",
+    "выступление": r"\bвыступлени(?:е|я|ю|ем|и)\b",
+    "запугивание": r"\bзапугивани(?:е|я|ю|ем|и)\b",
+    "обман": r"\bобман(?:а|у|ом|е)?\b",
+    "убеждение": r"\bубеждени(?:е|я|ю|ем|и)\b",
+}
+
+
 
 def init_pending_checks():
     import sqlite3
@@ -279,8 +304,11 @@ def detect_pending_check_from_answer(answer, active_character):
 
     normalized = answer.casefold().replace("ё", "е")
     for skill_key, (_, skill_name) in SKILL_FIELDS.items():
-        name = skill_name.casefold().replace("ё", "е")
-        if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", normalized):
+        pattern = SKILL_NAME_PATTERNS.get(
+            skill_key,
+            r"(?<!\w)" + re.escape(skill_name.casefold()) + r"(?!\w)",
+        )
+        if re.search(pattern, normalized, re.IGNORECASE):
             return (
                 skill_key,
                 dc,
@@ -862,7 +890,7 @@ def handle_character_command(user_id, peer_id, text):
 
 
 _PAYMENT_INTENT_RE = re.compile(
-    r"\b(?:покуп\w*|приобрет\w*|плачу|заплачу|платить|оплач\w*|продаю|продать|продам)\b"
+    r"\b(?:покуп\w*|куп\w*|приобрет\w*|заплачу|платить|оплач\w*|продаю|продать|продам)\b"
     r"|\b(?:отдаю|передаю)\b.{0,50}"
     r"\b(?:зм|золото|золотых|монет\w*|деньг\w*|серебро|серебряных\s+монет|медных\s+монет)\b",
     re.IGNORECASE,
@@ -874,7 +902,7 @@ def is_payment_intent(player_message):
     text = (player_message or "").casefold().replace("ё", "е")
     negated = re.search(
         r"\bне\s+(?:(?:буду|стану|хочу)\s+)?"
-        r"(?:покуп\w*|приобрет\w*|плат\w*|оплач\w*|прода\w*)\b",
+        r"(?:покуп\w*|куп\w*|приобрет\w*|плат\w*|оплач\w*|прода\w*)\b",
         text,
     )
     if negated:
