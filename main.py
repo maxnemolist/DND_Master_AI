@@ -193,6 +193,17 @@ def detect_required_check(user_id, peer_id, player_message):
 
     message = player_message.lower().replace("ё", "е")
 
+    # Do not request a roll when the player explicitly refuses or negates
+    # the search action (for example: "не осматриваю комнату").
+    negated_search = (
+        r"\bне\s+(?:(?:буду|стану|хочу)\s+)?"
+        r"(?:осматрива\w*|оглядыва\w*|вглядыва\w*|присматрива\w*|"
+        r"ищ\w*|иск\w*|отыскива\w*|выслежива\w*|обыскива\w*|"
+        r"проверя\w*|исследу\w*|изуча\w*|смотр\w*)"
+    )
+    if re.search(negated_search, message, re.IGNORECASE):
+        return None
+
     # Более конкретные намерения имеют приоритет над общим осмотром.
     checks = [
         (
