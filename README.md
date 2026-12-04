@@ -68,6 +68,19 @@ The default VK configuration uses `qwen3.5:4b` for interpretation, narration, me
 - `/факт добавить категория: описание` — add a confirmed fact
 - `/бросок 13` — submit a physical d20 result for an outstanding check
 
+## Character, wallet and trade commands
+
+- `/персонаж состояние` — view current HP, wallet balance and purchased items
+- `/персонаж хп ЧИСЛО` — set current HP
+- `/персонаж хпмакс ЧИСЛО` — set maximum HP
+- `/кошелёк` — view the wallet
+- `/кошелёк установить СУММА` — set the starting balance
+- `/торговля предложение NPC|предмет|цена` — create a pending offer
+- `/торговля список` — list pending offers
+- `/торговля купить ID` — buy an item, debit gold and add it to the purchased-items list
+
+Gold is held in one wallet table. On first access, an existing `game_state.gold` value is imported once if a wallet balance does not already exist. Character PDF data and the original `campaign.db` are preserved.
+
 ## Important scope boundary
 
 This is the first safe integration pass. RealmAI's current rules modules are an SRD/5e subset, not a complete D&D 2024 implementation. The project therefore uses its AI and exploration pipeline while combat/spell actions stay on the prior VK path. It does not silently convert incomplete PDF character data into mechanical character records, and it does not replace physical dice with bot-generated rolls.
