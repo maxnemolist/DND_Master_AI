@@ -81,7 +81,9 @@ def test_legacy_card_uses_original_ac_field_and_max_hp():
 
 
 def test_hp_commands_and_party_roster_use_live_hp_and_correct_ac(tmp_path, monkeypatch):
-    monkeypatch.setattr(characters, "DB_PATH", str(tmp_path / "campaign.db"))
+    db_path = str(tmp_path / "campaign.db")
+    monkeypatch.setattr(characters, "DB_PATH", db_path)
+    monkeypatch.setattr(party, "DB_PATH", db_path)
     characters.init_characters()
     characters.init_active_characters()
     party.init_party()
