@@ -10,6 +10,10 @@ from engine.character import (
     CharacterClass,
     Race,
     Size,
+    RACIAL_SIZE,
+    RACIAL_SPEED,
+    RACIAL_ABILITY_BONUSES,
+    RACIAL_FEATURES,
 )
 from engine.combat import (
     CombatSide,
@@ -114,6 +118,27 @@ class PhysicalCombatRollTests(unittest.TestCase):
             resolve_attack_with_rolls(
                 self.hero, self.goblin, self.weapon, [10], damage_roll_total=99,
             )
+
+
+
+class GiffRaceCompatibilityTests(unittest.TestCase):
+    def test_russian_and_english_giff_names_are_recognised(self) -> None:
+        self.assertEqual(
+            vk_combat._enum_from_alias("Гифф", vk_combat._RACE_ALIASES, "расу"),
+            Race.GIFF,
+        )
+        self.assertEqual(
+            vk_combat._enum_from_alias("Giff", vk_combat._RACE_ALIASES, "расу"),
+            Race.GIFF,
+        )
+
+    def test_giff_has_medium_size_and_30_foot_speed(self) -> None:
+        self.assertEqual(RACIAL_SIZE[Race.GIFF], Size.MEDIUM)
+        self.assertEqual(RACIAL_SPEED[Race.GIFF], 30)
+
+    def test_giff_does_not_receive_implicit_ability_score_changes(self) -> None:
+        self.assertEqual(RACIAL_ABILITY_BONUSES[Race.GIFF], {})
+        self.assertEqual(RACIAL_FEATURES[Race.GIFF], [])
 
 
 if __name__ == "__main__":
