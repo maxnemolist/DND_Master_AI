@@ -85,8 +85,9 @@ class AIClient:
         if response_format is not None:
             payload["response_format"] = response_format
 
-        request_timeout = (
-            httpx.Timeout(timeout, connect=15.0) if timeout is not None else None
+        request_timeout = httpx.Timeout(
+            timeout if timeout is not None else self.DEFAULT_TIMEOUT,
+            connect=15.0,
         )
         start = time.monotonic()
         try:
