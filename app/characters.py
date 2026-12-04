@@ -706,7 +706,7 @@ def _extract_character_header(fields, text, pages):
         if race:
             race_pattern = re.compile(
                 re.escape(race.split("(")[0].strip())
-                + r"(?:\\s*\\([^()]*\\))?\\s+([^\\n]+)",
+                + r"(?:\s*\([^()]*\))?\s+([^\n]+)",
                 re.IGNORECASE,
             )
             for line in (text or "").splitlines():
@@ -719,7 +719,7 @@ def _extract_character_header(fields, text, pages):
                     candidate = tokens[0].strip(",;:")
                     if _normalise_key(candidate) not in {
                         _normalise_key(item) for item in alignment_tokens
-                    } and not re.fullmatch(r"\\d+", candidate):
+                    } and not re.fullmatch(r"\d+", candidate):
                         background = candidate
                         break
 
@@ -730,7 +730,7 @@ def _extract_character_header(fields, text, pages):
                 match = re.search(
                     r"(?i)(?:монах|воин|плут|варвар|бард|жрец|друид|паладин|следопыт|"
                     r"чародей|колдун|волшебник|изобретатель)"
-                    r"[^\\n]*?\\)\\s*(?:уровень\\s*)?\\d{1,2}\\s+([а-яё-]{3,30})",
+                    r"[^\n]*?\)\s*(?:уровень\s*)?\d{1,2}\s+([а-яё-]{3,30})",
                     line,
                 )
                 if match:
