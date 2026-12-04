@@ -1,6 +1,7 @@
 """World Generator — creates dynamic locations using the LLM."""
 
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -30,7 +31,7 @@ class WorldGenerator:
     NPC hints) to produce varied, story-coherent locations.
     """
 
-    MODEL = "qwen3.5:9b"
+    MODEL = os.getenv("REALM_WORLD_MODEL", "qwen3.5:4b")
 
     NUM_PREDICT_CAP = 1536
     """Hard output-token cap for the location call.
