@@ -63,9 +63,12 @@ def load_provider_settings() -> dict[str, str]:
 
     provider = _clean_provider(stored.get("provider") or os.getenv("AI_PROVIDER"))
     defaults = PROVIDER_DEFAULTS[provider]
-    env_model = os.getenv("AI_MODEL") or os.getenv(
-        "VEGA_MODEL" if provider == "vega" else "OLLAMA_MODEL", ""
-    )
+    if provider == "vega":
+        env_model = os.getenv("AI_MODEL") or os.getenv("VEGA_MODEL", "")
+    elif provider == "ollama":
+        env_model = os.getenv("AI_MODEL") or os.getenv("OLLAMA_MODEL", "")
+    else:
+        env_model = os.getenv("AI_MODEL", "")
     model = str(stored.get("model") or env_model or defaults["model"]).strip()
     env_base_url = os.getenv("OLLAMA_HOST", "") if provider == "ollama" else ""
     base_url = str(stored.get("base_url") or env_base_url or defaults["base_url"]).strip().rstrip("/")
