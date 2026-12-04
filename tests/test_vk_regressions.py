@@ -71,25 +71,23 @@ class CommandParsingTests(unittest.TestCase):
         self.assertIsNone(parse_bounded_int("9" * 100, 0, 1000))
         self.assertIsNone(parse_bounded_int("1001", 0, 1000))
 
-    def test_documented_plus_seven_gold_command_is_accepted(self):
+    def test_player_cannot_change_gold_with_plus_seven(self):
         with (
-            patch.dict("os.environ", {"VK_MASTER_IDS": "100"}),
-            patch("main.characters.get_active_character", return_value={"id": 42, "name": "Герой"}),
-            patch("main.send_message"),
-            patch("app.economy.adjust_balance", return_value=(True, "Золото: 7 зм.")) as adjust,
+            patch("main.send_message") as send,
+            patch("app.economy.adjust_balance") as adjust,
         ):
             handle_character_command(100, 200, "/персонаж золото +7")
-        adjust.assert_called_once_with(100, 42, 7)
+        adjust.assert_not_called()
+        self.assertIn("бот-мастер", send.call_args.args[1])
 
-    def test_documented_minus_seven_gold_command_is_accepted(self):
+    def test_player_cannot_change_gold_with_minus_seven(self):
         with (
-            patch.dict("os.environ", {"VK_MASTER_IDS": "100"}),
-            patch("main.characters.get_active_character", return_value={"id": 42, "name": "Герой"}),
-            patch("main.send_message"),
-            patch("app.economy.adjust_balance", return_value=(True, "Золото: 7 зм.")) as adjust,
+            patch("main.send_message") as send,
+            patch("app.economy.adjust_balance") as adjust,
         ):
             handle_character_command(100, 200, "/персонаж золото -7")
-        adjust.assert_called_once_with(100, 42, -7)
+        adjust.assert_not_called()
+        self.assertIn("бот-мастер", send.call_args.args[1])
 
 
 class PaymentIntentTests(unittest.TestCase):
