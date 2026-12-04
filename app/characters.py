@@ -2,7 +2,13 @@ import os
 import json
 import sqlite3
 import hashlib
-import fitz
+
+# PyMuPDF 2.x recommends the `pymupdf` import. Keep compatibility with
+# environments that still expose only the historical `fitz` name.
+try:
+    import pymupdf as fitz
+except ImportError:  # pragma: no cover - older PyMuPDF releases
+    import fitz
 
 DB_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
