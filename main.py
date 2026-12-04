@@ -421,9 +421,11 @@ def ask_master(peer_id, user_id, player_message):
     # adapter is complete, so internal RNG cannot replace physical rolls.
     party_context = party.format_party_context(peer_id)
 
+    realm_service = None
     try:
         from app.realm_service import get_service
-        realm_answer = get_service().process(
+        realm_service = get_service()
+        realm_answer = realm_service.process(
             peer_id=peer_id,
             user_id=user_id,
             player_message=player_message,
@@ -481,7 +483,18 @@ def ask_master(peer_id, user_id, player_message):
         timeout=180
     )
     response.raise_for_status()
-    return response.json().get("response", "").strip()
+    answer = response.json().get("response", "").strip()
+
+    # Legacy combat/spell turns do not pass through RealmAI's mechanics
+    # pipeline, but their text still belongs in the persistent campaign memory.
+    if realm_service is not None and answer:
+        realm_service.record_external_turn(
+            peer_id=peer_id,
+            player_input=player_message,
+            narration=answer,
+        )
+
+    return answer
 
 
 def find_pdf_attachment(message):
