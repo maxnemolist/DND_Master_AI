@@ -257,8 +257,21 @@ def extract_pdf(path):
                     # A second segmentation pass improves the dense ability-score
                     # columns of modern raster exports. It is only needed on page 1.
                     if page_index == 0:
-                        ocr_alt_text, _ = _tesseract_page(page, psm=4)
+                        ocr_alt_text, ocr_alt_words = _tesseract_page(
+                            page, psm=11, scale=3.0
+                        )
                         ocr_used = ocr_used or bool(ocr_alt_text)
+                        # PSM 11 is better at tiny ability-score bubbles. Merge
+                        # its coordinates with the block-oriented PSM 6 pass.
+                        for extra_word in ocr_alt_words:
+                            duplicate = any(
+                                word["text"].casefold() == extra_word["text"].casefold()
+                                and abs(word["x0"] - extra_word["x0"]) < 2
+                                and abs(word["y0"] - extra_word["y0"]) < 2
+                                for word in page_words
+                            )
+                            if not duplicate:
+                                page_words.append(extra_word)
                 else:
                     ocr_unavailable = True
 
@@ -365,13 +378,13 @@ def _spatial_ability_scores(page):
         "charisma": ("харизма", "хар"),
     }
     for ability, aliases in headings.items():
-        label = _find_label_word(words, aliases, x_max=width * 0.19, y_max=page.get("height", 842) * 0.68)
+        label = _find_label_word(words, aliases, x_max=width * 0.26, y_max=page.get("height", 842) * 0.68)
         if label is None:
             continue
         ly = (label["y0"] + label["y1"]) / 2
         candidates = []
         for word in words:
-            if word["x0"] > width * 0.19:
+            if word["x0"] > width * 0.235:
                 continue
             token = word["text"].replace(" ", "")
             if not re.fullmatch(r"\d{1,2}", token):
@@ -766,8 +779,10 @@ def _extract_character_header(fields, text, pages):
                 and not re.search(r"\\d", candidate)
                 and normalised not in {"имяперсонажа", "имя", "персонаж"}
             ):
-                name = candidate
-                break
+                tokens = re.findall(r"[А-ЯЁа-яё][А-ЯЁа-яё'-]{2,}", candidate)
+                if tokens:
+                    name = tokens[0]
+                    break
     if not name:
         name = "Неизвестный персонаж"
 
