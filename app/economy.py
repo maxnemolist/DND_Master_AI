@@ -11,6 +11,9 @@ from typing import Any
 from app.characters import DB_PATH, get_character
 
 
+MAX_BALANCE_GP = 2_147_483_647
+
+
 def connect() -> sqlite3.Connection:
     db = sqlite3.connect(DB_PATH, timeout=10)
     db.row_factory = sqlite3.Row
@@ -78,8 +81,12 @@ def get_balance(vk_user_id: int, character_id: int) -> int | None:
 
 
 def set_balance(vk_user_id: int, character_id: int, balance_gp: int) -> None:
-    if balance_gp < 0:
-        raise ValueError("Баланс не может быть отрицательным")
+    try:
+        balance_gp = int(balance_gp)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Баланс должен быть целым числом.") from exc
+    if not 0 <= balance_gp <= MAX_BALANCE_GP:
+        raise ValueError(f"Баланс должен быть от 0 до {MAX_BALANCE_GP} зм.")
     if not _owned_character(vk_user_id, character_id):
         raise ValueError("Персонаж не найден")
     with connect() as db:
@@ -109,7 +116,7 @@ def get_or_migrate_balance(vk_user_id: int, character_id: int) -> int | None:
         if legacy_gold is None:
             return None
         legacy_gold = int(legacy_gold)
-        if legacy_gold < 0:
+        if not 0 <= legacy_gold <= MAX_BALANCE_GP:
             return None
     except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
         return None
@@ -149,9 +156,15 @@ def adjust_balance(
         ).fetchone()
         if row is None:
             return False, "Баланс золота ещё не задан. Сначала установи его командой /кошелёк установить СУММА."
-        new_balance = int(row["balance_gp"]) + int(amount_gp)
+        try:
+            amount_gp = int(amount_gp)
+        except (TypeError, ValueError):
+            return False, "Сумма должна быть целым числом."
+        new_balance = int(row["balance_gp"]) + amount_gp
         if new_balance < 0:
             return False, "Недостаточно золота."
+        if new_balance > MAX_BALANCE_GP:
+            return False, f"Баланс не может превышать {MAX_BALANCE_GP} зм."
         db.execute(
             """UPDATE character_wallets
                SET balance_gp=?, updated_at=CURRENT_TIMESTAMP
@@ -167,8 +180,18 @@ def create_offer(
 ) -> int:
     if not _owned_character(vk_user_id, character_id):
         raise ValueError("Персонаж не найден")
-    if not npc_name.strip() or not item_name.strip() or price_gp <= 0:
-        raise ValueError("Нужны NPC, предмет и положительная цена")
+    try:
+        price_gp = int(price_gp)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Цена должна быть целым числом.") from exc
+    if (
+        not npc_name.strip()
+        or not item_name.strip()
+        or not 1 <= price_gp <= MAX_BALANCE_GP
+    ):
+        raise ValueError(
+            f"Нужны NPC, предмет и цена от 1 до {MAX_BALANCE_GP} зм."
+        )
     with connect() as db:
         cur = db.execute(
             """INSERT INTO trade_offers
