@@ -24,7 +24,7 @@ def init_sessions() -> None:
         )
 
 
-def start_session(peer_id: int, master_user_id: int) -> None:
+def start_session(peer_id: int, actor_user_id: int) -> None:
     init_sessions()
     now = datetime.now(timezone.utc).isoformat()
     with sqlite3.connect(DB_PATH) as db:
@@ -40,11 +40,11 @@ def start_session(peer_id: int, master_user_id: int) -> None:
                 ended_by=NULL,
                 ended_at=NULL
             """,
-            (int(peer_id), int(master_user_id), now),
+            (int(peer_id), int(actor_user_id), now),
         )
 
 
-def end_session(peer_id: int, master_user_id: int) -> bool:
+def end_session(peer_id: int, actor_user_id: int) -> bool:
     init_sessions()
     now = datetime.now(timezone.utc).isoformat()
     with sqlite3.connect(DB_PATH) as db:
@@ -54,7 +54,7 @@ def end_session(peer_id: int, master_user_id: int) -> bool:
             SET is_active=0, ended_by=?, ended_at=?
             WHERE peer_id=? AND is_active=1
             """,
-            (int(master_user_id), now, int(peer_id)),
+            (int(actor_user_id), now, int(peer_id)),
         )
         return cursor.rowcount > 0
 
