@@ -1194,6 +1194,14 @@ def apply_damage(
             combatant.is_alive = False
         return combatant
 
+    # Temporary hit points absorb damage before ordinary HP. They never stack.
+    absorbed = min(combatant.character.temporary_hp, damage)
+    combatant.character.temporary_hp -= absorbed
+    hp_damage = damage - absorbed
+    if hp_damage <= 0:
+        _on_damage_taken(combatant, damage)
+        return combatant
+
     # Massive damage kills instantly only when this hit drops a conscious
     # character to 0 HP and the excess damage is at least their max HP.
     if (
@@ -1203,14 +1211,6 @@ def apply_damage(
         combatant.character.hp = 0
         combatant.is_alive = False
         combatant.death_saves.failures = 3
-        return combatant
-
-    # Temporary hit points absorb damage before ordinary HP. They never stack.
-    absorbed = min(combatant.character.temporary_hp, damage)
-    combatant.character.temporary_hp -= absorbed
-    hp_damage = damage - absorbed
-    if hp_damage <= 0:
-        _on_damage_taken(combatant, damage)
         return combatant
 
     combatant.character.hp = max(0, combatant.character.hp - hp_damage)
