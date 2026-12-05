@@ -360,7 +360,15 @@ def _recover_declared_russian_move(
     from ai.entity_resolver import _match_candidates_v2
 
     matches = _match_candidates_v2(text, exits)
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches[0]
+    # A bare "I climb out / get out" can safely use the sole visible exit;
+    # with multiple exits we require the player to name the intended route.
+    if not matches and len(exits) == 1 and re.search(
+        r"\\b(?:вылезаю|выбираюсь|выхожу|покидаю)\\b", text, re.IGNORECASE,
+    ):
+        return exits[0]
+    return None
 
 
 def _recover_move_target(
