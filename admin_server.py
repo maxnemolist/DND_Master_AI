@@ -737,6 +737,120 @@ def _display_lines(value: object, *, limit: int = 80) -> list[str]:
     return raw[:limit]
 
 
+def _hit_dice_used_state(
+    data: dict[str, Any], state: dict[str, Any], sheet: dict[str, Any]
+) -> dict[str, int]:
+    candidates = [state.get("hit_dice_used"), sheet.get("hit_dice_used")]
+    export = data.get("dice20_export") if isinstance(data.get("dice20_export"), dict) else {}
+    export_character = export.get("character") if isinstance(export.get("character"), dict) else {}
+    runtime = export_character.get("runtimeState") if isinstance(export_character.get("runtimeState"), dict) else {}
+    candidates.append(runtime.get("hitDiceUsedPerClass"))
+    raw = next((item for item in candidates if isinstance(item, dict)), {})
+    return {
+        str(key): max(0, _dice20_int(value, 0) or 0)
+        for key, value in raw.items()
+    }
+
+
+def _legacy_hit_dice_from_class(data: dict[str, Any], sheet: dict[str, Any]) -> str:
+    raw = str(data.get("hit_dice") or sheet.get("hit_dice") or "").strip()
+    if raw:
+        return raw
+    class_id = sheet.get("class_id") or data.get("class_id")
+    class_name = data.get("class") or ""
+    export = data.get("dice20_export") if isinstance(data.get("dice20_export"), dict) else {}
+    character = export.get("character") if isinstance(export.get("character"), dict) else {}
+    class_data = character.get("class") if isinstance(character.get("class"), dict) else {}
+    die_size = _dice20_hit_die_size(class_id, class_name, class_data)
+    level = _dice20_int(data.get("level"), _dice20_int(sheet.get("level"), 0)) or 0
+    return f"{level}d{die_size}" if level > 0 and die_size else ""
+
+
+def _build_hit_dice_tracker(
+    data: dict[str, Any], state: dict[str, Any], sheet: dict[str, Any]
+) -> list[dict[str, Any]]:
+    hit_dice = _legacy_hit_dice_from_class(data, sheet)
+    match = re.fullmatch(r"\s*(\d+)\s*[dD]\s*(\d+)\s*", hit_dice)
+    if not match:
+        return []
+    total, die_size = int(match.group(1)), int(match.group(2))
+    if total < 1 or total > 20 or die_size not in {4, 6, 8, 10, 12, 20}:
+        return []
+    used_map = _hit_dice_used_state(data, state, sheet)
+    class_id = str(sheet.get("class_id") or data.get("class_id") or "").strip()
+    if not class_id:
+        export = data.get("dice20_export") if isinstance(data.get("dice20_export"), dict) else {}
+        character = export.get("character") if isinstance(export.get("character"), dict) else {}
+        class_data = character.get("class")
+        class_id = str(class_data.get("id") or "") if isinstance(class_data, dict) else str(class_data or "")
+    class_name = str(data.get("class") or "")
+    used = used_map.get(class_id, used_map.get(class_id.casefold(), 0))
+    used = min(total, max(0, used))
+    return [{
+        "class_id": class_id or "primary",
+        "class_name": class_name,
+        "die": f"d{die_size}",
+        "total": total,
+        "used": used,
+    }]
+
+
+def update_player_character_hit_dice(character_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist the number of spent Hit Dice for the character's primary class."""
+    path = Path(characters.DB_PATH)
+    if not path.exists():
+        raise ValueError("Файл campaign.db не найден.")
+    with sqlite3.connect(path) as db:
+        row = db.execute(
+            "SELECT data FROM characters WHERE id=? AND active=1",
+            (character_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Персонаж не найден или архивирован.")
+        try:
+            data = json.loads(row[0])
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Данные персонажа повреждены.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Данные персонажа имеют неверный формат.")
+        sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+        state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
+        tracker = _build_hit_dice_tracker(data, state, sheet)
+        if not tracker:
+            raise ValueError("Не удалось определить количество и размер костей хитов для этого класса.")
+        entry = tracker[0]
+        used = _int_value(payload.get("used"), "Использованные кости хитов", 0, entry["total"])
+        class_id = str(payload.get("class_id") or entry["class_id"])
+        if class_id != entry["class_id"]:
+            raise ValueError("Неизвестный класс в счётчике костей хитов.")
+        used_map = _hit_dice_used_state(data, state, sheet)
+        used_map[class_id] = used
+        state["hit_dice_used"] = used_map
+        data["game_state"] = state
+        sheet["hit_dice_used"] = used_map
+        data["dice20_sheet"] = sheet
+        export = data.get("dice20_export")
+        if isinstance(export, dict):
+            character = export.get("character")
+            if isinstance(character, dict):
+                runtime = character.get("runtimeState")
+                if not isinstance(runtime, dict):
+                    runtime = {}
+                    character["runtimeState"] = runtime
+                runtime["hitDiceUsedPerClass"] = used_map
+        db.execute(
+            "UPDATE characters SET data=? WHERE id=?",
+            (json.dumps(data, ensure_ascii=False), character_id),
+        )
+        db.commit()
+    return {
+        "ok": True,
+        "used": used,
+        "total": entry["total"],
+        "hit_dice": _legacy_hit_dice_from_class(data, sheet),
+    }
+
+
 def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
     """Return a normalized, read-only view of one imported VK character."""
     path = Path(characters.DB_PATH)
@@ -950,7 +1064,13 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "speed": first_value(data.get("speed"), characters._field_value(fields, "text_14lvnq", "скорость")),
         "proficiency_bonus": first_value(data.get("proficiency_bonus"), characters._field_value(fields, "бм", "бонус мастерства")),
         "passive_perception": first_value(data.get("passive_perception"), characters._field_value(fields, "text_16wgea", "пас.восприятие")),
-        "hit_dice": first_value(data.get("hit_dice"), characters._field_value(fields, "text_12kvai", "кости хитов", "hd1")),
+        "hit_dice": first_value(
+            data.get("hit_dice"),
+            dice20_sheet_data.get("hit_dice"),
+            characters._field_value(fields, "text_12kvai", "кости хитов", "hd1"),
+        ) or _legacy_hit_dice_from_class(data, dice20_sheet_data),
+        "hit_dice_used": _hit_dice_used_state(data, state, dice20_sheet_data),
+        "hit_dice_tracker": _build_hit_dice_tracker(data, state, dice20_sheet_data),
         "ability_scores": ability_scores,
         "skills": skills,
         "saving_throws": saving_throws,
@@ -1622,6 +1742,7 @@ def import_dice20_character(character_id: int, payload: object) -> dict[str, Any
             "speed": str(normalized["speed"]) if normalized["speed"] is not None else "",
             "proficiency_bonus": f"+{normalized['proficiency_bonus']}",
             "passive_perception": str(normalized["passive_perception"]),
+            "hit_dice": normalized["hit_dice"],
             "skills": {item["name"]: f"{item['bonus']:+d}" for item in normalized["skills"]},
             "saving_throws": normalized["saving_throws"],
             "attacks": normalized["attacks"],
@@ -2332,6 +2453,10 @@ class AdminHandler(BaseHTTPRequestHandler):
             elif re.fullmatch(r"/api/characters/\d+/import-dice20", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 result = import_dice20_character(character_id, self._read_dice20_json_upload())
+                self._json(200, result)
+            elif re.fullmatch(r"/api/characters/\d+/hit-dice", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                result = update_player_character_hit_dice(character_id, self._read_json())
                 self._json(200, result)
             elif path.startswith("/api/characters/"):
                 character_id = _int_value(path.rsplit("/", 1)[-1], "ID персонажа", 1, 2_147_483_647)
