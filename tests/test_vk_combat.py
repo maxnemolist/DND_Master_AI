@@ -1468,3 +1468,109 @@ class PersistentVKCombatKeyboardTests(unittest.TestCase):
         self.assertIn("🎲 Автобросок атаки", labels)
         self.assertIn("🛡 Защита", labels)
         self.assertIn("⚔️ Goblin", labels)
+
+
+class DeathSavingThrowRulesTests(unittest.TestCase):
+    def _downed_character(self, successes=0, failures=0):
+        from engine.combat import DeathSaves
+        from engine.conditions import ActiveCondition, ConditionType
+        hero, _ = make_combatant("Downed Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves(successes=successes, failures=failures)
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="damage"
+        ))
+        return hero
+
+    def _roll(self, raw, outcome):
+        return SimpleNamespace(rolls=[raw], outcome=outcome)
+
+    def test_natural_one_causes_two_death_save_failures(self) -> None:
+        from engine.combat import resolve_death_save
+        from engine.dice import RollOutcome
+        hero = self._downed_character(failures=1)
+        with patch("engine.combat.roll_check", return_value=self._roll(1, RollOutcome.CRITICAL_FAILURE)):
+            result = resolve_death_save(hero)
+        self.assertEqual(hero.death_saves.failures, 3)
+        self.assertFalse(hero.is_alive)
+        self.assertTrue(result.died)
+        self.assertEqual(result.total_failures, 3)
+
+    def test_natural_twenty_revives_at_one_hp_and_resets_saves(self) -> None:
+        from engine.combat import DeathSaves, resolve_death_save
+        from engine.conditions import ConditionType
+        from engine.dice import RollOutcome
+        hero = self._downed_character(successes=2, failures=2)
+        with patch("engine.combat.roll_check", return_value=self._roll(20, RollOutcome.CRITICAL_SUCCESS)):
+            result = resolve_death_save(hero)
+        self.assertEqual(hero.character.hp, 1)
+        self.assertEqual(hero.death_saves, DeathSaves())
+        self.assertFalse(any(
+            condition.condition_type == ConditionType.UNCONSCIOUS
+            for condition in hero.conditions
+        ))
+        self.assertTrue(result.revived)
+        self.assertTrue(hero.is_alive)
+
+    def test_third_success_stabilizes_without_reviving(self) -> None:
+        from engine.combat import resolve_death_save
+        from engine.dice import RollOutcome
+        hero = self._downed_character(successes=2)
+        with patch("engine.combat.roll_check", return_value=self._roll(10, RollOutcome.SUCCESS)):
+            result = resolve_death_save(hero)
+        self.assertEqual(hero.character.hp, 0)
+        self.assertEqual(hero.death_saves.successes, 3)
+        self.assertTrue(result.stabilized)
+        self.assertTrue(hero.is_alive)
+
+    def test_third_failure_kills_and_clears_concentration_effects(self) -> None:
+        from engine.character import Ability
+        from engine.combat import CombatState, resolve_death_save
+        from engine.conditions import ActiveCondition, ConditionType
+        from engine.dice import RollOutcome
+        from engine.spells import SpellcasterState
+
+        hero = self._downed_character(failures=2)
+        enemy, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        hero.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Hold Person"],
+            concentration_spell="Hold Person",
+        )
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.CONCENTRATING,
+            source="Hold Person",
+        ))
+        enemy.conditions.append(ActiveCondition(
+            condition_type=ConditionType.PARALYZED,
+            source="Hold Person",
+            concentration_owner=hero.name,
+            concentration_spell="Hold Person",
+        ))
+        state = CombatState(combatants=[hero, enemy], current_turn_index=0)
+        with patch("engine.combat.roll_check", return_value=self._roll(5, RollOutcome.FAILURE)):
+            result = resolve_death_save(hero, state)
+        self.assertTrue(result.died)
+        self.assertFalse(hero.is_alive)
+        self.assertIsNone(hero.spellcaster.concentration_spell)
+        self.assertFalse(any(
+            condition.condition_type == ConditionType.PARALYZED
+            for condition in enemy.conditions
+        ))
+
+    def test_advance_turn_rolls_down_character_save_and_natural_twenty_restores_turn(self) -> None:
+        from engine.combat import CombatState, advance_turn
+        from engine.dice import RollOutcome
+        hero = self._downed_character()
+        enemy, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(
+            combatants=[enemy, hero],
+            current_turn_index=0,
+            round_number=1,
+        )
+        with patch("engine.combat.roll_check", return_value=self._roll(20, RollOutcome.CRITICAL_SUCCESS)):
+            advance_turn(state)
+        self.assertEqual(state.current_turn_index, 1)
+        self.assertEqual(hero.character.hp, 1)
+        self.assertEqual(len(state.pending_death_saves), 1)
+        self.assertTrue(state.pending_death_saves[0].revived)
