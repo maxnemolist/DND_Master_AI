@@ -1017,6 +1017,107 @@ def handle_battle_command(user_id, peer_id, text):
     send_message(peer_id, "Неизвестная команда боя. Отправь /бой помощь.")
 
 
+_FREE_TEXT_ATTACK_RE = re.compile(
+    r"(?<!не\\s)\\b(?:атакую|нападаю\\s+на|бью|ударяю|стреляю\\s+в|"
+    r"наношу\\s+удар\\s+по|хочу\\s+атаковать|хочу\\s+ударить)\\s+"
+    r"(?:по\\s+)?(.+?)(?:[.!?,;]|$)",
+    re.IGNORECASE,
+)
+
+
+def resolve_free_text_attack_target(message, enemy_names):
+    """Resolve an explicitly declared attack only when its target is unambiguous."""
+    normalized = (message or "").strip().casefold().replace("ё", "е")
+    if re.search(r"\\bне\\s+(?:атакую|бью|ударяю|стреляю)\\b", normalized):
+        return "not_attack", None
+    match = _FREE_TEXT_ATTACK_RE.search(normalized)
+    if not match:
+        return "not_attack", None
+
+    requested = vk_combat._normalise_npc_reference(match.group(1))
+    enemies = [name for name in enemy_names if name]
+    if requested:
+        exact = [
+            name for name in enemies
+            if vk_combat._normalise_npc_reference(name) == requested
+        ]
+        if len(exact) == 1:
+            return "resolved", exact[0]
+        partial = [
+            name for name in enemies
+            if requested in vk_combat._normalise_npc_reference(name)
+            or vk_combat._normalise_npc_reference(name) in requested
+        ]
+        if len(partial) == 1:
+            return "resolved", partial[0]
+        if len(partial) > 1:
+            return "ambiguous", None
+
+    if len(enemies) == 1:
+        return "resolved", enemies[0]
+    return "ambiguous", None
+
+
+def handle_free_text_combat_action(user_id, peer_id, message):
+    """Route clear free-text attacks into the deterministic VK combat engine."""
+    if not re.search(
+        r"\\b(?:атакую|нападаю\\s+на|бью|ударяю|стреляю\\s+в|"
+        r"наношу\\s+удар\\s+по|хочу\\s+(?:атаковать|ударить))\\b",
+        (message or "").casefold().replace("ё", "е"),
+    ):
+        return False
+
+    if not vk_combat.is_combat_active(peer_id):
+        answer = (
+            "⚔️ Ты объявил атаку, но бой ещё не начат. "
+            "Сначала укажи противников: /бой начать ИМЯ_ПРОТИВНИКА. "
+            "Я не буду описывать попадание или урон без инициативы и броска."
+        )
+        save_history(peer_id, "assistant", answer)
+        send_message(peer_id, answer)
+        return True
+
+    try:
+        _, _, state = vk_combat._combat_state(peer_id)
+        enemies = [
+            combatant.name for combatant in state.combatants
+            if combatant.side == vk_combat.CombatSide.ENEMY and combatant.is_alive
+        ]
+        status, target = resolve_free_text_attack_target(message, enemies)
+        if status != "resolved":
+            answer = (
+                "Уточни цель атаки. Сейчас живые противники: "
+                + ", ".join(enemies)
+                + ". Используй /бой атака ИМЯ_ПРОТИВНИКА."
+            )
+            save_history(peer_id, "assistant", answer)
+            send_message(peer_id, answer)
+            return True
+
+        answer = vk_combat.prepare_attack(peer_id, user_id, target)
+        pending = vk_combat._get_pending(peer_id)
+        context = None
+        kind = None
+        if pending and pending[0] == int(user_id) and pending[1] == "attack":
+            kind = "attack"
+            context = {
+                "attacker": pending[2].get("attacker"),
+                "target": pending[2].get("target"),
+                "weapon": pending[2].get("weapon"),
+            }
+            answer += "\\nМожно бросить физический d20 или нажать кнопку цифрового броска."
+        save_history(peer_id, "assistant", answer)
+        send_message(
+            peer_id, answer,
+            keyboard=make_digital_roll_keyboard(kind, context) if kind else None,
+        )
+    except Exception as error:
+        answer = str(error)
+        save_history(peer_id, "assistant", answer)
+        send_message(peer_id, answer)
+    return True
+
+
 def ask_master(peer_id, user_id, player_message):
     if not vk_sessions.is_session_active(peer_id):
         # The AI bot is the only game master; the first player action opens the session.
@@ -1815,6 +1916,9 @@ def main():
                     continue
 
                 save_history(peer_id, "user", player_message)
+
+                if handle_free_text_combat_action(user_id, peer_id, player_message):
+                    continue
 
                 if is_payment_intent(player_message):
                     answer = (
