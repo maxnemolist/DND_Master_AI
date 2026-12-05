@@ -82,7 +82,10 @@ def build_scene_context(
         ],
     )
 
-    if combat_state is not None:
+    # A finalized encounter remains attached to the session for history and
+    # inspection. It must not leak into the next exploration scene: only an
+    # explicitly active encounter contributes combat context.
+    if combat_state is not None and combat_state.is_active:
         ctx.in_combat = True
         ctx.enemies_visible = [
             c.name

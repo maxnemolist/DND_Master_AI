@@ -5,6 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from ai.interpreter import _recover_declared_russian_move
+from app.characters import get_saving_throw_bonus
 from app.realm_service import (
     RealmVKService,
     _run_pipeline_locked,
@@ -12,7 +14,6 @@ from app.realm_service import (
     _handle_vk_scene_pickup,
     _build_vk_inventory,
 )
-from app.characters import get_saving_throw_bonus
 from main import (
     detect_pending_check_from_answer,
     detect_required_check,
@@ -28,6 +29,47 @@ from main import (
     make_navigation_keyboard,
     menu_command_from_message,
 )
+
+
+class RussianMovementIntentTests(unittest.TestCase):
+    def test_explicit_move_to_mine_matches_canonical_visible_exit(self):
+        scene = SimpleNamespace(visible_exits=["Заброшенный рудник Глор"])
+        self.assertEqual(
+            _recover_declared_russian_move("Я иду в заброшенный рудник", scene),
+            "Заброшенный рудник Глор",
+        )
+
+    def test_selecting_hatch_exit_matches_long_canonical_name(self):
+        scene = SimpleNamespace(
+            visible_exits=["Поиск выхода наружу через разбитый люк наверху"]
+        )
+        self.assertEqual(
+            _recover_declared_russian_move("Я выбираю выход через люк", scene),
+            "Поиск выхода наружу через разбитый люк наверху",
+        )
+
+    def test_bare_getting_out_uses_the_only_visible_exit(self):
+        scene = SimpleNamespace(
+            visible_exits=["Поиск выхода наружу через разбитый люк наверху"]
+        )
+        self.assertEqual(
+            _recover_declared_russian_move("Я вылезаю", scene),
+            "Поиск выхода наружу через разбитый люк наверху",
+        )
+
+    def test_vague_new_room_question_does_not_teleport_player(self):
+        scene = SimpleNamespace(visible_exits=["Заброшенный рудник Глор"])
+        self.assertIsNone(
+            _recover_declared_russian_move(
+                "Я оказываюсь в новой комнате, что я вижу", scene
+            )
+        )
+
+    def test_movement_without_a_matching_exit_is_not_guessed(self):
+        scene = SimpleNamespace(visible_exits=["Заброшенный рудник Глор"])
+        self.assertIsNone(
+            _recover_declared_russian_move("Я иду к старой башне", scene)
+        )
 
 
 class DigitalDiceButtonTests(unittest.TestCase):

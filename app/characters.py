@@ -834,6 +834,46 @@ def _parse_saving_throws(fields, pages):
     return result
 
 
+def _spatial_hp_pair(page):
+    """Read split current/max HP widgets beside a 'Максимум хитов' label."""
+    words = _page_words_to_dict(page.get("words"))
+    maximum_label = next(
+        (word for word in words if _normalise_key(word["text"]) == "максимум"),
+        None,
+    )
+    hits_label = next(
+        (
+            word for word in words
+            if _normalise_key(word["text"]) in {"хитов", "хиты", "хп"}
+            and maximum_label is not None
+            and abs(word["y0"] - maximum_label["y0"]) <= 8
+            and -35 <= word["x0"] - maximum_label["x1"] <= 45
+        ),
+        None,
+    )
+    if maximum_label is None or hits_label is None:
+        return None, None
+
+    lx = (maximum_label["x0"] + hits_label["x1"]) / 2
+    ly = (maximum_label["y0"] + maximum_label["y1"]) / 2
+    current_candidates = []
+    maximum_candidates = []
+    for word in words:
+        token = word["text"].replace(" ", "")
+        cx = (word["x0"] + word["x1"]) / 2
+        cy = (word["y0"] + word["y1"]) / 2
+        if cx < hits_label["x1"] - 2 or abs(cx - lx) > 115:
+            continue
+        if re.fullmatch(r"\\d{1,3}", token) and abs(cy - ly) <= 9:
+            current_candidates.append((abs(cx - lx), int(token)))
+        slash_match = re.fullmatch(r"/(\\d{1,3})", token)
+        if slash_match and 0 <= cy - ly <= 32:
+            maximum_candidates.append((abs(cx - lx) + abs((cy - ly) - 16), int(slash_match.group(1))))
+    current = min(current_candidates)[1] if current_candidates else None
+    maximum = min(maximum_candidates)[1] if maximum_candidates else None
+    return current, maximum
+
+
 def _extract_raster_stat_row(text):
     """Read the ordered stat strip used by raster exports of modern sheets."""
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
@@ -911,6 +951,9 @@ def parse_character(pdf_data):
     )
     abilities = _parse_ability_values(fields, pages)
     raster_ac, raster_max_hp = _extract_raster_stat_row(text)
+    spatial_current_hp, spatial_max_hp = (
+        _spatial_hp_pair(pages[0]) if pages else (None, None)
+    )
 
     armor_class = _integer(
         _field_value(fields, "text_6agjh", "armorclass", "ac", "кз", "кд",
@@ -932,13 +975,30 @@ def parse_character(pdf_data):
         if match:
             armor_class = int(match.group(1) or match.group(2))
 
-    # A slash field is the most reliable representation of current/max HP
-    # on flattened sheets (for example, "0 /26" on the Aternia template).
-    current_hp = None
-    max_hp = None
-    pair = re.search(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)", text)
-    if pair:
-        current_hp, max_hp = int(pair.group(1)), int(pair.group(2))
+    # HP slash pairs are common, but flattened PDFs may also contain
+    # fractions for spell slots or other resources before the HP field.
+    # Keep the first pair only as a fallback; explicit HP labels and widgets
+    # below take precedence.
+    current_hp = spatial_current_hp
+    max_hp = spatial_max_hp
+    labelled_pair = re.search(
+        r"(?:(\d{1,3})\s*/\s*(\d{1,3})\s*(?:тек\.?\s*)?(?:хп|хитов?)\b|"
+        r"\b(?:хп|хиты|hit\s*points)\s*[:=]?\s*(\d{1,3})\s*/\s*(\d{1,3}))",
+        text, re.IGNORECASE,
+    )
+    pairs = list(re.finditer(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)", text))
+    pair = pairs[0] if pairs else None
+    if pages and len(pairs) == 1:
+        spatial_labels = {
+            _normalise_key(word["text"])
+            for word in _page_words_to_dict(pages[0].get("words"))
+        }
+        if {"максимум", "хитов"}.issubset(spatial_labels):
+            # Some flattened exports split the HP label and its "0 /26"
+            # value into separate PDF words, so the text stream has no
+            # inline label. With exactly one slash pair it is unambiguous.
+            current_hp = int(pair.group(1))
+            max_hp = int(pair.group(2))
 
     current_widget = _field_value(
         fields, "currenthp", "текущий hp", "текущие хиты", "текущие hp",
@@ -975,6 +1035,29 @@ def parse_character(pdf_data):
         legacy_max = _integer(_field_value(fields, "text_9efgi"), minimum=1, maximum=999)
         if legacy_max is not None:
             max_hp = legacy_max
+
+    # Prefer an explicitly labelled HP pair. A generic slash pair is
+    # accepted only when its maximum agrees with the independently parsed
+    # maximum HP (or when no other maximum was available).
+    if labelled_pair:
+        # A labelled HP pair is stronger evidence than a nearby standalone
+        # number. Spatial PDF extraction can otherwise mistake AC (e.g. 15)
+        # for the maximum HP when the actual widget is flattened as "0 /26".
+        if labelled_pair.group(1) is not None:
+            labelled_current = int(labelled_pair.group(1))
+            labelled_maximum = int(labelled_pair.group(2))
+        else:
+            labelled_current = int(labelled_pair.group(3))
+            labelled_maximum = int(labelled_pair.group(4))
+        if current_hp is None:
+            current_hp = labelled_current
+        max_hp = labelled_maximum
+    if current_hp is None and pair:
+        pair_current, pair_max = int(pair.group(1)), int(pair.group(2))
+        if max_hp is None or pair_max == max_hp:
+            current_hp = pair_current
+            if max_hp is None:
+                max_hp = pair_max
 
     if current_hp is None:
         current_hp = max_hp

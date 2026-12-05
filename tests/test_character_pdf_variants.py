@@ -150,6 +150,16 @@ class CharacterPDFVariantTests(unittest.TestCase):
         self.assertEqual(parsed["attacks"][0]["attack_bonus"], "5")
 
 
+    def test_hp_parser_ignores_spell_slot_fraction_before_labeled_hp_pair(self):
+        parsed = parse_character({
+            "sha256": "hp-pair-priority",
+            "text": "Магнус\nЯчейки заклинаний 4/4\nХиты 23/81",
+            "fields": {},
+            "pages": [],
+        })
+        self.assertEqual(parsed["hp"], "23")
+        self.assertEqual(parsed["max_hp"], "81")
+
     def test_skill_bonus_lookup_uses_normalized_parsed_skills(self):
         character = {
             "data": {

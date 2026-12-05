@@ -52,6 +52,19 @@ class SceneInteractionTests(unittest.TestCase):
         self.assertEqual(resolved.status, "resolved")
         self.assertEqual(resolved.resolved_entity, "Стальная дверь")
 
+    def test_finalized_combat_is_not_exposed_as_active_scene_context(self) -> None:
+        location = self.make_door_location()
+        finalized_combat = SimpleNamespace(
+            is_active=False,
+            combatants=[],
+            round_number=4,
+            current_turn_index=0,
+        )
+        context = build_scene_context(location, {}, finalized_combat)
+        self.assertFalse(context.in_combat)
+        self.assertEqual(context.enemies_visible, [])
+        self.assertIsNone(context.combat_summary)
+
     def test_closed_door_blocks_move_until_opened(self) -> None:
         location = self.make_door_location()
         move = InterpretedAction(

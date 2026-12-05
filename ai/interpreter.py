@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 from ai.client import LLMParseError, OllamaClient
@@ -21,7 +22,12 @@ _ACTION_TYPES_BY_KEY: dict[str, ActionType] = {
 }
 
 _MAX_PENDING_INTENTS = 3
-"""Clamp défensif — le 4b ne doit jamais imposer plus de 3 intentions."""
+_RUSSIAN_MOVE_INTENT_RE = re.compile(
+    r"\b(?:иду|идем|идём|пойду|направляюсь|направляемся|двигаюсь|двигаемся|"
+    r"перехожу|переходим|вхожу|входим|выхожу|выходим|спускаюсь|поднимаюсь|"
+    r"возвращаюсь|следую|покидаю|вылезаю|выбираюсь|выбираю\s+(?:путь|дорогу|выход))\b",
+    re.IGNORECASE,
+)
 
 
 def _parse_pending_intents(raw: object) -> list[str]:
@@ -152,11 +158,29 @@ class Interpreter:
                 messages=messages,
             ) from exc
 
+        # Russian movement declarations are common in the VK frontend. A
+        # small local classifier is more reliable than asking the 4B model
+        # to distinguish a declared move from a question or improvisation.
+        # It only overrides the model when a clear movement verb AND exactly
+        # one visible exit match are present; vague "I appear in a new room"
+        # statements remain questions and never teleport the character.
+        if action.action_type != ActionType.MOVE:
+            recovered = _recover_declared_russian_move(player_text, scene_context)
+            if recovered is not None:
+                logger.info(
+                    "INTERPRET Russian move intent recovered raw=%r → %r (model_action=%s)",
+                    player_text, recovered, action.action_type.value,
+                )
+                action = action.model_copy(update={
+                    "action_type": ActionType.MOVE,
+                    "target_name": recovered,
+                    "confidence": max(action.confidence, 0.9),
+                })
+
         # Safety net — the 4B model sometimes classifies Move correctly but
         # drops the target_name. Recover by matching the raw input against
-        # the visible exits (and their aliases, passed through SceneContext
-        # via the resolver later). Falling through with target_name=None
-        # would trigger an in-character refusal and leave the player stuck.
+        # the visible exits. Falling through with target_name=None would
+        # trigger an in-character refusal and leave the player stuck.
         if action.action_type == ActionType.MOVE and not action.target_name:
             recovered = _recover_move_target(player_text, scene_context)
             if recovered is not None:
@@ -315,6 +339,33 @@ class Interpreter:
         lines.append(delimited_player_block(player_text))
 
         return "\n".join(lines)
+
+
+def _recover_declared_russian_move(
+    player_text: str, scene_context: SceneContext,
+) -> str | None:
+    """Return a unique visible destination for an explicit Russian move.
+
+    This deliberately does not infer movement from a location question or
+    from vague wording such as "I find myself in a new room".
+    """
+    text = (player_text or "").strip()
+    exits = list(getattr(scene_context, "visible_exits", []) or [])
+    if not text or not exits or not _RUSSIAN_MOVE_INTENT_RE.search(text):
+        return None
+
+    from ai.entity_resolver import _match_candidates_v2
+
+    matches = _match_candidates_v2(text, exits)
+    if len(matches) == 1:
+        return matches[0]
+    # A bare "I climb out / get out" can safely use the sole visible exit;
+    # with multiple exits we require the player to name the intended route.
+    if not matches and len(exits) == 1 and re.search(
+        r"\b(?:вылезаю|выбираюсь|выхожу|покидаю)\b", text, re.IGNORECASE,
+    ):
+        return exits[0]
+    return None
 
 
 def _recover_move_target(
