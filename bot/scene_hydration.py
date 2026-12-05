@@ -477,9 +477,23 @@ def describe_scene_for_narrator(
     if location is not None:
         lines.append(f"## Location\n{location.name}\n{location.description}")
 
-        all_exits = location.connections + location.unlocked_exits
+        from world.interactions import describe_interactables, get_blocked_exits, get_exit_blocker
+
+        all_exits = list(dict.fromkeys(location.connections + location.unlocked_exits))
         if all_exits:
             lines.append("## Exits\n" + ", ".join(all_exits))
+        blocked = [
+            f"- {name}: {get_exit_blocker(location, name)}"
+            for name in get_blocked_exits(location)
+        ]
+        if blocked:
+            lines.append("## Blocked exits\n" + "\n".join(blocked))
+
+        interactables = describe_interactables(location)
+        if interactables:
+            lines.append("## Interactive objects and current state\n" + "\n".join(
+                f"- {entry}" for entry in interactables
+            ))
 
         if location.items_available:
             item_lines = []
