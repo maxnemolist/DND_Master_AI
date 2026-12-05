@@ -151,6 +151,13 @@ class AIClient:
                 request_payload["max_tokens"] = token_limit
             if payload.get("format") is not None:
                 request_payload["response_format"] = {"type": "json_object"}
+            # VEGA routes some reasoning models through OpenRouter. When the
+            # application explicitly disables thinking, also disable upstream
+            # reasoning so it cannot consume the completion budget before the
+            # user-facing content is generated. Preserve provider defaults for
+            # calls that explicitly request thinking.
+            if provider == "vega" and not think:
+                request_payload["reasoning"] = {"effort": "none"}
             headers = {"Content-Type": "application/json"}
             api_key = get_provider_api_key(provider)
             if provider == "vega" and not api_key:
