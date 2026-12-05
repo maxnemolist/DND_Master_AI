@@ -981,7 +981,12 @@ def parse_character(pdf_data):
     # below take precedence.
     current_hp = spatial_current_hp
     max_hp = spatial_max_hp
-    pairs = list(re.finditer(r"(?<!\\d)(\\d{1,3})\\s*/\\s*(\\d{1,3})(?!\\d)", text))
+    labelled_pair = re.search(
+        r"(?:(\d{1,3})\s*/\s*(\d{1,3})\s*(?:тек\.?\s*)?(?:хп|хитов?)\b|"
+        r"\b(?:хп|хиты|hit\s*points)\s*[:=]?\s*(\d{1,3})\s*/\s*(\d{1,3}))",
+        text, re.IGNORECASE,
+    )
+    pairs = list(re.finditer(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)", text))
     pair = pairs[0] if pairs else None
     if pages and len(pairs) == 1:
         spatial_labels = {
@@ -994,11 +999,6 @@ def parse_character(pdf_data):
             # inline label. With exactly one slash pair it is unambiguous.
             current_hp = int(pair.group(1))
             max_hp = int(pair.group(2))
-        r"(?:(\d{1,3})\s*/\s*(\d{1,3})\s*(?:тек\.?\s*)?(?:хп|хитов?)\b|"
-        r"\b(?:хп|хиты|hit\s*points)\s*[:=]?\s*(\d{1,3})\s*/\s*(\d{1,3}))",
-        text, re.IGNORECASE,
-    )
-    pair = re.search(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)", text)
 
     current_widget = _field_value(
         fields, "currenthp", "текущий hp", "текущие хиты", "текущие hp",
