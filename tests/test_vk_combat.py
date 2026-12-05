@@ -217,5 +217,43 @@ class GiffRaceCompatibilityTests(unittest.TestCase):
         self.assertEqual(RACIAL_FEATURES[Race.GIFF], [])
 
 
+
+class DownedDamageRegressionTests(unittest.TestCase):
+    def test_damage_at_zero_hp_adds_failure_without_resetting_saves(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves(successes=1, failures=1)
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+
+        apply_damage(hero, 3)
+
+        self.assertEqual(hero.character.hp, 0)
+        self.assertEqual(hero.death_saves.successes, 1)
+        self.assertEqual(hero.death_saves.failures, 2)
+        self.assertTrue(hero.is_alive)
+
+    def test_third_damage_failure_at_zero_hp_kills_player(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves(successes=0, failures=2)
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+
+        apply_damage(hero, 1)
+
+        self.assertEqual(hero.death_saves.failures, 3)
+        self.assertFalse(hero.is_alive)
+        self.assertEqual(hero.character.hp, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
