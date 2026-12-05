@@ -554,6 +554,20 @@ def _extract_skills_from_text(text):
 
 def _extract_saves_from_text(text):
     result = {}
+    source = text or ""
+    section = re.search(
+        r"(?is)(?:спасброски|saving\s+throws)(.{0,900})",
+        source,
+    )
+    if not section:
+        return result
+    block = section.group(1)
+    next_section = re.search(
+        r"(?i)\b(?:навыки|умения|атаки|снаряжение|equipment|skills|features)\b",
+        block,
+    )
+    if next_section:
+        block = block[:next_section.start()]
     abilities = {
         "сила": ("сила", "сил"),
         "ловкость": ("ловкость", "лов"),
@@ -562,7 +576,6 @@ def _extract_saves_from_text(text):
         "мудрость": ("мудрость", "муд"),
         "харизма": ("харизма", "хар"),
     }
-    source = text or ""
     for ability, aliases in abilities.items():
         for alias in aliases:
             escaped = re.escape(alias)
@@ -571,7 +584,7 @@ def _extract_saves_from_text(text):
                 rf"(?<![а-яa-z])([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)[^\n]{{0,20}}?{escaped}(?![а-яa-z])",
             )
             for pattern in patterns:
-                match = re.search(pattern, source, re.IGNORECASE)
+                match = re.search(pattern, block, re.IGNORECASE)
                 if match:
                     result[ability] = match.group(1).replace(" ", "")
                     break
