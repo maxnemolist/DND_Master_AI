@@ -1574,3 +1574,19 @@ class DeathSavingThrowRulesTests(unittest.TestCase):
         self.assertEqual(hero.character.hp, 1)
         self.assertEqual(len(state.pending_death_saves), 1)
         self.assertTrue(state.pending_death_saves[0].revived)
+
+
+class SpellDurationCatalogTests(unittest.TestCase):
+    def test_one_hour_spells_use_six_hundred_combat_rounds(self) -> None:
+        from engine.spells import SPELL_CATALOG
+
+        # Combat durations are tracked in six-second rounds: one hour is 600 rounds.
+        self.assertEqual(SPELL_CATALOG["Light"].duration_rounds, 600)
+        self.assertEqual(SPELL_CATALOG["Hunter's Mark"].duration_rounds, 600)
+
+    def test_one_minute_spells_remain_ten_combat_rounds(self) -> None:
+        from engine.spells import SPELL_CATALOG
+
+        self.assertEqual(SPELL_CATALOG["Guidance"].duration_rounds, 10)
+        self.assertEqual(SPELL_CATALOG["Bless"].duration_rounds, 10)
+        self.assertEqual(SPELL_CATALOG["Hold Person"].duration_rounds, 10)
