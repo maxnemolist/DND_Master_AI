@@ -1656,6 +1656,41 @@ def get_skill_bonus(character, skill_key):
     return _integer(value, minimum=-99, maximum=999)
 
 
+def get_saving_throw_bonus(character, ability_key):
+    """Return an explicitly recorded saving-throw bonus for one ability.
+
+    The character sheet stores saving throws separately from skill bonuses.
+    Never infer proficiency from class or guess a bonus when the sheet has
+    no parsed value.
+    """
+    data = character.get("data", character) if isinstance(character, dict) else {}
+    aliases = {
+        "strength": {"strength", "str", "сил", "сила"},
+        "dexterity": {"dexterity", "dex", "dexteritysave", "лов", "ловкость"},
+        "constitution": {"constitution", "con", "тел", "телосложение"},
+        "intelligence": {"intelligence", "int", "инт", "интеллект"},
+        "wisdom": {"wisdom", "wis", "муд", "мудрость"},
+        "charisma": {"charisma", "cha", "хар", "харизма"},
+    }
+    wanted = aliases.get(str(ability_key or "").casefold())
+    if not wanted:
+        return None
+
+    saves = data.get("saving_throws")
+    if isinstance(saves, dict):
+        for stored_key, raw_value in saves.items():
+            if _normalise_key(stored_key) in wanted:
+                return _integer(raw_value, minimum=-99, maximum=999)
+
+    # Legacy PDF character cards may have the six save fields only inside
+    # their original fillable-form field map.
+    parsed = _extract_saves_from_fields(data.get("fields") or {})
+    for stored_key, raw_value in parsed.items():
+        if _normalise_key(stored_key) in wanted:
+            return _integer(raw_value, minimum=-99, maximum=999)
+    return None
+
+
 def format_character(character):
     data = character["data"]
     fields = data.get("fields") or {}
