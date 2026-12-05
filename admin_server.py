@@ -429,7 +429,7 @@ function renderSheetSection(){
     const entry=(c.hit_dice_tracker||[]).find(item=>item.class_id===button.dataset.hitDiceClass);
     if(!entry)return;
     const index=Number(button.dataset.hitDiceIndex);
-    const nextUsed=index<entry.used?index:index+1;
+    const nextUsed=index<entry.used?entry.used-1:entry.used+1;
     button.disabled=true;
     try{
      await api('/api/characters/'+c.id+'/hit-dice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({class_id:entry.class_id,used:nextUsed})});
