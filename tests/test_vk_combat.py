@@ -1,6 +1,8 @@
 """Tests for physical-dice combat resolution exposed to the VK adapter."""
 
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 from app import vk_combat  # noqa: F401 — ensure the VK adapter imports in CI
 
@@ -373,6 +375,69 @@ class DamageDefenseRegressionTests(unittest.TestCase):
         grant_temporary_hp(hero, 3)
         self.assertEqual(hero.character.temporary_hp, 7)
 
+
+
+class VKCharacterStateHydrationTests(unittest.TestCase):
+    def test_player_builder_loads_temporary_hp_and_racial_resistance(self) -> None:
+        member = {
+            "id": 7,
+            "user_id": 42,
+            "name": "Tiefling",
+            "data": {
+                "race": "tiefling",
+                "class": "fighter",
+                "level": "1",
+                "strength": "16",
+                "dexterity": "12",
+                "constitution": "14",
+                "intelligence": "10",
+                "wisdom": "10",
+                "charisma": "10",
+                "hp": "20",
+                "max_hp": "20",
+                "armor_class": "15",
+            },
+        }
+        with patch.object(vk_combat.characters, "get_game_state", return_value={
+            "current_hp": 20, "max_hp": 20, "temporary_hp": 6,
+        }), patch.object(vk_combat.characters, "update_character_data"):
+            character, _, _, _ = vk_combat._build_player_character(member)
+
+        self.assertEqual(character.temporary_hp, 6)
+        self.assertIn(
+            "fire",
+            [
+                str(effect.value).casefold()
+                for feature in character.features
+                for effect in feature.effects
+                if effect.effect_type == "damage_resistance"
+            ],
+        )
+
+    def test_sync_player_hp_persists_temporary_hp(self) -> None:
+        member = {"id": 7, "user_id": 42, "name": "Hero"}
+        combatant = SimpleNamespace(
+            side=CombatSide.PLAYER,
+            name="Hero",
+            character=SimpleNamespace(hp=12, max_hp=20, temporary_hp=4),
+        )
+        session = SimpleNamespace(
+            combat_state=SimpleNamespace(combatants=[combatant])
+        )
+        stored = {"game_state": {}}
+
+        def update_character_data(user_id, character_id, mutate):
+            mutate(stored)
+
+        with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
+            vk_combat.characters, "update_character_data",
+            side_effect=update_character_data,
+        ):
+            vk_combat._sync_player_hp(100, session)
+
+        self.assertEqual(stored["game_state"]["current_hp"], 12)
+        self.assertEqual(stored["game_state"]["max_hp"], 20)
+        self.assertEqual(stored["game_state"]["temporary_hp"], 4)
 
 if __name__ == "__main__":
     unittest.main()
