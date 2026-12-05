@@ -1,0 +1,25 @@
+name: VK campaign regression checks
+
+on:
+  push:
+    branches:
+      - main
+      - feature/vk-new-campaign-continuity
+  pull_request:
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest PyMuPDF requests python-dotenv sqlalchemy pydantic httpx
+      - name: Compile project
+        run: python -m compileall -q main.py app ai bot db engine memory world
+      - name: Run campaign regression tests
+        run: python -m pytest -q tests/test_vk_new_campaign.py

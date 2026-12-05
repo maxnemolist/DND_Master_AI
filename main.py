@@ -767,15 +767,63 @@ def save_history(peer_id, role, content):
         )
 
 
+def start_new_history_epoch(peer_id):
+    """Preserve old chat messages but exclude them from the new campaign context."""
+    import sqlite3
+    with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                peer_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS peer_history_epochs (
+                peer_id INTEGER PRIMARY KEY,
+                first_message_id INTEGER NOT NULL
+            )
+        """)
+        db.execute(
+            "INSERT OR REPLACE INTO peer_history_epochs(peer_id, first_message_id) "
+            "SELECT ?, COALESCE(MAX(id), 0) + 1 FROM messages WHERE peer_id = ?",
+            (peer_id, peer_id),
+        )
+
+
 def get_history(peer_id, limit=16):
     import sqlite3
     with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS peer_history_epochs (
+                peer_id INTEGER PRIMARY KEY,
+                first_message_id INTEGER NOT NULL
+            )
+        """)
+        epoch = db.execute(
+            "SELECT first_message_id FROM peer_history_epochs WHERE peer_id = ?",
+            (peer_id,),
+        ).fetchone()
+        first_id = int(epoch[0]) if epoch else 0
         rows = db.execute(
             """SELECT role, content FROM messages
-               WHERE peer_id = ? ORDER BY id DESC LIMIT ?""",
-            (peer_id, limit)
+               WHERE peer_id = ? AND id >= ? ORDER BY id DESC LIMIT ?""",
+            (peer_id, first_id, limit)
         ).fetchall()
     return list(reversed(rows))
+
+
+def is_new_adventure_request(message):
+    normalized = (message or "").strip().lower().replace("ё", "е")
+    if re.match(r"^(?:новая игра|новое приключение|новая кампания)(?:\s|:|$)", normalized):
+        return True
+    return bool(re.search(
+        r"\b(?:начинаем|начать|создаем|создать|запускаем|запустить)\s+"
+        r"(?:новое приключение|новую кампанию|новую игру)\b",
+        normalized,
+    ))
 
 
 
@@ -1746,6 +1794,26 @@ def main():
                     continue
 
                 player_message = parts[1].strip()
+
+                if is_new_adventure_request(player_message):
+                    start_new_history_epoch(peer_id)
+                    world.get_world_facts(peer_id)  # migrate legacy journal rows first
+                    world.start_new_campaign_facts(peer_id)
+                    try:
+                        from app.realm_service import get_service
+                        answer = get_service().start_new_campaign(
+                            peer_id=peer_id,
+                            opening_prompt=player_message,
+                            party_context=party.format_party_context(peer_id),
+                        )
+                    except Exception as error:
+                        print(f"Ошибка запуска новой кампании: {error}")
+                        answer = "Не удалось запустить новую кампанию. Проверь журнал ошибок и доступность модели."
+                    save_history(peer_id, "user", player_message)
+                    save_history(peer_id, "assistant", answer)
+                    send_message(peer_id, answer)
+                    continue
+
                 save_history(peer_id, "user", player_message)
 
                 if is_payment_intent(player_message):

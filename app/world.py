@@ -56,15 +56,42 @@ def add_world_fact(category: str, fact: str, peer_id: int = 0) -> int:
         return int(cursor.lastrowid)
 
 
+def start_new_campaign_facts(peer_id: int) -> None:
+    """Start a fresh journal view without deleting the previous campaign facts."""
+    with sqlite3.connect(DB_PATH) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS world_fact_offsets (
+                peer_id INTEGER PRIMARY KEY,
+                first_fact_id INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        db.execute(
+            "INSERT OR REPLACE INTO world_fact_offsets(peer_id, first_fact_id) "
+            "SELECT ?, COALESCE(MAX(id), 0) + 1 FROM world_facts WHERE peer_id = ?",
+            (peer_id, peer_id),
+        )
+
+
 def get_world_facts(peer_id: int = 0) -> str:
     with sqlite3.connect(DB_PATH) as db:
         _claim_legacy_facts(db, peer_id)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS world_fact_offsets (
+                peer_id INTEGER PRIMARY KEY,
+                first_fact_id INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        offset = db.execute(
+            "SELECT first_fact_id FROM world_fact_offsets WHERE peer_id = ?",
+            (peer_id,),
+        ).fetchone()
+        first_fact_id = int(offset[0]) if offset else 0
         rows = db.execute(
             """SELECT id, category, fact
                FROM world_facts
-               WHERE peer_id = ?
+               WHERE peer_id = ? AND id >= ?
                ORDER BY id""",
-            (peer_id,),
+            (peer_id, first_fact_id),
         ).fetchall()
 
     if not rows:
