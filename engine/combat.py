@@ -1273,6 +1273,15 @@ def _on_damage_taken(combatant: Combatant, damage: int) -> None:
         drop_concentration(combatant)
 
 
+def grant_temporary_hp(combatant: Combatant, amount: int) -> Combatant:
+    """Grant temporary HP using the 5e rule: keep the higher current/new value."""
+    if amount > 0:
+        combatant.character.temporary_hp = max(
+            combatant.character.temporary_hp, amount
+        )
+    return combatant
+
+
 def apply_healing(combatant: Combatant, healing: int) -> Combatant:
     """Add healing to HP, capped at max_hp.
 
