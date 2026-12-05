@@ -776,11 +776,21 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         }
         for skill, ability in skill_abilities.items()
     ]
-    # get_skill_bonus accepts canonical lower-case Russian names.
+    # Dice20 records proficiency explicitly; surface it separately from the
+    # already-computed numeric bonus so the sheet can display proficiency dots.
+    dice20_sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+    dice20_skills = {
+        str(item.get("name")): item
+        for item in dice20_sheet.get("skills", [])
+        if isinstance(item, dict) and item.get("name")
+    }
     for entry in skills:
-        if entry["bonus"] is None:
-            continue
-        entry["bonus"] = int(entry["bonus"])
+        if entry["bonus"] is not None:
+            entry["bonus"] = int(entry["bonus"])
+        raw_skill = dice20_skills.get(entry["name"])
+        if raw_skill:
+            entry["proficient"] = bool(raw_skill.get("proficient"))
+            entry["expertise"] = bool(raw_skill.get("expertise"))
 
     raw_saves = data.get("saving_throws") if isinstance(data.get("saving_throws"), dict) else {}
     saving_throws = []
@@ -823,6 +833,9 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
                 "name": str(resource_name),
                 "current": current,
                 "max": maximum,
+                "used": number(resource.get("used")) if isinstance(resource, dict) else None,
+                "restore_on": str(resource.get("restore_on") or "") if isinstance(resource, dict) else "",
+                "display_as": str(resource.get("display_as") or "") if isinstance(resource, dict) else "",
                 "description": str(resource.get("description") or "") if isinstance(resource, dict) else "",
             })
     elif isinstance(raw_resources, list):
@@ -832,6 +845,9 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
                     "name": str(resource.get("name") or "Ресурс"),
                     "current": number(first_value(resource.get("current"), resource.get("remaining"))),
                     "max": number(first_value(resource.get("max"), resource.get("maximum"))),
+                    "used": number(resource.get("used")),
+                    "restore_on": str(resource.get("restore_on") or ""),
+                    "display_as": str(resource.get("display_as") or ""),
                     "description": str(resource.get("description") or ""),
                 })
 
@@ -855,6 +871,7 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "experience": number(data.get("experience")),
         "hp": current_hp or 0,
         "max_hp": max_hp or 0,
+        "temp_hp": number(state.get("temp_hp"), 0) or 0,
         "ac": number(data.get("armor_class")),
         "initiative": first_value(data.get("initiative"), characters._field_value(fields, "text_13wrft", "иниц", "инициатива")),
         "speed": first_value(data.get("speed"), characters._field_value(fields, "text_14lvnq", "скорость")),
