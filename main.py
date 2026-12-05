@@ -1804,7 +1804,16 @@ def main():
     party.init_party()
     print("D&D Master запущен. PDF/Dice20 JSON-импорт, персонажи и учёт торговли подключены.")
 
-    lp = get_longpoll()
+    # VK may be temporarily unavailable during process startup. Keep the
+    # bot alive and retry obtaining a Long Poll server instead of exiting.
+    while True:
+        try:
+            lp = get_longpoll()
+            break
+        except (requests.RequestException, RuntimeError) as error:
+            print(f"Не удалось получить VK Long Poll при запуске: {error}")
+            time.sleep(5)
+
     server, key, ts = lp["server"], lp["key"], lp["ts"]
 
     while True:
