@@ -83,6 +83,78 @@ hr{border:0;border-top:1px solid var(--line);margin:18px 0}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px solid var(--line);padding:12px;border-radius:8px;max-height:300px;overflow:auto}
 .pill{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 8px;color:var(--muted);font-size:12px}
 @media(max-width:760px){.grid,.two{grid-template-columns:1fr}.abilities{grid-template-columns:repeat(2,minmax(0,1fr))}header{padding:18px}main{padding:0 12px 40px}.panel{padding:15px}}
+
+/* Dice20-inspired character sheet: original layout and styling */
+.char-browser{display:grid;grid-template-columns:230px minmax(0,1fr);gap:16px;align-items:start}
+.char-roster{position:sticky;top:14px;background:#141a20;border:1px solid #2a343e;border-radius:16px;padding:13px}
+.char-roster .list{margin-top:12px;max-height:68vh;overflow:auto}
+.char-roster .list button{display:flex;flex-direction:column;gap:3px}
+.char-roster .list button:before{content:"";display:none}
+.char-roster .list button.selected{border-color:#f47d62;background:#2c2422;box-shadow:inset 3px 0 #f47d62}
+.char-roster .roster-sub{font-size:11px;color:#91a0ad}
+.character-stage{min-width:0}
+.sheet-empty{min-height:320px;display:grid;place-items:center;text-align:center;background:#171e24;border:1px dashed #3a4651;border-radius:18px;color:#9eabb7;padding:28px}
+.sheet-shell{--sheet-accent:#f47d62;background:#11171c;border:1px solid #2a343e;border-radius:20px;padding:20px;box-shadow:0 12px 35px #0003}
+.sheet-head{display:flex;gap:14px;align-items:center;margin-bottom:16px}
+.sheet-avatar{width:66px;height:66px;flex:0 0 66px;border-radius:50%;overflow:hidden;display:grid;place-items:center;background:radial-gradient(circle at 35% 25%,#795b48,#342b2b 60%,#171c23);border:2px solid #9a6d53;color:#ffe0c8;font-size:27px;font-weight:800}
+.sheet-avatar img{width:100%;height:100%;object-fit:cover}
+.sheet-identity{min-width:0;flex:1}
+.sheet-identity h2{font-size:22px;margin:0 0 2px;letter-spacing:.01em}
+.sheet-identity .subline{color:#a7b2bd;font-size:13px}
+.sheet-level{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:28px;padding:0 8px;border-radius:99px;background:#e96f55;color:#fff;font-weight:800;font-size:12px;margin-left:7px}
+.sheet-head-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:7px}
+.sheet-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid #34404a;background:#1a2229;color:#b8c2cb;border-radius:99px;padding:4px 9px;font-size:11px}
+.sheet-hero{display:grid;grid-template-columns:minmax(210px,1.4fr) repeat(4,minmax(80px,.55fr));gap:9px;margin-bottom:12px}
+.sheet-hp,.sheet-metric{background:#1b232a;border:1px solid #313d47;border-radius:13px;padding:12px;min-width:0}
+.sheet-hp-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
+.sheet-hp-value{font-size:26px;font-weight:850;line-height:1;color:#ff8b70}
+.sheet-hp-value small{font-size:13px;color:#b7c1ca;font-weight:600}
+.sheet-hp-state{font-size:11px;color:#85d5a5}
+.sheet-hp-track{height:9px;background:#303c43;border-radius:20px;overflow:hidden}
+.sheet-hp-fill{height:100%;background:linear-gradient(90deg,#43c58b,#79df9e);border-radius:20px}
+.sheet-metric{text-align:center;display:flex;flex-direction:column;justify-content:center}
+.sheet-metric span{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#9ba8b4}
+.sheet-metric strong{font-size:23px;line-height:1.2;color:#f1f3f5}
+.sheet-meta-line{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}
+.sheet-states{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}
+.sheet-state{padding:5px 9px;border-radius:9px;background:#382b28;border:1px solid #765144;color:#ffc2ac;font-size:11px}
+.sheet-abilities{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:0 0 16px}
+.sheet-ability{background:#1b232a;border:1px solid #313d47;border-radius:12px;padding:9px 5px;text-align:center}
+.sheet-ability span{display:block;color:#9ba8b4;font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+.sheet-ability strong{display:block;font-size:21px;line-height:1.2;color:#f5f6f7}
+.sheet-ability em{font-size:11px;color:#f49a7f;font-style:normal}
+.sheet-workspace{display:grid;grid-template-columns:158px minmax(0,1fr);gap:12px;min-height:350px}
+.sheet-tabs{display:flex;flex-direction:column;gap:5px;background:#171e24;border:1px solid #2b353f;border-radius:14px;padding:8px;align-self:start}
+.sheet-tab{border:0!important;background:transparent!important;color:#aab5bf!important;text-align:left!important;border-radius:9px!important;padding:9px 10px!important;font:inherit;cursor:pointer;display:flex;align-items:center;gap:8px}
+.sheet-tab.active{background:#e9785e!important;color:#fff!important;font-weight:700;box-shadow:0 4px 14px #0003}
+.sheet-tab .tab-icon{width:18px;text-align:center;opacity:.9}
+.sheet-content{min-width:0;background:#171e24;border:1px solid #2b353f;border-radius:14px;padding:16px}
+.sheet-content h3{margin:0 0 12px;font-size:16px}
+.sheet-section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.sheet-section-head h3{margin:0}
+.sheet-count{font-size:11px;color:#9eabb6}
+.sheet-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.sheet-card{background:#1e272f;border:1px solid #34404a;border-radius:12px;padding:12px;min-width:0}
+.sheet-card h4{margin:0 0 6px;font-size:13px;color:#e5e9ec}
+.sheet-card p{margin:4px 0;color:#aeb9c3;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.sheet-card .sheet-card-value{font-size:18px;font-weight:800;color:#f4a086}
+.sheet-list{display:flex;flex-direction:column;gap:7px}
+.sheet-row{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#1e272f;border:1px solid #34404a;border-radius:10px;padding:9px 12px}
+.sheet-row span{min-width:0;overflow-wrap:anywhere;font-size:13px}
+.sheet-row strong{font-size:14px;color:#f4a086;white-space:nowrap}
+.sheet-tag-list{display:flex;gap:7px;flex-wrap:wrap}
+.sheet-tag{border-radius:8px;border:1px solid #3c4852;background:#222d36;padding:6px 9px;color:#d9e0e5;font-size:12px}
+.sheet-empty-list{border:1px dashed #394651;border-radius:12px;padding:20px;color:#8f9da9;text-align:center;font-size:13px}
+.sheet-filter{max-width:320px;margin-bottom:11px}
+.sheet-edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.sheet-edit-grid .field{margin:0}
+.sheet-edit-grid label{font-size:11px}
+.sheet-save-row{display:flex;justify-content:flex-end;margin-top:14px}
+.sheet-content .abilities{margin:8px 0 14px}
+.sheet-content .stat{background:#202a33}
+.sheet-content .stat input{padding:7px}
+@media(max-width:980px){.sheet-hero{grid-template-columns:repeat(4,minmax(0,1fr))}.sheet-hp{grid-column:span 4}.char-browser{grid-template-columns:190px minmax(0,1fr)}}
+@media(max-width:720px){.char-browser{grid-template-columns:1fr}.char-roster{position:static}.char-roster .list{max-height:180px}.sheet-shell{padding:12px}.sheet-head{gap:10px}.sheet-avatar{width:54px;height:54px;flex-basis:54px}.sheet-identity h2{font-size:19px}.sheet-hero{grid-template-columns:repeat(2,minmax(0,1fr))}.sheet-hp{grid-column:span 2}.sheet-abilities{grid-template-columns:repeat(3,minmax(0,1fr))}.sheet-workspace{grid-template-columns:1fr}.sheet-tabs{flex-direction:row;overflow-x:auto;position:sticky;top:0;z-index:2}.sheet-tab{flex:0 0 auto;white-space:nowrap}.sheet-content{padding:12px}.sheet-card-grid{grid-template-columns:1fr}.sheet-edit-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -122,9 +194,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 </section>
 
 <section id="tab-characters" class="panel">
-<h2>Персонажи игроков VK</h2>
-<p class="muted">Здесь можно вручную исправлять импортированные карточки. Изменения записываются в исходную campaign.db.</p>
-<div class="two"><div><div class="row"><strong>Герои</strong><button class="btn" id="reload-characters">Обновить</button></div><div id="character-list" class="list"></div></div><div id="character-editor" class="muted">Выбери персонажа слева.</div></div>
+<h2>Листы персонажей</h2>
+<p class="muted">Интерактивный просмотр импортированных карточек VK. Разделы показывают только те данные, которые найдены в листе персонажа.</p>
+<div class="char-browser">
+  <aside class="char-roster">
+    <div class="row" style="justify-content:space-between"><strong>Герои</strong><button class="btn" id="reload-characters">↻</button></div>
+    <div id="character-list" class="list"></div>
+  </aside>
+  <div id="character-editor" class="character-stage"><div class="sheet-empty"><div><div style="font-size:34px;margin-bottom:8px">⚔️</div><strong>Выбери героя</strong><div class="small" style="margin-top:5px">Здесь появится его интерактивный лист</div></div></div></div>
+</div>
 <div id="character-status" class="notice">Данные загружаются.</div>
 </section>
 
@@ -141,6 +219,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <script>
 const $ = id => document.getElementById(id);
 let selectedCampaign = null, selectedNpc = null, selectedCharacter = null, selectedAdventure = null, currentDraft = null;
+let selectedCharacterData = null, selectedCharacterTab = 'combat', skillFilter = '';
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 async function api(url, options={}) {
   const response = await fetch(url, options);
@@ -198,13 +277,150 @@ function openNpc(n){
  $('save-npc').onclick=async()=>{const body={name:$('npc-name').value,race:$('npc-race').value,char_class:$('npc-class').value,level:$('npc-level').value,hp:$('npc-hp').value,max_hp:$('npc-maxhp').value,ac:$('npc-ac').value,disposition:$('npc-disposition').value,description:$('npc-description').value,personality:$('npc-personality').value,location_name:$('npc-location').value,ability_scores:Object.fromEntries(['STR','DEX','CON','INT','WIS','CHA'].map(k=>[k,$('npc-'+k).value]))};try{await api('/api/npcs/'+n.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});status('campaign-status','Характеристики '+body.name+' сохранены. Для уже открытой игровой сессии обновления вступят в силу после её перезагрузки.','ok');await openCampaign(selectedCampaign);}catch(e){status('campaign-status',e.message,'error');}};
 }
 async function loadCharacters(){
- try{const r=await api('/api/characters');$('character-list').innerHTML='';r.characters.forEach(c=>{const b=document.createElement('button');b.className=String(c.id)===String(selectedCharacter)?'selected':'';b.textContent=c.name+' · '+c.char_class+' · HP '+c.hp+'/'+c.max_hp;b.onclick=()=>openCharacter(c);$('character-list').appendChild(b);});status('character-status','Персонажей: '+r.characters.length,'ok');}
- catch(e){status('character-status',e.message,'error');}
+ try{
+  const r=await api('/api/characters');
+  $('character-list').innerHTML='';
+  if(!r.characters.length)$('character-list').innerHTML='<div class="sheet-empty-list">Импортированных персонажей пока нет.</div>';
+  r.characters.forEach(c=>{
+   const b=document.createElement('button');
+   b.className=String(c.id)===String(selectedCharacter)?'selected':'';
+   b.innerHTML='<strong>'+escapeHtml(c.name)+'</strong><span class="roster-sub">'+escapeHtml(c.char_class||'Класс не указан')+' · ур. '+escapeHtml(c.level||'?')+'</span><span class="roster-sub">❤ '+c.hp+'/'+c.max_hp+' · КД '+(c.ac||'—')+'</span>';
+   b.onclick=()=>openCharacter(c);
+   $('character-list').appendChild(b);
+  });
+  status('character-status','Персонажей: '+r.characters.length,'ok');
+ }catch(e){status('character-status',e.message,'error');}
 }
-function openCharacter(c){
+function displayValue(value, fallback='—'){return value===null||value===undefined||value===''?fallback:String(value);}
+function modText(value){if(value===null||value===undefined||value==='')return '—';const n=Number(value);return (n>0?'+':'')+n;}
+function listEmpty(text){return '<div class="sheet-empty-list">'+escapeHtml(text)+'</div>';}
+function sheetCards(title, lines){
+ if(!lines||!lines.length)return '<h3>'+escapeHtml(title)+'</h3>'+listEmpty('В карточке нет распознанных данных для этого раздела.');
+ return '<h3>'+escapeHtml(title)+'</h3><div class="sheet-card-grid">'+lines.map((line,i)=>'<article class="sheet-card"><h4>'+escapeHtml(line.title||line.name||('Запись '+(i+1)))+'</h4>'+(line.subtitle?'<p>'+escapeHtml(line.subtitle)+'</p>':'')+(line.text?'<p>'+escapeHtml(line.text)+'</p>':'')+'</article>').join('')+'</div>';
+}
+function renderCharacterSheet(c){
+ const hp=Math.max(0,Number(c.hp)||0), maxHp=Math.max(0,Number(c.max_hp)||0);
+ const percent=maxHp?Math.max(0,Math.min(100,hp/maxHp*100)):0;
+ const abilityOrder=['СИЛ','ЛОВ','ТЕЛ','ИНТ','МДР','ХАР'];
+ const abilityHtml=abilityOrder.map(code=>{
+  const a=c.ability_scores?.[code]||{};
+  return '<div class="sheet-ability"><span>'+code+'</span><strong>'+displayValue(a.score)+'</strong><em>'+modText(a.modifier)+'</em></div>';
+ }).join('');
+ const avatar=c.portrait_url
+  ? '<img src="'+escapeHtml(c.portrait_url)+'" alt="Портрет '+escapeHtml(c.name)+'">'
+  : '<span>'+escapeHtml((c.name||'?').trim().slice(0,1).toUpperCase())+'</span>';
+ const conditions=(c.conditions||[]).map(x=>'<span class="sheet-state">'+escapeHtml(x)+'</span>').join('');
+ $('character-editor').innerHTML=
+  '<div class="sheet-shell">'+
+   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div></div></div>'+
+   '<div class="sheet-hero">'+
+    '<div class="sheet-hp"><div class="sheet-hp-top"><div><div class="sheet-hp-value">'+hp+' <small>/ '+(maxHp||'—')+' HP</small></div><div class="sheet-hp-state">'+(maxHp?(hp===maxHp?'Полное здоровье':hp<=0?'Без сознания':'Текущее состояние'):'Максимум HP не распознан')+'</div></div><span class="sheet-chip">♥ Хиты</span></div><div class="sheet-hp-track"><div class="sheet-hp-fill" style="width:'+percent+'%"></div></div></div>'+
+    '<div class="sheet-metric"><span>Класс защиты</span><strong>'+displayValue(c.ac)+'</strong></div>'+
+    '<div class="sheet-metric"><span>Инициатива</span><strong>'+modText(c.initiative)+'</strong></div>'+
+    '<div class="sheet-metric"><span>Скорость</span><strong>'+displayValue(c.speed)+'</strong></div>'+
+    '<div class="sheet-metric"><span>Бонус мастерства</span><strong>'+modText(c.proficiency_bonus)+'</strong></div>'+
+   '</div>'+
+   '<div class="sheet-meta-line"><span class="sheet-chip">👁 Пассивное восприятие: '+displayValue(c.passive_perception)+'</span><span class="sheet-chip">🎲 Кости хитов: '+displayValue(c.hit_dice)+'</span>'+(c.experience!==null?'<span class="sheet-chip">Опыт: '+escapeHtml(c.experience)+'</span>':'')+'</div>'+
+   (conditions?'<div class="sheet-states">'+conditions+'</div>':'')+
+   (Number(c.exhaustion)>0?'<div class="sheet-states"><span class="sheet-state">Истощение '+c.exhaustion+'</span></div>':'')+
+   '<div class="sheet-abilities">'+abilityHtml+'</div>'+
+   '<div class="sheet-workspace"><nav class="sheet-tabs">'+
+    [['combat','⚔','Сражения'],['skills','✦','Навыки'],['spells','✧','Заклинания'],['abilities','★','Умения'],['equipment','▣','Снаряжение'],['stats','⌗','Характеристики'],['notes','☷','Заметки'],['bio','♙','Биография'],['settings','⚙','Настроить']].map(([id,ico,label])=>'<button class="sheet-tab '+(id===selectedCharacterTab?'active':'')+'" data-sheet-tab="'+id+'"><span class="tab-icon">'+ico+'</span>'+label+'</button>').join('')+
+   '</nav><div class="sheet-content" id="sheet-content"></div></div>'+
+  '</div>';
+ renderSheetSection();
+ $('character-editor').querySelectorAll('[data-sheet-tab]').forEach(button=>{
+  button.addEventListener('click',()=>{
+   selectedCharacterTab=button.dataset.sheetTab;
+   $('character-editor').querySelectorAll('[data-sheet-tab]').forEach(b=>b.classList.toggle('active',b===button));
+   renderSheetSection();
+  });
+ });
+}
+function renderSheetSection(){
+ const c=selectedCharacterData;
+ if(!c)return;
+ const root=$('sheet-content');
+ if(selectedCharacterTab==='combat'){
+  const attackCards=(c.attacks||[]).map(a=>'<article class="sheet-card"><h4>'+escapeHtml(a.name)+'</h4><div class="sheet-card-value">'+(a.attack_bonus===null?'Бонус не распознан':modText(a.attack_bonus))+'</div><p>Урон: '+escapeHtml(a.damage||'не указан')+(a.damage_type?' · '+escapeHtml(a.damage_type):'')+'</p>'+(a.notes?'<p>'+escapeHtml(a.notes)+'</p>':'')+'</article>');
+  const saves=(c.saving_throws||[]).map(s=>'<div class="sheet-row"><span>'+escapeHtml(s.name)+'</span><strong>'+modText(s.bonus)+'</strong></div>').join('');
+  root.innerHTML='<div class="sheet-section-head"><h3>Сражения</h3><span class="sheet-count">'+(c.attacks||[]).length+' атак</span></div>'+
+   (attackCards.length?'<div class="sheet-card-grid">'+attackCards.join('')+'</div>':listEmpty('Атаки не распознаны в PDF-карточке.'))+
+   '<h3 style="margin-top:18px">Спасброски</h3>'+(saves?'<div class="sheet-list">'+saves+'</div>':listEmpty('Бонусы спасбросков в карточке не указаны.'))+
+   '<div class="sheet-card-grid" style="margin-top:12px"><article class="sheet-card"><h4>Кости хитов</h4><div class="sheet-card-value">'+escapeHtml(displayValue(c.hit_dice))+'</div></article><article class="sheet-card"><h4>Класс защиты</h4><div class="sheet-card-value">'+escapeHtml(displayValue(c.ac))+'</div></article></div>';
+ }else if(selectedCharacterTab==='skills'){
+  const rows=(c.skills||[]).map(s=>'<div class="sheet-row" data-skill-name="'+escapeHtml(s.name.toLowerCase())+'"><span>'+escapeHtml(s.name)+' <small class="muted">· '+escapeHtml(s.ability)+'</small></span><strong>'+modText(s.bonus)+'</strong></div>').join('');
+  root.innerHTML='<div class="sheet-section-head"><h3>Навыки</h3><span class="sheet-count">18 навыков</span></div><input class="sheet-filter" id="skill-filter" placeholder="Поиск навыка…" value="'+escapeHtml(skillFilter)+'"><div class="sheet-list" id="skill-list">'+(rows||listEmpty('Бонусы навыков не распознаны.'))+'</div>';
+  const filter=$('skill-filter');
+  filter.addEventListener('input',()=>{
+   skillFilter=filter.value.toLowerCase();
+   $('skill-list').querySelectorAll('[data-skill-name]').forEach(row=>row.style.display=row.dataset.skillName.includes(skillFilter)?'flex':'none');
+  });
+ }else if(selectedCharacterTab==='spells'){
+  const spells=(c.spells||[]).map(s=>'<div class="sheet-row"><span>'+escapeHtml(s)+'</span><strong>✧</strong></div>').join('');
+  root.innerHTML='<div class="sheet-section-head"><h3>Заклинания</h3><span class="sheet-count">'+(c.spells||[]).length+' записей</span></div>'+(spells?'<div class="sheet-list">'+spells+'</div>':listEmpty('В PDF-карточке заклинания не распознаны. Здесь позже появятся ячейки, подготовленные заклинания и применение.') );
+ }else if(selectedCharacterTab==='abilities'){
+  const resources=(c.resources||[]).map(r=>'<article class="sheet-card"><h4>'+escapeHtml(r.name)+'</h4><div class="sheet-card-value">'+(r.current===null?'—':escapeHtml(r.current))+(r.max===null?'':' / '+escapeHtml(r.max))+'</div>'+(r.description?'<p>'+escapeHtml(r.description)+'</p>':'')+'</article>').join('');
+  const blocks=[
+   ['Классовые умения',c.features],
+   ['Расовые особенности',c.racial_traits],
+   ['Черты',c.feats]
+  ];
+  const blockHtml=blocks.map(([title,items])=>'<h3 style="margin-top:17px">'+title+'</h3>'+((items||[]).length?'<div class="sheet-list">'+items.map(x=>'<div class="sheet-row"><span>'+escapeHtml(x)+'</span></div>').join('')+'</div>':listEmpty('Нет распознанных записей.'))).join('');
+  root.innerHTML='<div class="sheet-section-head"><h3>Умения</h3><span class="sheet-count">'+(c.features.length+c.racial_traits.length+c.feats.length)+' записей</span></div><h3>Ресурсы</h3>'+(resources?'<div class="sheet-card-grid">'+resources+'</div>':listEmpty('Счётчики ограниченных умений пока не найдены в данных персонажа.'))+blockHtml;
+ }else if(selectedCharacterTab==='equipment'){
+  const equip=(c.equipment||[]).map(x=>'<div class="sheet-row"><span>'+escapeHtml(x)+'</span><strong>▣</strong></div>').join('');
+  const extra=(c.extra_inventory||[]).map(x=>'<div class="sheet-row"><span>'+escapeHtml(x)+'</span><span class="sheet-chip">Подобрано</span></div>').join('');
+  root.innerHTML='<h3>Снаряжение из листа</h3>'+(equip?'<div class="sheet-list">'+equip+'</div>':listEmpty('Снаряжение не распознано.'))+'<h3 style="margin-top:18px">Дополнительный инвентарь</h3>'+(extra?'<div class="sheet-list">'+extra+'</div>':listEmpty('Пока нет дополнительных предметов.'))+'<h3 style="margin-top:18px">Языки</h3><div class="sheet-tag-list">'+(c.languages||[]).map(x=>'<span class="sheet-tag">'+escapeHtml(x)+'</span>').join('')+'</div>';
+ }else if(selectedCharacterTab==='stats'){
+  const cards=Object.entries(c.ability_scores||{}).map(([code,a])=>'<article class="sheet-card"><h4>'+escapeHtml(a.label)+' · '+code+'</h4><div class="sheet-card-value">'+displayValue(a.score)+'</div><p>Модификатор: '+modText(a.modifier)+'</p></article>').join('');
+  root.innerHTML='<h3>Характеристики</h3><div class="sheet-card-grid">'+cards+'</div><h3 style="margin-top:18px">Производные показатели</h3><div class="sheet-card-grid">'+[
+   ['Бонус мастерства',modText(c.proficiency_bonus)],['Инициатива',modText(c.initiative)],['Скорость',displayValue(c.speed)],['Пассивное восприятие',displayValue(c.passive_perception)],['Кости хитов',displayValue(c.hit_dice)],['КД',displayValue(c.ac)]
+  ].map(([k,v])=>'<article class="sheet-card"><h4>'+k+'</h4><div class="sheet-card-value">'+escapeHtml(v)+'</div></article>').join('')+'</div>';
+ }else if(selectedCharacterTab==='notes'){
+  root.innerHTML='<h3>Заметки</h3>'+((c.notes||[]).length?'<div class="sheet-list">'+c.notes.map(x=>'<div class="sheet-card"><p>'+escapeHtml(x)+'</p></div>').join('')+'</div>':listEmpty('Заметок в карточке пока нет.'));
+ }else if(selectedCharacterTab==='bio'){
+  const bio=(c.biography||[]).map(x=>'<div class="sheet-card"><p>'+escapeHtml(x)+'</p></div>').join('');
+  root.innerHTML='<h3>Биография</h3><div class="sheet-card-grid"><article class="sheet-card"><h4>Предыстория</h4><p>'+escapeHtml(c.background)+'</p></article><article class="sheet-card"><h4>Мировоззрение</h4><p>'+escapeHtml(c.alignment||'Не указано')+'</p></article></div><h3 style="margin-top:18px">История персонажа</h3>'+(bio||listEmpty('Биография не была извлечена из листа.'));
+ }else if(selectedCharacterTab==='settings'){
+  const scores=Object.fromEntries(Object.entries(c.ability_scores||{}).map(([k,v])=>[k,v.score??10]));
+  root.innerHTML='<h3>Настройки персонажа</h3><p class="muted small">Изменения сохраняются в campaign.db. Остальные разделы остаются основанными на исходных данных PDF.</p>'+
+   '<div class="sheet-edit-grid">'+
+   '<div class="field"><label>Имя</label><input id="ch-name" value="'+escapeHtml(c.name)+'"></div>'+
+   '<div class="field"><label>Класс</label><input id="ch-class" value="'+escapeHtml(c.char_class)+'"></div>'+
+   '<div class="field"><label>Подкласс</label><input id="ch-subclass" value="'+escapeHtml(c.subclass)+'" disabled></div>'+
+   '<div class="field"><label>Раса</label><input id="ch-race" value="'+escapeHtml(c.race)+'"></div>'+
+   '<div class="field"><label>Уровень</label><input id="ch-level" type="number" min="1" max="20" value="'+escapeHtml(c.level)+'"></div>'+
+   '<div class="field"><label>Текущие HP</label><input id="ch-hp" type="number" min="0" value="'+c.hp+'"></div>'+
+   '<div class="field"><label>Максимум HP</label><input id="ch-maxhp" type="number" min="1" value="'+c.max_hp+'"></div>'+
+   '<div class="field"><label>Класс защиты</label><input id="ch-ac" type="number" min="1" max="40" value="'+displayValue(c.ac,10)+'"></div>'+
+   '</div><h3 style="margin-top:15px">Характеристики</h3>'+statInputs('ch',scores)+
+   '<div class="sheet-save-row"><button class="btn primary" id="save-character">Сохранить лист</button></div>';
+  $('save-character').onclick=async()=>{
+   const body={name:$('ch-name').value,char_class:$('ch-class').value,level:$('ch-level').value,race:$('ch-race').value,hp:$('ch-hp').value,max_hp:$('ch-maxhp').value,ac:$('ch-ac').value,ability_scores:Object.fromEntries(['STR','DEX','CON','INT','WIS','CHA'].map(k=>[k,$('ch-'+k).value]))};
+   try{
+    await api('/api/characters/'+c.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    status('character-status','Карточка персонажа сохранена в campaign.db.','ok');
+    await loadCharacters();await openCharacter({id:c.id});
+   }catch(e){status('character-status',e.message,'error');}
+  };
+ }
+}
+async function openCharacter(c){
  selectedCharacter=c.id;
- $('character-editor').innerHTML='<h3>'+escapeHtml(c.name)+'</h3><div class="muted small">VK user ID: '+c.vk_user_id+' · ID карточки: '+c.id+'</div><div class="grid"><div class="field"><label>Имя</label><input id="ch-name" value="'+escapeHtml(c.name)+'"></div><div class="field"><label>Класс</label><input id="ch-class" value="'+escapeHtml(c.char_class)+'"></div><div class="field"><label>Уровень</label><input id="ch-level" type="number" min="1" max="20" value="'+escapeHtml(c.level)+'"></div><div class="field"><label>Раса</label><input id="ch-race" value="'+escapeHtml(c.race)+'"></div><div class="field"><label>Текущие HP</label><input id="ch-hp" type="number" min="0" value="'+c.hp+'"></div><div class="field"><label>Максимум HP</label><input id="ch-maxhp" type="number" min="1" value="'+c.max_hp+'"></div><div class="field"><label>Класс защиты</label><input id="ch-ac" type="number" min="1" max="40" value="'+c.ac+'"></div></div><label>Характеристики</label>'+statInputs('ch',c.ability_scores)+'<button class="btn primary" id="save-character" style="margin-top:14px">Сохранить персонажа</button>';
- $('save-character').onclick=async()=>{const body={name:$('ch-name').value,char_class:$('ch-class').value,level:$('ch-level').value,race:$('ch-race').value,hp:$('ch-hp').value,max_hp:$('ch-maxhp').value,ac:$('ch-ac').value,ability_scores:Object.fromEntries(['STR','DEX','CON','INT','WIS','CHA'].map(k=>[k,$('ch-'+k).value]))};try{await api('/api/characters/'+c.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});status('character-status','Карточка персонажа сохранена в campaign.db.','ok');await loadCharacters();}catch(e){status('character-status',e.message,'error');}};
+ selectedCharacterTab='combat';
+ skillFilter='';
+ await loadCharacters();
+ $('character-editor').innerHTML='<div class="sheet-empty">Загружаю лист персонажа…</div>';
+ try{
+  const r=await api('/api/characters/'+c.id);
+  selectedCharacterData=r.character;
+  if(!selectedCharacterData)throw new Error('Пустой ответ карточки персонажа.');
+  renderCharacterSheet(selectedCharacterData);
+ }catch(e){
+  $('character-editor').innerHTML='<div class="sheet-empty">'+escapeHtml(e.message)+'</div>';
+  status('character-status',e.message,'error');
+ }
 }
 async function loadAdventures(){
  try{const r=await api('/api/adventures');$('adventure-list').innerHTML='';r.adventures.forEach(a=>{const b=document.createElement('button');b.textContent=a.filename+' · '+a.characters_count+' символов';b.onclick=()=>selectAdventure(a.id);$('adventure-list').appendChild(b);});}
