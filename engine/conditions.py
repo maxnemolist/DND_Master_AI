@@ -28,6 +28,13 @@ MAX_EXHAUSTION_LEVEL = 6
 # ---------------------------------------------------------------------------
 
 
+class DurationTickTiming(StrEnum):
+    """Combat-turn event that advances a timed condition."""
+
+    END_OF_TURN = "end_of_turn"
+    START_OF_OWNER_TURN = "start_of_owner_turn"
+
+
 class ConditionType(StrEnum):
     """SRD 5e status conditions."""
 
@@ -62,6 +69,8 @@ class ActiveCondition(BaseModel):
     condition_type: ConditionType
     source: str = ""
     duration_rounds: int | None = Field(default=None, ge=1)
+    duration_timing: DurationTickTiming = DurationTickTiming.END_OF_TURN
+    duration_owner: str | None = None
     save_ability: Ability | None = None
     save_dc: int | None = Field(default=None, ge=1)
     # le=6 must be a literal for Pydantic; see MAX_EXHAUSTION_LEVEL constant.
@@ -186,20 +195,32 @@ def get_condition(
     return None
 
 
-def tick_durations(conditions: list[ActiveCondition]) -> list[ActiveCondition]:
-    """Decrement duration_rounds for all conditions. Remove expired ones.
+def tick_durations(
+    conditions: list[ActiveCondition],
+    *,
+    timing: DurationTickTiming = DurationTickTiming.END_OF_TURN,
+    owner_name: str | None = None,
+) -> list[ActiveCondition]:
+    """Advance only conditions whose configured turn event has occurred.
 
-    Indefinite conditions (None duration) are untouched.
-    Returns the same list (mutates in place).
+    Existing conditions default to END_OF_TURN, preserving their historical
+    behavior. Spell effects can instead count down at the start of their
+    caster's next turn by setting START_OF_OWNER_TURN and duration_owner.
     """
     to_remove: list[int] = []
-    for i, c in enumerate(conditions):
-        if c.duration_rounds is not None:
-            new_dur = c.duration_rounds - 1
-            if new_dur <= 0:
-                to_remove.append(i)
-            else:
-                conditions[i] = c.model_copy(update={"duration_rounds": new_dur})
+    for i, condition in enumerate(conditions):
+        if condition.duration_rounds is None or condition.duration_timing != timing:
+            continue
+        if timing == DurationTickTiming.START_OF_OWNER_TURN:
+            if not owner_name or condition.duration_owner != owner_name:
+                continue
+        new_duration = condition.duration_rounds - 1
+        if new_duration <= 0:
+            to_remove.append(i)
+        else:
+            conditions[i] = condition.model_copy(
+                update={"duration_rounds": new_duration}
+            )
     for i in reversed(to_remove):
         conditions.pop(i)
     return conditions
