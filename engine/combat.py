@@ -1224,6 +1224,7 @@ def apply_damage(
         combatant.side == CombatSide.PLAYER
         and hp_damage >= combatant.character.hp + combatant.character.max_hp
     ):
+        _on_damage_taken(combatant, damage)
         combatant.character.hp = 0
         combatant.is_alive = False
         combatant.death_saves.failures = 3
