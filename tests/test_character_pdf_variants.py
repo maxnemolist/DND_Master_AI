@@ -81,6 +81,79 @@ class CharacterPDFVariantTests(unittest.TestCase):
         self.assertEqual(parsed["skills"]["атлетика"], "+8")
         self.assertEqual(parsed["attacks"][0]["name"], "Боевой молот")
 
+    def test_2024_official_sheet_real_widget_ids_and_multiple_attacks(self):
+        # Field names and values are taken from the uploaded 2024 Magnus sheet.
+        parsed = parse_character({
+            "sha256": "magnus-2024-real-fields",
+            "text": "",
+            "fields": {
+                "text_1imkp": "Магнус",
+                "text_2qgox": "Солдат",
+                "text_3bfkv": "Гифф",
+                "text_4deth": "7",
+                "text_6agjh": "19",
+                "text_9efgi": "81",
+                "text_12kvai": "7к10",
+                "text_13wrft": "+1",
+                "text_14lvnq": "30 фт",
+                "text_16wgea": "13",
+                "text_17vpmg": "+5",
+                "text_23ewgq": "20",
+                "text_24rqar": "10",
+                "text_25blbj": "11",
+                "text_26ccgh": "12",
+                "text_27jhio": "8",
+                "text_28owjh": "17",
+                "text_60zpuk": "+8",
+                "text_61knsn": "+8",
+                "text_63uhiv": "+3",
+                "text_66djlf": "+3",
+                "text_95mtme": "Боевой молот (1 рука)",
+                "text_96nzoa": "Боевой молот (2 руки)",
+                "text_97iydj": "Мушкет",
+                "text_101ohoi": "+8",
+                "text_102yibj": "+8",
+                "text_103rlae": "+4",
+                "text_107qvwl": "1к8+5 дробящий",
+                "text_108aybq": "1к10+5 дробящий",
+                "text_109slbn": "1к12+1 колющий",
+                "text_2qgox_class": "Воин",
+                "text_3bfkv_subclass": "Мастер боя",
+                "text_427aebp": "+3",
+                "text_275cexd": "Нейтрально-добрый",
+                "textarea_93szqe": "Боевой стиль\\nВторое дыхание\\nВсплеск действий",
+            },
+            "pages": [],
+        })
+        self.assertEqual(parsed["name"], "Магнус")
+        self.assertEqual(parsed["class"], "Воин")
+        self.assertEqual(parsed["subclass"], "Мастер боя")
+        self.assertEqual(parsed["level"], "7")
+        self.assertEqual(parsed["armor_class"], "19")
+        self.assertEqual(parsed["max_hp"], "81")
+        self.assertEqual(parsed["hp"], "81")
+        self.assertEqual(parsed["strength"], "20")
+        self.assertEqual(parsed["dexterity"], "12")
+        self.assertEqual(parsed["constitution"], "17")
+        self.assertEqual(parsed["initiative"], "+1")
+        self.assertEqual(parsed["speed"], "30 фт")
+        self.assertEqual(parsed["proficiency_bonus"], "+3")
+        self.assertEqual(len(parsed["attacks"]), 3)
+        self.assertEqual(parsed["attacks"][2]["name"], "Мушкет")
+        self.assertEqual(parsed["attacks"][2]["damage"], "1к12+1 колющий")
+        self.assertIn("Второе дыхание", parsed["features"])
+
+    def test_2024_sheet_hp_and_armor_fields_never_swap(self):
+        parsed = parse_character({
+            "sha256": "magnus-2024-hp-ac",
+            "text": "КД 19\\nТекущие хиты 7\\nМакс. хиты 81",
+            "fields": {"text_6agjh": "19", "text_9efgi": "81"},
+            "pages": [],
+        })
+        self.assertEqual(parsed["armor_class"], "19")
+        self.assertEqual(parsed["hp"], "7")
+        self.assertEqual(parsed["max_hp"], "81")
+
     def test_flattened_text_sheet_with_spatial_layout(self):
         def w(x, y, text, width=8):
             return {"x0": x, "y0": y, "x1": x + width, "y1": y + 8, "text": text}
