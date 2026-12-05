@@ -305,10 +305,10 @@ function sheetCards(title, lines){
 function renderCharacterSheet(c){
  const hp=Math.max(0,Number(c.hp)||0), maxHp=Math.max(0,Number(c.max_hp)||0);
  const percent=maxHp?Math.max(0,Math.min(100,hp/maxHp*100)):0;
- const abilityOrder=['СИЛ','ЛОВ','ТЕЛ','ИНТ','МДР','ХАР'];
- const abilityHtml=abilityOrder.map(code=>{
-  const a=c.ability_scores?.[code]||{};
-  return '<div class="sheet-ability"><span>'+code+'</span><strong>'+displayValue(a.score)+'</strong><em>'+modText(a.modifier)+'</em></div>';
+ const abilityOrder=[['STR','СИЛ'],['DEX','ЛОВ'],['CON','ТЕЛ'],['INT','ИНТ'],['WIS','МДР'],['CHA','ХАР']];
+ const abilityHtml=abilityOrder.map(([key,label])=>{
+  const ability=c.ability_scores?.[key]||{};
+  return '<div class="sheet-ability"><span>'+label+'</span><strong>'+displayValue(ability.score)+'</strong><em>'+modText(ability.modifier)+'</em></div>';
  }).join('');
  const avatar=c.portrait_url
   ? '<img src="'+escapeHtml(c.portrait_url)+'" alt="Портрет '+escapeHtml(c.name)+'">'
