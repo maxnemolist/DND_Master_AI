@@ -48,6 +48,15 @@ class RussianMovementIntentTests(unittest.TestCase):
             "Поиск выхода наружу через разбитый люк наверху",
         )
 
+    def test_bare_getting_out_uses_the_only_visible_exit(self):
+        scene = SimpleNamespace(
+            visible_exits=["Поиск выхода наружу через разбитый люк наверху"]
+        )
+        self.assertEqual(
+            _recover_declared_russian_move("Я вылезаю", scene),
+            "Поиск выхода наружу через разбитый люк наверху",
+        )
+
     def test_vague_new_room_question_does_not_teleport_player(self):
         scene = SimpleNamespace(visible_exits=["Заброшенный рудник Глор"])
         self.assertIsNone(
