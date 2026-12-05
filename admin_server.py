@@ -853,6 +853,15 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "notes": _display_lines(first_value(data.get("notes"), state.get("notes"))),
         "biography": _display_lines(first_value(data.get("biography"), data.get("backstory"))),
         "portrait_url": portrait_url,
+        "portrait_crop": (data.get("dice20_sheet") or {}).get("portrait_crop") if isinstance(data.get("dice20_sheet"), dict) else None,
+        "currency": (data.get("dice20_sheet") or {}).get("currency", {}) if isinstance(data.get("dice20_sheet"), dict) else {},
+        "inventory_items": (data.get("dice20_sheet") or {}).get("inventory", []) if isinstance(data.get("dice20_sheet"), dict) else [],
+        "feature_details": (data.get("dice20_sheet") or {}).get("feature_details", []) if isinstance(data.get("dice20_sheet"), dict) else [],
+        "creatures": (data.get("dice20_sheet") or {}).get("creatures", []) if isinstance(data.get("dice20_sheet"), dict) else [],
+        "spell_slots": (data.get("dice20_sheet") or {}).get("spell_slots", []) if isinstance(data.get("dice20_sheet"), dict) else [],
+        "weapon_masteries": (data.get("dice20_sheet") or {}).get("weapon_masteries", []) if isinstance(data.get("dice20_sheet"), dict) else [],
+        "ruleset": (data.get("dice20_sheet") or {}).get("ruleset", "") if isinstance(data.get("dice20_sheet"), dict) else "",
+        "has_dice20_export": isinstance(data.get("dice20_export"), dict),
         "parser_warnings": _display_lines(data.get("parser_warnings")),
     }
 
