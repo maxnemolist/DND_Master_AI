@@ -256,6 +256,22 @@ def detect_required_check(user_id, peer_id, player_message):
     return check.skill_key, check.dc, character_id, check.reason
 
 
+def correct_skill_bonus_in_answer(answer, active_character, skill_key):
+    """Replace a narrator-invented skill bonus with the imported character-sheet value."""
+    if not isinstance(answer, str) or not active_character or skill_key not in SKILL_FIELDS:
+        return answer
+    actual_bonus = characters.get_skill_bonus(active_character, skill_key)
+    if actual_bonus is None:
+        return answer
+    return re.sub(
+        r"(\\bбонус(?:\\s+навыка)?\\s*[=:]?\\s*)[+-]?\\d+",
+        lambda match: f"{match.group(1)}{actual_bonus:+d}",
+        answer,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+
+
 def detect_pending_check_from_answer(answer, active_character):
     """Extract a skill/DC request from the DM's reply so /бросок can resolve it."""
     if not active_character or not isinstance(answer, str):
@@ -1488,6 +1504,11 @@ def main():
                     keyboard = None
                     if pending_request:
                         skill_key, dc, character_id, reason = pending_request
+                        # The character sheet, not the language model, is the
+                        # source of truth for the modifier shown to the player.
+                        answer = correct_skill_bonus_in_answer(
+                            answer, active, skill_key
+                        )
                         save_pending_check(
                             user_id, peer_id, skill_key, dc, character_id, reason
                         )
