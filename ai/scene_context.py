@@ -15,6 +15,11 @@ from pydantic import BaseModel, Field
 from engine.combat import CombatSide, CombatState
 from world.location import Location
 from world.npc import NPC
+from world.interactions import (
+    describe_interactables,
+    get_blocked_exits,
+    get_interactable_names,
+)
 
 
 class SceneContext(BaseModel):
@@ -25,6 +30,8 @@ class SceneContext(BaseModel):
     visible_npcs: list[str] = Field(default_factory=list)
     visible_exits: list[str] = Field(default_factory=list)
     visible_objects: list[str] = Field(default_factory=list)
+    visible_interactables: list[str] = Field(default_factory=list)
+    blocked_exits: list[str] = Field(default_factory=list)
     in_combat: bool = False
     combat_summary: str | None = None
     enemies_visible: list[str] = Field(default_factory=list)
@@ -61,8 +68,16 @@ def build_scene_context(
         location_name=location.name,
         location_description=location.description,
         visible_npcs=visible_npcs,
-        visible_exits=list(location.connections),
-        visible_objects=list(location.items_available),
+        visible_exits=list(dict.fromkeys(location.connections + location.unlocked_exits)),
+        visible_objects=list(dict.fromkeys(
+            list(location.items_available) + get_interactable_names(location)
+        )),
+        visible_interactables=describe_interactables(location),
+        blocked_exits=[
+            f"{name}: {reason}"
+            for name in get_blocked_exits(location)
+            if (reason := __import__("world.interactions", fromlist=["get_exit_blocker"]).get_exit_blocker(location, name))
+        ],
     )
 
     if combat_state is not None:
