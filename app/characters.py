@@ -984,15 +984,19 @@ def parse_character(pdf_data):
     # Prefer an explicitly labelled HP pair. A generic slash pair is
     # accepted only when its maximum agrees with the independently parsed
     # maximum HP (or when no other maximum was available).
-    if current_hp is None and labelled_pair:
+    if labelled_pair:
+        # A labelled HP pair is stronger evidence than a nearby standalone
+        # number. Spatial PDF extraction can otherwise mistake AC (e.g. 15)
+        # for the maximum HP when the actual widget is flattened as "0 /26".
         if labelled_pair.group(1) is not None:
-            current_hp = int(labelled_pair.group(1))
-            if max_hp is None:
-                max_hp = int(labelled_pair.group(2))
+            labelled_current = int(labelled_pair.group(1))
+            labelled_maximum = int(labelled_pair.group(2))
         else:
-            current_hp = int(labelled_pair.group(3))
-            if max_hp is None:
-                max_hp = int(labelled_pair.group(4))
+            labelled_current = int(labelled_pair.group(3))
+            labelled_maximum = int(labelled_pair.group(4))
+        if current_hp is None:
+            current_hp = labelled_current
+        max_hp = labelled_maximum
     if current_hp is None and pair:
         pair_current, pair_max = int(pair.group(1)), int(pair.group(2))
         if max_hp is None or pair_max == max_hp:
