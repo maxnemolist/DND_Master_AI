@@ -410,7 +410,7 @@ SPELL_CATALOG: dict[str, Spell] = {
         casting_time=CastingTime.ACTION,
         spell_range=SpellRange.TOUCH,
         components=["V"],
-        duration_rounds=60,
+        duration_rounds=600,
         description="An object you touch sheds bright light in a 20-foot radius.",
     ),
     "Guidance": Spell(
@@ -501,7 +501,7 @@ SPELL_CATALOG: dict[str, Spell] = {
         spell_range=SpellRange.FEET_90,
         components=["V"],
         concentration=True,
-        duration_rounds=10,
+        duration_rounds=600,
         description="You choose a creature you can see and mark it as your quarry.",
     ),
     "Bless": Spell(
