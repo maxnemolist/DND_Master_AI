@@ -1144,8 +1144,8 @@ def apply_damage(
     """Subtract damage from HP, clamped at 0.
 
     If HP reaches 0, players fall unconscious. Further damage causes failed
-    death saves (two on a critical hit); damage at least equal to max HP kills
-    outright. Enemies are marked dead at 0 HP.
+    death saves (two on a critical hit). Excess damage equal to max HP when
+    dropping from positive HP kills outright. Enemies are marked dead at 0 HP.
 
     Additional hooks:
 
@@ -1173,16 +1173,23 @@ def apply_damage(
     # A hit against a character already at 0 HP causes a failed death save.
     # Do not reset the accumulated death saves on every subsequent hit.
     if was_downed:
-        if damage >= combatant.character.max_hp:
-            combatant.is_alive = False
-            combatant.death_saves.failures = 3
-            return combatant
         failures = 2 if critical else 1
         combatant.death_saves.failures = min(
             3, combatant.death_saves.failures + failures
         )
         if combatant.death_saves.failures >= 3:
             combatant.is_alive = False
+        return combatant
+
+    # Massive damage kills instantly only when this hit drops a conscious
+    # character to 0 HP and the excess damage is at least their max HP.
+    if (
+        combatant.side == CombatSide.PLAYER
+        and damage >= combatant.character.hp + combatant.character.max_hp
+    ):
+        combatant.character.hp = 0
+        combatant.is_alive = False
+        combatant.death_saves.failures = 3
         return combatant
 
     combatant.character.hp = max(0, combatant.character.hp - damage)
