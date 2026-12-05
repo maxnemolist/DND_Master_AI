@@ -71,6 +71,8 @@ class ActiveCondition(BaseModel):
     duration_rounds: int | None = Field(default=None, ge=1)
     duration_timing: DurationTickTiming = DurationTickTiming.END_OF_TURN
     duration_owner: str | None = None
+    concentration_owner: str | None = None
+    concentration_spell: str | None = None
     save_ability: Ability | None = None
     save_dc: int | None = Field(default=None, ge=1)
     # le=6 must be a literal for Pydantic; see MAX_EXHAUSTION_LEVEL constant.
@@ -361,19 +363,46 @@ def check_concentration_save(
     return roll_check(f"1d20{sign}{abs(con_mod)}", dc)
 
 
-def drop_concentration(combatant: Combatant) -> None:
-    """Clear the concentrating condition and the linked spellcaster state.
+def drop_concentration(
+    combatant: Combatant,
+    combat_state: "CombatState | None" = None,
+) -> None:
+    """End concentration and remove every combat effect created by that spell.
 
-    Callers are responsible for clearing spell effects that depended on
-    concentration; this helper keeps the two canonical state markers in sync.
-    It is safe to call when either marker is already absent.
+    Spell-applied conditions carry the caster and spell identifiers, allowing
+    the engine to remove effects from targets when concentration ends.
     """
-    indices = [
-        i for i, c in enumerate(combatant.conditions)
-        if c.condition_type == ConditionType.CONCENTRATING
-    ]
-    for i in reversed(indices):
-        combatant.conditions.pop(i)
     spellcaster = getattr(combatant, "spellcaster", None)
+    spell_name = (
+        spellcaster.concentration_spell if spellcaster is not None else None
+    )
+    if spell_name is None:
+        concentrating = next(
+            (
+                condition for condition in combatant.conditions
+                if condition.condition_type == ConditionType.CONCENTRATING
+            ),
+            None,
+        )
+        spell_name = concentrating.source if concentrating is not None else None
+
+    combatant.conditions[:] = [
+        condition for condition in combatant.conditions
+        if condition.condition_type != ConditionType.CONCENTRATING
+    ]
     if spellcaster is not None:
         spellcaster.concentration_spell = None
+
+    if combat_state is None:
+        return
+    for affected in combat_state.combatants:
+        affected.conditions[:] = [
+            condition for condition in affected.conditions
+            if not (
+                condition.concentration_owner == combatant.name
+                and (
+                    spell_name is None
+                    or condition.concentration_spell == spell_name
+                )
+            )
+        ]
