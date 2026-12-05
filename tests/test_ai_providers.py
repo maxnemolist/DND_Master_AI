@@ -18,7 +18,7 @@ class FakeOpenAIResponse:
 
     def json(self):
         return {
-            "model": "aion-labs/aion-3.5-mini",
+            "model": "baidu/ernie-5.5-flash-preview:free",
             "choices": [{
                 "message": {"role": "assistant", "content": '{"action_type":"LOOK"}'},
                 "finish_reason": "stop",
@@ -31,7 +31,7 @@ class ProviderRoutingTests(unittest.TestCase):
     @patch("ai.client.get_provider_api_key", return_value="vega_test_key")
     @patch("ai.client.load_provider_settings", return_value={
         "provider": "vega",
-        "model": "aion-labs/aion-3.5-mini",
+        "model": "baidu/ernie-5.5-flash-preview:free",
         "base_url": "https://api.vega.chat/api/v1",
     })
     @patch("ai.client.httpx.Client")
@@ -54,7 +54,7 @@ class ProviderRoutingTests(unittest.TestCase):
         )
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer vega_test_key")
         payload = kwargs["json"]
-        self.assertEqual(payload["model"], "aion-labs/aion-3.5-mini")
+        self.assertEqual(payload["model"], "baidu/ernie-5.5-flash-preview:free")
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertEqual(payload["max_tokens"], 256)
         self.assertEqual(payload["temperature"], 0.25)
@@ -107,6 +107,24 @@ class ProviderRoutingTests(unittest.TestCase):
 
 
 class ProviderSettingsTests(unittest.TestCase):
+    def test_vega_defaults_and_migrates_old_aion_placeholder_to_ernie(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / "data" / "ai_provider.json"
+            config_path.parent.mkdir(parents=True)
+            config_path.write_text(json.dumps({
+                "provider": "vega",
+                "model": "aion-labs/aion-3.5-mini",
+                "base_url": "https://api.vega.chat/api/v1",
+            }), encoding="utf-8")
+            with (
+                patch.object(provider_config, "CONFIG_PATH", config_path),
+                patch.dict(os.environ, {}, clear=True),
+            ):
+                settings = provider_config.load_provider_settings()
+        self.assertEqual(settings["provider"], "vega")
+        self.assertEqual(settings["model"], "baidu/ernie-5.5-flash-preview:free")
+
     def test_saving_provider_key_keeps_secret_out_of_json(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -122,7 +140,7 @@ class ProviderSettingsTests(unittest.TestCase):
             ):
                 saved = provider_config.save_provider_settings(
                     "vega",
-                    "aion-labs/aion-3.5-mini",
+                    "baidu/ernie-5.5-flash-preview:free",
                     "https://api.vega.chat/api/v1",
                     "vega_example_secret",
                 )
