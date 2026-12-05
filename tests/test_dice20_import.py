@@ -12,6 +12,7 @@ from admin_server import (
     import_dice20_character,
     normalize_dice20_export,
     get_player_character_detail,
+    update_player_character_hit_dice,
 )
 
 
@@ -222,6 +223,9 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertEqual(normalized["current_hp"], 72)
         self.assertEqual(normalized["max_hp"], 81)
         self.assertEqual(normalized["armor_class"], 19)
+        self.assertEqual(normalized["hit_dice"], "7d10")
+        self.assertEqual(normalized["hit_die_size"], 10)
+        self.assertEqual(normalized["hit_dice_used"], {"fighter": 0})
 
         skills = {entry["name"]: entry for entry in normalized["skills"]}
         self.assertEqual(skills["Атлетика"]["bonus"], 8)
@@ -250,6 +254,14 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertEqual(detail["hp"], 72)
         self.assertEqual(detail["max_hp"], 81)
         self.assertEqual(detail["ac"], 19)
+        self.assertEqual(detail["hit_dice"], "7d10")
+        self.assertEqual(detail["hit_dice_tracker"], [{
+            "class_id": "fighter",
+            "class_name": "Воин",
+            "die": "d10",
+            "total": 7,
+            "used": 0,
+        }])
         self.assertEqual(detail["portrait_url"], "https://dice20.org/storage/v1/object/public/character-portraits/arden.jpg")
         self.assertEqual(detail["currency"]["gold"], 507)
         self.assertEqual(len(detail["inventory_items"]), 2)
@@ -268,6 +280,8 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertEqual(stored["parser_warnings"], ["Старое предупреждение PDF"])
         self.assertIn("Ключ из игры", stored["game_state"]["extra_inventory"])
         self.assertEqual(stored["game_state"]["current_hp"], 72)
+        self.assertEqual(stored["hit_dice"], "7d10")
+        self.assertEqual(stored["game_state"]["hit_dice_used"], {"fighter": 0})
         self.assertEqual(stored["dice20_export"]["version"], 1)
 
         row = characters.get_character(7654321, self.character_id)
@@ -278,6 +292,31 @@ class Dice20ImportTests(unittest.TestCase):
         })
         self.assertIn("ПЕРСОНАЖ", formatted)
         self.assertIn("Крепкий", formatted)
+
+    def test_web_hit_dice_tracker_marks_used_dice_and_persists_them(self):
+        import_dice20_character(self.character_id, dice20_payload())
+
+        result = update_player_character_hit_dice(
+            self.character_id,
+            {"class_id": "fighter", "used": 2},
+        )
+
+        self.assertEqual(result["hit_dice"], "7d10")
+        self.assertEqual(result["used"], 2)
+        detail = get_player_character_detail(self.character_id)
+        self.assertEqual(detail["hit_dice_tracker"][0]["used"], 2)
+
+        with sqlite3.connect(self.db_path) as db:
+            raw = db.execute(
+                "SELECT data FROM characters WHERE id=?",
+                (self.character_id,),
+            ).fetchone()[0]
+        stored = json.loads(raw)
+        self.assertEqual(stored["game_state"]["hit_dice_used"]["fighter"], 2)
+        self.assertEqual(
+            stored["dice20_export"]["character"]["runtimeState"]["hitDiceUsedPerClass"]["fighter"],
+            2,
+        )
 
     def test_manual_character_edits_recalculate_dice20_derived_bonuses(self):
         import_dice20_character(self.character_id, dice20_payload())
