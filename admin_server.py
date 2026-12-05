@@ -1030,6 +1030,39 @@ def _dice20_names(values: object) -> list[str]:
     return result
 
 
+_DICE20_HIT_DIE_BY_CLASS = {
+    "barbarian": 12, "bard": 8, "cleric": 8, "druid": 8,
+    "fighter": 10, "monk": 8, "paladin": 10, "ranger": 10,
+    "rogue": 8, "sorcerer": 6, "warlock": 8, "wizard": 6,
+}
+_DICE20_HIT_DIE_BY_RU_NAME = {
+    "варвар": 12, "бард": 8, "жрец": 8, "друид": 8,
+    "воин": 10, "монах": 8, "паладин": 10, "следопыт": 10,
+    "плут": 8, "чародей": 6, "колдун": 8, "волшебник": 6,
+}
+
+
+def _dice20_hit_die_size(class_id: object, class_name: object, class_data: object = None) -> int | None:
+    """Get class Hit Die from export metadata or the standard class table."""
+    details = class_data if isinstance(class_data, dict) else {}
+    for key in ("hitDieSize", "hitDie", "hit_die", "hitDice"):
+        value = details.get(key)
+        if isinstance(value, dict):
+            value = value.get("size") or value.get("sides") or value.get("die")
+        if value is not None:
+            match = re.search(r"(?:d)?\s*(6|8|10|12)", str(value).casefold())
+            if match:
+                return int(match.group(1))
+    normalized_id = str(class_id or "").strip().casefold()
+    if normalized_id in _DICE20_HIT_DIE_BY_CLASS:
+        return _DICE20_HIT_DIE_BY_CLASS[normalized_id]
+    normalized_name = str(class_name or "").strip().casefold().replace("ё", "е")
+    for name, size in _DICE20_HIT_DIE_BY_RU_NAME.items():
+        if normalized_name == name or normalized_name.startswith(name + " "):
+            return size
+    return None
+
+
 _DICE20_SKILL_ABILITIES = {
     "Атлетика": "strength",
     "Акробатика": "dexterity",
@@ -1105,6 +1138,14 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
     class_id = _dice20_name(source.get("class"), "").casefold()
     if isinstance(source.get("class"), dict):
         class_id = str(source["class"].get("id") or "").casefold()
+    class_data = source.get("class") if isinstance(source.get("class"), dict) else {}
+    hit_die_size = _dice20_hit_die_size(class_id, char_class, class_data)
+    hit_dice = f"{level}d{hit_die_size}" if hit_die_size else ""
+    raw_hit_dice_used = runtime.get("hitDiceUsedPerClass")
+    hit_dice_used = {
+        str(key): max(0, _dice20_int(value, 0) or 0)
+        for key, value in raw_hit_dice_used.items()
+    } if isinstance(raw_hit_dice_used, dict) else {}
 
     proficiency = _dice20_int(source.get("proficiencyBonusOverride"))
     if proficiency is None:
@@ -1400,6 +1441,9 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
         "ability_modifiers": ability_modifiers,
         "proficiency_bonus": proficiency,
         "passive_perception": passive_perception,
+        "hit_dice": hit_dice,
+        "hit_die_size": hit_die_size,
+        "hit_dice_used": hit_dice_used,
         "initiative": initiative,
         "speed": speed,
         "current_hp": current_hp,
