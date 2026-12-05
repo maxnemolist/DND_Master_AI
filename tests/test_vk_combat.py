@@ -175,7 +175,7 @@ class ImportedSpellStateTests(unittest.TestCase):
             {"spells": ["Огненный снаряд", "Щит", "Огненный снаряд"]},
             {"spell_slots": [4, 2, 0, 0, 0, 0, 0, 0, 0], "used_slots": [2, 1]},
         )
-        self.assertEqual(hydrated.spells_known, ["Огненный снаряд", "Щит"])
+        self.assertEqual(hydrated.spells_known, ["Fire Bolt", "Shield"])
         self.assertEqual(hydrated.spell_slots_max, {1: 4, 2: 2})
         self.assertEqual(hydrated.spell_slots_remaining, {1: 2, 2: 1})
 
