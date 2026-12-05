@@ -162,6 +162,41 @@ class CatalogCoverageTests(unittest.TestCase):
         self.assertEqual(get_spell_slots(CharacterClass.WARLOCK, 3), {2: 2})
 
 
+class ImportedSpellStateTests(unittest.TestCase):
+    def test_dice20_known_spells_and_used_slots_are_loaded(self) -> None:
+        from engine.character import CharacterClass
+        from engine.spells import create_spellcaster_state
+
+        spellcaster = create_spellcaster_state(CharacterClass.WIZARD, 3)
+        hydrated = vk_combat._apply_imported_spell_state(
+            spellcaster,
+            {"spells": ["Огненный снаряд", "Щит", "Огненный снаряд"]},
+            {"spell_slots": [4, 2, 0, 0, 0, 0, 0, 0, 0], "used_slots": [2, 1]},
+        )
+        self.assertEqual(hydrated.spells_known, ["Огненный снаряд", "Щит"])
+        self.assertEqual(hydrated.spell_slots_max, {1: 4, 2: 2})
+        self.assertEqual(hydrated.spell_slots_remaining, {1: 2, 2: 1})
+
+    def test_empty_dice20_slots_do_not_erase_class_progression(self) -> None:
+        spellcaster = vk_combat._apply_imported_spell_state(
+            get_spell_slots_state_for_test(),
+            {"spells": []},
+            {"spell_slots": [0] * 9, "used_slots": [0] * 9},
+        )
+        self.assertEqual(spellcaster.spell_slots_max, {1: 2})
+        self.assertEqual(spellcaster.spell_slots_remaining, {1: 2})
+
+    def test_non_caster_keeps_none_spell_state(self) -> None:
+        self.assertIsNone(vk_combat._apply_imported_spell_state(
+            None, {"spells": ["Щит"]}, {"spell_slots": [2]},
+        ))
+
+
+def get_spell_slots_state_for_test():
+    from engine.spells import create_spellcaster_state
+    return create_spellcaster_state(CharacterClass.BARD, 1)
+
+
 class GiffRaceCompatibilityTests(unittest.TestCase):
     def test_russian_and_english_giff_names_are_recognised(self) -> None:
         self.assertEqual(
