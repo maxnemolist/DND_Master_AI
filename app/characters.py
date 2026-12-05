@@ -981,7 +981,19 @@ def parse_character(pdf_data):
     # below take precedence.
     current_hp = spatial_current_hp
     max_hp = spatial_max_hp
-    labelled_pair = re.search(
+    pairs = list(re.finditer(r"(?<!\\d)(\\d{1,3})\\s*/\\s*(\\d{1,3})(?!\\d)", text))
+    pair = pairs[0] if pairs else None
+    if pages and len(pairs) == 1:
+        spatial_labels = {
+            _normalise_key(word["text"])
+            for word in _page_words_to_dict(pages[0].get("words"))
+        }
+        if {"максимум", "хитов"}.issubset(spatial_labels):
+            # Some flattened exports split the HP label and its "0 /26"
+            # value into separate PDF words, so the text stream has no
+            # inline label. With exactly one slash pair it is unambiguous.
+            current_hp = int(pair.group(1))
+            max_hp = int(pair.group(2))
         r"(?:(\d{1,3})\s*/\s*(\d{1,3})\s*(?:тек\.?\s*)?(?:хп|хитов?)\b|"
         r"\b(?:хп|хиты|hit\s*points)\s*[:=]?\s*(\d{1,3})\s*/\s*(\d{1,3}))",
         text, re.IGNORECASE,
