@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections import deque
 from typing import Any
 
 from app import characters, party
@@ -802,7 +803,6 @@ _SPELL_NAME_ALIASES = {
     "щит": "Shield",
     "лечение ран": "Cure Wounds",
     "лечащее слово": "Healing Word",
-    "лечащее слово": "Healing Word",
     "горящие руки": "Burning Hands",
     "громовая волна": "Thunderwave",
     "метка охотника": "Hunter's Mark",
@@ -870,6 +870,45 @@ def list_known_combat_spells(peer_id: int, user_id: int) -> str:
     return "✨ Заклинания " + caster.name + ":\n" + "\n".join(known)
 
 
+def _validate_spell_range(caster, target, spell, location) -> None:
+    """Validate spell range against the location's abstract zone graph.
+
+    Each adjacent zone represents 15 feet, matching the combat movement model.
+    Zone-less encounters retain their existing narrative range handling.
+    """
+    if spell.spell_range == SpellRange.SELF or location is None:
+        return
+    if not location.has_combat_zones():
+        return
+    if caster.current_zone is None or target.current_zone is None:
+        raise ValueError("Невозможно проверить дальность: у участника не назначена боевая зона.")
+    if spell.spell_range == SpellRange.TOUCH:
+        max_range = 5
+    else:
+        match = re.search(r"\d+", spell.spell_range.value)
+        max_range = int(match.group(0)) if match else 0
+    distances = {caster.current_zone: 0}
+    queue = deque([caster.current_zone])
+    while queue:
+        zone_name = queue.popleft()
+        distance = distances[zone_name]
+        if zone_name == target.current_zone:
+            if distance <= max_range:
+                return
+            break
+        zone = location.get_zone(zone_name)
+        if zone is None:
+            continue
+        for adjacent in zone.adjacent_zone_names:
+            next_distance = distance + 15
+            if next_distance <= max_range and adjacent not in distances:
+                distances[adjacent] = next_distance
+                queue.append(adjacent)
+    raise ValueError(
+        f"Цель вне дальности «{spell.name}» ({spell.spell_range.value})."
+    )
+
+
 def cast_combat_spell(
     peer_id: int,
     user_id: int,
@@ -929,7 +968,14 @@ def cast_combat_spell(
             (
                 item for item in state.combatants
                 if item.name.casefold() == target_name.casefold()
-                and (item.is_alive or (spell.healing_dice is not None and item.side == CombatSide.PLAYER))
+                and (
+                    item.is_alive
+                    or (
+                        spell.healing_dice is not None
+                        and item.side == CombatSide.PLAYER
+                        and item.character.hp == 0
+                    )
+                )
             ),
             None,
         )
@@ -937,6 +983,8 @@ def cast_combat_spell(
             raise ValueError(f"Цель «{target_name}» не найдена среди участников боя.")
     else:
         raise ValueError(f"Для «{spell.name}» укажи цель: /бой заклинание {spell.name}|ИМЯ.")
+
+    _validate_spell_range(caster, target, spell, session.current_location)
 
     if spell.casting_time == CastingTime.ACTION:
         consume_action(caster)
