@@ -991,7 +991,7 @@ def cast_combat_spell(
     else:
         consume_bonus_action(caster)
 
-    result = resolve_spell(caster, spell, target, slot_level)
+    result = resolve_spell(caster, spell, target, slot_level, state)
     record_combat_event(
         state,
         f"{caster.name} накладывает «{spell.name}» на {target.name}: "
