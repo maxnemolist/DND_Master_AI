@@ -1014,7 +1014,6 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
         | proficiency_names("backgroundSkills")
         | proficiency_names("extraSkills")
         | proficiency_names("expertise")
-        | proficiency_names("runtimeState")  # harmless for missing/non-list field
     )
     expertise = proficiency_names("expertise")
     extra_skills = _dice20_names(runtime.get("extraSkills"))
@@ -1132,6 +1131,9 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
     for feature in feature_details:
         resource = feature.get("resource") or {}
         resource_name = str(resource.get("name") or "")
+        if feature["name"].casefold() == "всплеск действий":
+            resource_max.setdefault("Всплеск действий", 1)
+            restore_on.setdefault("Всплеск действий", "short")
         if resource_name and isinstance(resource.get("numericMax"), dict):
             by_level = resource["numericMax"]
             eligible = [
