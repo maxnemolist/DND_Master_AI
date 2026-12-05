@@ -12,6 +12,7 @@ from ai.language import language_instruction
 from world.combat_trigger_def import CombatTriggerDef
 from world.combat_zone import Zone
 from world.location import Location
+from world.interactions import get_interactable_names, sanitize_generated_state_flags
 
 if TYPE_CHECKING:
     from memory.indexer import SemanticIndexer
@@ -122,6 +123,10 @@ class WorldGenerator:
                 filtered_keys,
             )
 
+        # --- Persistent door / lever / mechanism state ---
+        # This uses Location.state_flags, an existing persisted JSON column.
+        state_flags = sanitize_generated_state_flags(data.get("state_flags"))
+
         # --- Connections with mandatory back-links ---
         connections = list(data.get("connections", []))
         if required_connections:
@@ -215,6 +220,7 @@ class WorldGenerator:
                 npcs_present=list(data.get("npcs_present", [])),
                 items_available=items_available,
                 item_descriptions=item_descriptions,
+                state_flags=state_flags,
                 combat_zones=combat_zones_parsed,
                 combat_triggers=triggers_parsed,
                 npc_roles=npc_roles,
@@ -237,15 +243,17 @@ class WorldGenerator:
                 npcs_present=list(data.get("npcs_present", [])),
                 items_available=items_available,
                 item_descriptions=item_descriptions,
+                state_flags=state_flags,
                 combat_zones=[],
                 combat_triggers=triggers_parsed,
                 npc_roles=npc_roles,
             )
         logger.info(
-            "WORLD name=%r type=%s connections=%d aliases=%d zones=%d triggers=%d",
+            "WORLD name=%r type=%s connections=%d aliases=%d zones=%d triggers=%d interactables=%d",
             location.name, location_type,
             len(location.connections), len(location.exit_aliases),
             len(location.combat_zones), len(location.combat_triggers),
+            len(get_interactable_names(location)),
         )
 
         if self._indexer is not None and campaign_id:
