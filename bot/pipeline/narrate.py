@@ -98,18 +98,30 @@ def assemble_context(
             blocks.append(facts_block)
         blocks.append(scene)
 
-        # VK Long Poll history is also needed by the narrator for scene continuity.
+        # Keep verified VK facts and the chat log as separate sources. The
+        # structured scene above remains authoritative for current presence/location.
         vk_context = getattr(session, "vk_context", "")
-        if isinstance(vk_context, str) and vk_context.strip():
-            blocks.append(
-                "[VK CAMPAIGN CONTINUITY — RECENT PLAYER/DM HISTORY AND VERIFIED FACTS]\n"
-                "Используй журнал для непрерывности текущей сцены. Не перемещай NPC "
-                "и не меняй их положение или состояние, если игрок или подтверждённое "
-                "событие явно этого не сделал. Последние реплики мастера описывают "
-                "уже сыгранные события; не переписывай их задним числом. При конфликте "
-                "структурированная текущая локация и блок NPC выше имеют приоритет.\n"
-                + vk_context[-9000:]
-            )
+        vk_history_context = getattr(session, "vk_history_context", "")
+        if (
+            isinstance(vk_context, str) and vk_context.strip()
+        ) or (
+            isinstance(vk_history_context, str) and vk_history_context.strip()
+        ):
+            continuity_parts = [
+                "[VK CAMPAIGN CONTINUITY — VERIFIED FACTS AND ALREADY-PLAYED DIALOGUE]",
+                "Структурированная текущая локация, список NPC, предметов и выходов выше "
+                "определяют, что находится здесь и сейчас. Не переноси в текущую сцену "
+                "персонажей, предметы, комнаты или угрозы только потому, что они встречались "
+                "в старых репликах. Используй историю для непрерывности уже сыгранных событий, "
+                "не переписывай их задним числом.",
+            ]
+            if isinstance(vk_context, str) and vk_context.strip():
+                continuity_parts.append("Подтверждённые сведения и карточка:
+" + vk_context[-5000:])
+            if isinstance(vk_history_context, str) and vk_history_context.strip():
+                continuity_parts.append("История уже сыгранных ходов:
+" + vk_history_context[-9000:])
+            blocks.append("\n".join(continuity_parts))
         return "\n\n".join(blocks)
 
     loc = location
