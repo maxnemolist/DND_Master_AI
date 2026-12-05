@@ -5,6 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from ai.interpreter import _recover_declared_russian_move
+from app.characters import get_saving_throw_bonus
 from app.realm_service import (
     RealmVKService,
     _run_pipeline_locked,
@@ -12,8 +14,6 @@ from app.realm_service import (
     _handle_vk_scene_pickup,
     _build_vk_inventory,
 )
-from app.characters import get_saving_throw_bonus
-from ai.interpreter import _recover_declared_russian_move
 from main import (
     detect_pending_check_from_answer,
     detect_required_check,
