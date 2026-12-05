@@ -592,6 +592,24 @@ class SkillCheckTests(unittest.TestCase):
             ),
         )
 
+    def test_dm_saving_throw_requests_cover_all_six_abilities(self):
+        cases = [
+            ("спасбросок Силы", "save:strength"),
+            ("спасбросок Ловкости", "save:dexterity"),
+            ("спасбросок Телосложения", "save:constitution"),
+            ("спасбросок Интеллекта", "save:intelligence"),
+            ("спасбросок Мудрости", "save:wisdom"),
+            ("спасбросок Харизмы", "save:charisma"),
+        ]
+        for phrase, expected_key in cases:
+            with self.subTest(phrase=phrase):
+                result = detect_pending_check_from_answer(
+                    f"Нужен {phrase}, КС 15. Брось физический d20.",
+                    {"id": 42},
+                )
+                self.assertIsNotNone(result)
+                self.assertEqual(result[:3], (expected_key, 15, 42))
+
     def test_direct_saving_throw_request_is_detected(self):
         with patch("main.characters.get_active_character", return_value={"id": 7}):
             result = detect_required_check(

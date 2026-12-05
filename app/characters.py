@@ -1669,7 +1669,7 @@ def get_saving_throw_bonus(character, ability_key):
         "dexterity": {"dexterity", "dex", "dexteritysave", "лов", "ловкость"},
         "constitution": {"constitution", "con", "тел", "телосложение"},
         "intelligence": {"intelligence", "int", "инт", "интеллект"},
-        "wisdom": {"wisdom", "wis", "муд", "мудрость"},
+        "wisdom": {"wisdom", "wis", "муд", "мдр", "мудрость"},
         "charisma": {"charisma", "cha", "хар", "харизма"},
     }
     wanted = aliases.get(str(ability_key or "").casefold())

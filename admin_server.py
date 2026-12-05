@@ -1242,6 +1242,50 @@ _DICE20_SAVE_PROFICIENCIES = {
     "wizard": {"intelligence", "wisdom"},
 }
 
+_DICE20_SAVE_ALIASES = {
+    "strength": {"strength", "str", "сил", "сила", "силы"},
+    "dexterity": {"dexterity", "dex", "лов", "ловкость"},
+    "constitution": {"constitution", "con", "тел", "телосложение"},
+    "intelligence": {"intelligence", "int", "инт", "интеллект"},
+    "wisdom": {"wisdom", "wis", "мдр", "мудрость"},
+    "charisma": {"charisma", "cha", "хар", "харизма"},
+}
+
+
+def _dice20_extra_save_abilities(values: object) -> set[str]:
+    """Normalize Dice20 extra save proficiencies to canonical ability keys."""
+    aliases = {
+        alias: ability
+        for ability, names in _DICE20_SAVE_ALIASES.items()
+        for alias in names
+    }
+    result = set()
+    for name in _dice20_names(values):
+        normalized = re.sub(r"[^a-zа-яё]", "", name.casefold().replace("ё", "е"))
+        ability = aliases.get(normalized)
+        if ability:
+            result.add(ability)
+    return result
+
+
+def _dice20_saving_throw_bonuses(
+    ability_modifiers: dict[str, int],
+    proficiency: int,
+    class_id: str,
+    extra_saves: object = None,
+) -> dict[str, str]:
+    """Build all six sheet-derived saves; never ask the language model to infer them."""
+    proficient = set(_DICE20_SAVE_PROFICIENCIES.get(str(class_id or "").casefold(), set()))
+    proficient.update(_dice20_extra_save_abilities(extra_saves))
+    labels = {
+        "strength": "СИЛ", "dexterity": "ЛОВ", "constitution": "ТЕЛ",
+        "intelligence": "ИНТ", "wisdom": "МДР", "charisma": "ХАР",
+    }
+    return {
+        labels[key]: f"{ability_modifiers[key] + (proficiency if key in proficient else 0):+d}"
+        for key in labels
+    }
+
 
 def normalize_dice20_export(payload: object) -> dict[str, Any]:
     """Normalize a Dice20 v1 character export while retaining its full source JSON."""
@@ -1324,19 +1368,9 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
         if prof:
             skill_values[skill] = f"{bonus:+d}"
 
-    save_proficiencies = _DICE20_SAVE_PROFICIENCIES.get(class_id, set())
-    extra_saves = {
-        value.casefold()
-        for value in _dice20_names(runtime.get("extraSavingThrows"))
-    }
-    save_names = {
-        "strength": "СИЛ", "dexterity": "ЛОВ", "constitution": "ТЕЛ",
-        "intelligence": "ИНТ", "wisdom": "МДР", "charisma": "ХАР",
-    }
-    saving_throws = {
-        save_names[key]: f"{ability_modifiers[key] + (proficiency if key in save_proficiencies or key in extra_saves else 0):+d}"
-        for key in ability_keys
-    }
+    saving_throws = _dice20_saving_throw_bonuses(
+        ability_modifiers, proficiency, class_id, runtime.get("extraSavingThrows")
+    )
 
     attacks = []
     combat_weapons = source.get("combatWeapons") if isinstance(source.get("combatWeapons"), list) else []
@@ -1676,17 +1710,10 @@ def _refresh_dice20_derived_fields(data: dict[str, Any]) -> None:
     }
 
     class_id = str(sheet.get("class_id") or "").casefold()
-    save_proficiencies = _DICE20_SAVE_PROFICIENCIES.get(class_id, set())
     runtime = source.get("runtimeState") if isinstance(source.get("runtimeState"), dict) else {}
-    extra_saves = {name.casefold() for name in _dice20_names(runtime.get("extraSavingThrows"))}
-    save_names = {
-        "strength": "СИЛ", "dexterity": "ЛОВ", "constitution": "ТЕЛ",
-        "intelligence": "ИНТ", "wisdom": "МДР", "charisma": "ХАР",
-    }
-    saves = {
-        save_names[key]: f"{modifiers[key] + (proficiency if key in save_proficiencies or key in extra_saves else 0):+d}"
-        for key in ability_keys
-    }
+    saves = _dice20_saving_throw_bonuses(
+        modifiers, proficiency, class_id, runtime.get("extraSavingThrows")
+    )
     data["saving_throws"] = saves
     sheet["saving_throws"] = saves
 

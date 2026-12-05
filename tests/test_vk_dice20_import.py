@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import patch, MagicMock
 
+from app import characters
 from main import (
     build_dice20_character,
     dice20_preview,
@@ -138,6 +139,15 @@ class Dice20AttachmentTests(unittest.TestCase):
         self.assertEqual(character["strength"], "20")
         self.assertEqual(character["skills"]["атлетика"] if "атлетика" in character["skills"] else character["skills"]["Атлетика"], "+8")
         self.assertEqual(character["skills"]["Восприятие"], "+3")
+        self.assertEqual(character["saving_throws"], {
+            "СИЛ": "+8", "ЛОВ": "+1", "ТЕЛ": "+6",
+            "ИНТ": "+0", "МДР": "+0", "ХАР": "-1",
+        })
+        for ability, expected in {
+            "strength": 8, "dexterity": 1, "constitution": 6,
+            "intelligence": 0, "wisdom": 0, "charisma": -1,
+        }.items():
+            self.assertEqual(characters.get_saving_throw_bonus(character, ability), expected)
         self.assertEqual(character["attacks"][0]["attack_bonus"], 8)
         self.assertEqual(character["game_state"]["gold"], 507)
         self.assertEqual(character["game_state"]["current_hp"], 81)

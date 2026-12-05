@@ -232,6 +232,13 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertTrue(skills["Атлетика"]["proficient"])
         self.assertEqual(skills["Восприятие"]["bonus"], 3)
 
+        # Fighter proficiency is Strength + Constitution. The other four
+        # saves use only their ability modifiers.
+        self.assertEqual(normalized["saving_throws"], {
+            "СИЛ": "+8", "ЛОВ": "+1", "ТЕЛ": "+6",
+            "ИНТ": "+0", "МДР": "+0", "ХАР": "-1",
+        })
+
         self.assertEqual(normalized["attacks"][0]["attack_bonus"], 8)
         self.assertEqual(normalized["attacks"][0]["damage"], "1к8")
         self.assertEqual(normalized["currency"]["gold"], 507)
@@ -240,6 +247,49 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertEqual(next(r for r in normalized["resources"] if r["name"] == "Кости превосходства")["max"], 5)
         self.assertEqual(next(r for r in normalized["resources"] if r["name"] == "Познай своего врага")["current"], 1)
         self.assertEqual(next(r for r in normalized["resources"] if r["name"] == "Дополнительные атаки")["current"], 2)
+
+    def test_extra_saving_throw_proficiencies_accept_localized_and_english_names(self):
+        payload = dice20_payload()
+        payload["character"]["runtimeState"]["extraSavingThrows"] = [
+            "Мудрость", {"name": "Харизма"}, "dexterity", "unknown"
+        ]
+
+        normalized = normalize_dice20_export(payload)
+
+        self.assertEqual(normalized["saving_throws"], {
+            "СИЛ": "+8", "ЛОВ": "+4", "ТЕЛ": "+6",
+            "ИНТ": "+0", "МДР": "+3", "ХАР": "+2",
+        })
+
+    def test_refresh_recalculates_all_saves_with_the_same_normalization(self):
+        from admin_server import _refresh_dice20_derived_fields
+
+        payload = dice20_payload()
+        payload["character"]["runtimeState"]["extraSavingThrows"] = ["Мудрость"]
+        normalized = normalize_dice20_export(payload)
+        data = {
+            "dice20_export": payload,
+            "dice20_sheet": {
+                "class_id": "fighter",
+                "ability_scores": normalized["ability_scores"],
+                "saving_throws": normalized["saving_throws"],
+            },
+            "strength": "18",
+            "dexterity": "12",
+            "constitution": "17",
+            "intelligence": "10",
+            "wisdom": "11",
+            "charisma": "8",
+            "level": 7,
+        }
+
+        _refresh_dice20_derived_fields(data)
+
+        self.assertEqual(data["saving_throws"], {
+            "СИЛ": "+7", "ЛОВ": "+1", "ТЕЛ": "+6",
+            "ИНТ": "+0", "МДР": "+3", "ХАР": "-1",
+        })
+        self.assertEqual(data["dice20_sheet"]["saving_throws"], data["saving_throws"])
 
     def test_import_updates_existing_vk_row_and_preserves_pdf_and_game_inventory(self):
         result = import_dice20_character(self.character_id, dice20_payload())
