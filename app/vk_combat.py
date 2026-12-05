@@ -35,7 +35,9 @@ from engine.combat import (
     attack_requires_two_d20,
     check_combat_end,
     consume_action,
+    consume_bonus_action,
     get_current_combatant,
+    resolve_spell,
     record_combat_event,
     resolve_attack,
     resolve_attack_with_rolls,
@@ -58,7 +60,13 @@ from engine.inventory import (
     default_weapon_for_class,
     equip_item,
 )
-from engine.spells import create_spellcaster_state
+from engine.spells import (
+    SPELL_CATALOG,
+    CastingTime,
+    SpellRange,
+    can_cast_spell,
+    create_spellcaster_state,
+)
 from engine.npc_ai.scripted import decide_action_for, execute_action_plan
 from bot.combat_end import finalize_combat
 from bot.persistence import persist_session
@@ -318,7 +326,8 @@ def _apply_imported_spell_state(spellcaster, data: dict[str, Any], state: dict[s
     raw_spells = data.get("spells")
     if isinstance(raw_spells, list):
         spellcaster.spells_known = list(dict.fromkeys(
-            str(name).strip() for name in raw_spells
+            _canonical_spell_name(str(name).strip()) or str(name).strip()
+            for name in raw_spells
             if isinstance(name, str) and name.strip()
         ))
 
@@ -759,6 +768,177 @@ def _require_current_player(peer_id: int, user_id: int, state: CombatState):
     if current.side != CombatSide.PLAYER or owner != int(user_id):
         raise ValueError(f"Сейчас ход персонажа «{current.name}».")
     return current
+
+
+
+
+
+_SPELL_NAME_ALIASES = {
+    "огненный снаряд": "Fire Bolt",
+    "священное пламя": "Sacred Flame",
+    "луч холода": "Ray of Frost",
+    "свет": "Light",
+    "наставление": "Guidance",
+    "волшебная стрела": "Magic Missile",
+    "щит": "Shield",
+    "лечение ран": "Cure Wounds",
+    "лечащее слово": "Healing Word",
+    "лечащее слово": "Healing Word",
+    "горящие руки": "Burning Hands",
+    "громовая волна": "Thunderwave",
+    "метка охотника": "Hunter's Mark",
+    "благословение": "Bless",
+    "палящий луч": "Scorching Ray",
+    "удержание личности": "Hold Person",
+    "туманный шаг": "Misty Step",
+    "духовное оружие": "Spiritual Weapon",
+    "огненный шар": "Fireball",
+    "молния": "Lightning Bolt",
+    "контрзаклинание": "Counterspell",
+    "возрождение": "Revivify",
+}
+
+
+def _canonical_spell_name(name: str) -> str | None:
+    normalized = re.sub(r"\\s+", " ", str(name or "").casefold().replace("ё", "е")).strip()
+    if not normalized:
+        return None
+    if normalized in _SPELL_NAME_ALIASES:
+        return _SPELL_NAME_ALIASES[normalized]
+    for spell_name in SPELL_CATALOG:
+        if normalized == spell_name.casefold():
+            return spell_name
+    return None
+
+
+def _spell_is_supported_in_vk(spell) -> bool:
+    # The current combat schema resolves one target at a time. Do not silently
+    # turn area spells, attack-roll spells, or narrative-only spells into hits.
+    if spell.name in {"Burning Hands", "Thunderwave", "Fireball", "Lightning Bolt"}:
+        return False
+    if spell.damage_dice and spell.saving_throw is None and spell.name != "Magic Missile":
+        return False
+    return bool(spell.damage_dice or spell.healing_dice or spell.condition_applied)
+
+
+def list_known_combat_spells(peer_id: int, user_id: int) -> str:
+    _, _, state = _combat_state(peer_id)
+    caster = _require_current_player(peer_id, user_id, state)
+    if caster.spellcaster is None:
+        raise ValueError(f"{caster.name} не может накладывать заклинания.")
+    known = []
+    for raw_name in caster.spellcaster.spells_known:
+        canonical = _canonical_spell_name(raw_name)
+        spell = SPELL_CATALOG.get(canonical) if canonical else None
+        if spell is None:
+            known.append(f"• {raw_name} — пока нет в каталоге движка")
+            continue
+        if not _spell_is_supported_in_vk(spell):
+            known.append(f"• {spell.name} — механика ещё не подключена")
+            continue
+        if spell.level == 0:
+            availability = "заговор"
+        else:
+            slots = [
+                f"{level} ур.: {count}"
+                for level, count in sorted(caster.spellcaster.spell_slots_remaining.items())
+                if level >= spell.level and count > 0
+            ]
+            availability = ", ".join(slots) if slots else "нет ячеек"
+        known.append(f"• {spell.name} (ур. {spell.level}; {availability})")
+    if not known:
+        return f"У {caster.name} не распознаны известные заклинания в листе персонажа."
+    return "✨ Заклинания " + caster.name + ":\n" + "\n".join(known)
+
+
+def cast_combat_spell(
+    peer_id: int,
+    user_id: int,
+    spell_name: str,
+    target_name: str | None = None,
+    slot_level: int | None = None,
+) -> str:
+    service, session, state = _combat_state(peer_id)
+    caster = _require_current_player(peer_id, user_id, state)
+    if caster.spellcaster is None:
+        raise ValueError(f"{caster.name} не является заклинателем.")
+    pending = _get_pending(peer_id)
+    if pending is not None:
+        raise ValueError("Сначала заверши ожидаемый бросок атаки или урона.")
+    canonical = _canonical_spell_name(spell_name)
+    if canonical is None:
+        raise ValueError(
+            f"Заклинание «{spell_name}» не найдено в каталоге. "
+            "Посмотри доступные: /бой заклинания."
+        )
+    spell = SPELL_CATALOG[canonical]
+    if not _spell_is_supported_in_vk(spell):
+        raise ValueError(
+            f"«{spell.name}» пока не подключено к боевым правилам VK "
+            "(нужна отдельная механика области, атаки или эффекта)."
+        )
+    if not can_cast_spell(caster.spellcaster, spell):
+        raise ValueError(
+            f"{caster.name} не знает «{spell.name}» или не имеет подходящей ячейки."
+        )
+    if spell.level > 0:
+        if slot_level is None:
+            available_levels = [
+                level for level, count in sorted(caster.spellcaster.spell_slots_remaining.items())
+                if level >= spell.level and count > 0
+            ]
+            if not available_levels:
+                raise ValueError(f"Нет ячеек для «{spell.name}».")
+            slot_level = available_levels[0]
+        if slot_level < spell.level or caster.spellcaster.spell_slots_remaining.get(slot_level, 0) <= 0:
+            raise ValueError(f"Нет доступной ячейки {slot_level} уровня для «{spell.name}».")
+    if spell.casting_time == CastingTime.ACTION:
+        if caster.action_budget.action_used:
+            raise ValueError("Действие уже потрачено в этом ходу.")
+    elif spell.casting_time == CastingTime.BONUS_ACTION:
+        if caster.action_budget.bonus_action_used:
+            raise ValueError("Бонусное действие уже потрачено в этом ходу.")
+    elif spell.casting_time == CastingTime.REACTION:
+        raise ValueError("Реактивные заклинания пока недоступны: движок ещё не передаёт триггер реакции.")
+    else:
+        raise ValueError("Заклинания с временем накладывания от 1 минуты нельзя применять в бою.")
+
+    if spell.spell_range == SpellRange.SELF:
+        target = caster
+    elif target_name:
+        target = next(
+            (
+                item for item in state.combatants
+                if item.name.casefold() == target_name.casefold()
+                and (item.is_alive or (spell.healing_dice is not None and item.side == CombatSide.PLAYER))
+            ),
+            None,
+        )
+        if target is None:
+            raise ValueError(f"Цель «{target_name}» не найдена среди участников боя.")
+    else:
+        raise ValueError(f"Для «{spell.name}» укажи цель: /бой заклинание {spell.name}|ИМЯ.")
+
+    if spell.casting_time == CastingTime.ACTION:
+        consume_action(caster)
+    else:
+        consume_bonus_action(caster)
+
+    result = resolve_spell(caster, spell, target, slot_level)
+    record_combat_event(
+        state,
+        f"{caster.name} накладывает «{spell.name}» на {target.name}: "
+        f"урон {result.damage}, лечение {result.healing}, эффект {result.condition_applied or 'нет'}.",
+    )
+    summary = (
+        f"✨ {caster.name} накладывает «{spell.name}» на {target.name}. "
+        f"Урон: {result.damage}; лечение: {result.healing}."
+    )
+    if result.condition_applied:
+        summary += f" Состояние: {result.condition_applied}."
+    if result.save_outcome is not None:
+        summary += f" Спасбросок цели: {result.save_outcome.value}."
+    return _finish_player_turn(peer_id, service, session, summary)
 
 
 def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: str | None = None) -> str:
