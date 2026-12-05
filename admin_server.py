@@ -1269,7 +1269,7 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
     currency = source.get("currency") if isinstance(source.get("currency"), dict) else {}
     biography = str(source.get("biography") or "")
     alignment_match = re.search(
-        r"(?im)^#{0,6}\\s*мировоззрение\\s*\\n+([^\\n#]+)",
+        r"(?im)^#{0,6}\s*мировоззрение\s*\n+([^\n#]+)",
         biography,
     )
     alignment = alignment_match.group(1).strip() if alignment_match else ""
