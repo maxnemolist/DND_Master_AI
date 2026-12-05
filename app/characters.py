@@ -535,23 +535,35 @@ def _extract_skills_from_text(text):
         "убеждение": ("убеждение",),
         "уход за животными": ("уход за животными", "дрессировка"),
     }
-    for line in (text or "").splitlines():
-        for skill, variants in aliases.items():
-            if skill in result:
-                continue
-            for variant in variants:
-                escaped = re.escape(variant)
-                patterns = (
-                    rf"(?<![а-яa-z]){escaped}\s*([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)",
-                    rf"(?<![а-яa-z])([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)\s*{escaped}(?![а-яa-z])",
-                )
-                for pattern in patterns:
-                    match = re.search(pattern, line, re.IGNORECASE)
-                    if match:
-                        result[skill] = match.group(1).replace(" ", "")
-                        break
-                if skill in result:
-                    break
+    source = text or ""
+    occurrences = []
+    for skill, variants in aliases.items():
+        for variant in variants:
+            for match in re.finditer(
+                rf"(?<![а-яa-z]){re.escape(variant)}(?![а-яa-z])",
+                source,
+                re.IGNORECASE,
+            ):
+                occurrences.append((match.start(), match.end(), skill))
+    occurrences.sort()
+    for index, (start, end, skill) in enumerate(occurrences):
+        if skill in result:
+            continue
+        line_end = source.find("\n", end)
+        if line_end < 0:
+            line_end = len(source)
+        next_skill = next(
+            (
+                other_start
+                for other_start, _, other_skill in occurrences[index + 1:]
+                if other_skill != skill and other_start < line_end
+            ),
+            line_end,
+        )
+        segment = source[end:next_skill]
+        bonus = re.search(r"(?<!\d)([+-]\s*\d{1,2}|0)(?!\d)", segment)
+        if bonus:
+            result[skill] = bonus.group(1).replace(" ", "")
     return result
 
 
