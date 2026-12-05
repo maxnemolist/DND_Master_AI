@@ -427,7 +427,7 @@ def handle_roll_command(user_id, peer_id, text):
                     "target": pending_after[2].get("target"),
                     "weapon": pending_after[2].get("weapon"),
                     "damage_expr": pending_after[2].get("damage_expr"),
-                })
+                }, peer_id=peer_id)
                 if pending_after
                 and pending_after[0] == int(user_id)
                 and pending_after[1] in {"damage", "spell_damage"}
@@ -656,8 +656,58 @@ def _text_button(label, payload, color="secondary"):
     }
 
 
-def make_navigation_keyboard(kind=None, context=None):
-    """Build the always-visible VK reply keyboard, optionally with a dice button."""
+def _combat_keyboard_rows(peer_id):
+    """Build contextual combat controls for the always-visible VK keyboard."""
+    if peer_id is None:
+        return []
+    try:
+        _, _, state = vk_combat._combat_state(peer_id)
+        if not state.is_active:
+            return []
+        current = vk_combat.get_current_combatant(state)
+    except Exception:
+        return []
+
+    rows = []
+    if current.side != vk_combat.CombatSide.PLAYER:
+        return [[
+            _text_button("📊 Статус боя", {"action": "menu", "command": "/бой статус"})
+        ]]
+
+    from engine.conditions import is_incapacitated
+    can_act = current.character.hp > 0 and not is_incapacitated(current.conditions)
+    controls = [
+        _text_button("📊 Статус боя", {"action": "menu", "command": "/бой статус"}),
+        _text_button("✨ Заклинания", {"action": "menu", "command": "/бой заклинания"}),
+    ]
+    if can_act:
+        controls.append(
+            _text_button("🛡 Защита", {"action": "menu", "command": "/бой защита"})
+        )
+    controls.append(
+        _text_button("⏭ Пропустить", {"action": "menu", "command": "/бой пропустить"})
+    )
+    rows.append(controls)
+
+    if can_act and not current.action_budget.action_used:
+        enemies = [
+            item for item in state.combatants
+            if item.side == vk_combat.CombatSide.ENEMY and item.is_alive and not item.fled
+        ]
+        for start in range(0, min(len(enemies), 8), 2):
+            rows.append([
+                _text_button(
+                    f"⚔️ {enemy.name[:24]}",
+                    {"action": "combat_attack", "target": enemy.name},
+                    "primary",
+                )
+                for enemy in enemies[start:start + 2]
+            ])
+    return rows
+
+
+def make_navigation_keyboard(kind=None, context=None, peer_id=None):
+    """Build the persistent VK navigation and combat keyboard, plus an optional dice button."""
     buttons = [
         [
             _text_button(label, {"action": "menu", "command": command}, "primary" if i in (0, 3) else "secondary")
@@ -676,6 +726,7 @@ def make_navigation_keyboard(kind=None, context=None):
             for label, command in MENU_BUTTONS[6:]
         ],
     ]
+    buttons.extend(_combat_keyboard_rows(peer_id))
 
     label = DIGITAL_ROLL_LABELS.get(kind) if kind else None
     if label:
@@ -688,15 +739,14 @@ def make_navigation_keyboard(kind=None, context=None):
         ])
 
     # one_time=False keeps the same menu visible after a button press.
-    # No "inline" key: this is a persistent reply keyboard, not a message-local inline keyboard.
     return {"one_time": False, "buttons": buttons}
 
 
-def make_digital_roll_keyboard(kind, context=None):
-    """Persistent navigation keyboard plus the current contextual digital-dice option."""
+def make_digital_roll_keyboard(kind, context=None, peer_id=None):
+    """Persistent navigation/combat keyboard plus the current digital-dice option."""
     if kind not in DIGITAL_ROLL_LABELS:
         raise ValueError(f"Unknown digital roll kind: {kind}")
-    return make_navigation_keyboard(kind, context)
+    return make_navigation_keyboard(kind, context, peer_id)
 
 
 def parse_message_payload(message):
@@ -727,12 +777,30 @@ def digital_roll_kind_from_message(message):
 
 
 _MENU_COMMAND_BY_LABEL = {label: command for label, command in MENU_BUTTONS}
-_MENU_ALLOWED_COMMANDS = {command for _, command in MENU_BUTTONS}
+_MENU_ALLOWED_COMMANDS = {
+    command for _, command in MENU_BUTTONS
+} | {"/бой защита", "/бой пропустить", "/бой заклинания"}
 
 
-def menu_command_from_message(message):
-    """Translate a persistent menu button into an existing bot command."""
+def menu_command_from_message(message, peer_id=None):
+    """Translate a persistent menu/combat button into a validated bot command."""
     payload = parse_message_payload(message)
+    if payload and payload.get("action") == "combat_attack":
+        target = str(payload.get("target") or "").strip()
+        if not target or peer_id is None:
+            return None
+        try:
+            _, _, state = vk_combat._combat_state(peer_id)
+            if any(
+                item.side == vk_combat.CombatSide.ENEMY
+                and item.is_alive and not item.fled
+                and item.name.casefold() == target.casefold()
+                for item in state.combatants
+            ):
+                return f"/бой атака {target}"
+        except Exception:
+            return None
+        return None
     if payload and payload.get("action") == "menu":
         command = payload.get("command")
         return command if command in _MENU_ALLOWED_COMMANDS else None
@@ -746,7 +814,7 @@ def send_message(peer_id, message, keyboard=None):
         "random_id": random.randint(1, 2**31 - 1),
         "message": message[:4000],
     }
-    active_keyboard = keyboard if keyboard is not None else make_navigation_keyboard()
+    active_keyboard = keyboard if keyboard is not None else make_navigation_keyboard(peer_id=peer_id)
     params["keyboard"] = json.dumps(active_keyboard, ensure_ascii=False)
     vk_api("messages.send", **params)
 
@@ -1009,7 +1077,7 @@ def handle_battle_command(user_id, peer_id, text):
             send_message(
                 peer_id,
                 answer,
-                keyboard=make_digital_roll_keyboard(roll_kind, roll_context) if roll_kind else None,
+                keyboard=make_digital_roll_keyboard(roll_kind, roll_context, peer_id) if roll_kind else None,
             )
         except (ValueError, TypeError) as error:
             send_message(peer_id, str(error))
@@ -1171,7 +1239,7 @@ def handle_free_text_combat_action(user_id, peer_id, message):
         save_history(peer_id, "assistant", answer)
         send_message(
             peer_id, answer,
-            keyboard=make_digital_roll_keyboard(kind, context) if kind else None,
+            keyboard=make_digital_roll_keyboard(kind, context, peer_id) if kind else None,
         )
     except Exception as error:
         answer = str(error)
@@ -1909,7 +1977,7 @@ def main():
                     )
                     continue
 
-                menu_command = menu_command_from_message(msg)
+                menu_command = menu_command_from_message(msg, peer_id)
                 if menu_command:
                     text = menu_command
 
