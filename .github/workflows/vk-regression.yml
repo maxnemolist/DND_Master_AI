@@ -28,5 +28,22 @@ jobs:
         run: |
           python -m compileall -q main.py admin_server.py app ai bot db engine memory world
 
+      - name: Validate embedded admin panel JavaScript
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          source = Path("admin_server.py").read_text(encoding="utf-8")
+          page = re.search(r'HTML_PAGE = r"""(.*?)"""', source, re.S)
+          if page is None:
+              raise SystemExit("HTML_PAGE block was not found")
+          script = re.search(r"<script>(.*?)</script>", page.group(1), re.S)
+          if script is None:
+              raise SystemExit("Admin panel script block was not found")
+          Path("/tmp/dnd-admin-panel.js").write_text(script.group(1), encoding="utf-8")
+          PY
+          node --check /tmp/dnd-admin-panel.js
+
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
