@@ -28,7 +28,6 @@ _RUSSIAN_MOVE_INTENT_RE = re.compile(
     r"возвращаюсь|следую|покидаю|вылезаю|выбираюсь|выбираю\s+(?:путь|дорогу|выход))\b",
     re.IGNORECASE,
 )
-"""Clamp défensif — le 4b ne doit jamais imposer plus de 3 intentions."""
 
 
 def _parse_pending_intents(raw: object) -> list[str]:
@@ -363,7 +362,7 @@ def _recover_declared_russian_move(
     # A bare "I climb out / get out" can safely use the sole visible exit;
     # with multiple exits we require the player to name the intended route.
     if not matches and len(exits) == 1 and re.search(
-        r"\\b(?:вылезаю|выбираюсь|выхожу|покидаю)\\b", text, re.IGNORECASE,
+        r"\b(?:вылезаю|выбираюсь|выхожу|покидаю)\b", text, re.IGNORECASE,
     ):
         return exits[0]
     return None
