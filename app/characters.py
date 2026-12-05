@@ -535,15 +535,47 @@ def _extract_skills_from_text(text):
         "убеждение": ("убеждение",),
         "уход за животными": ("уход за животными", "дрессировка"),
     }
+    source = text or ""
     for skill, variants in aliases.items():
         for variant in variants:
-            pattern = re.compile(
+            patterns = (
                 rf"(?<![а-яa-z]){re.escape(variant)}[^\n]{{0,42}}?([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)",
-                re.IGNORECASE,
+                rf"(?<![а-яa-z])([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)[^\n]{{0,24}}?{re.escape(variant)}(?![а-яa-z])",
             )
-            match = pattern.search(text or "")
-            if match:
-                result[skill] = match.group(1).replace(" ", "")
+            for pattern in patterns:
+                match = re.search(pattern, source, re.IGNORECASE)
+                if match:
+                    result[skill] = match.group(1).replace(" ", "")
+                    break
+            if skill in result:
+                break
+    return result
+
+
+def _extract_saves_from_text(text):
+    result = {}
+    abilities = {
+        "сила": ("сила", "сил"),
+        "ловкость": ("ловкость", "лов"),
+        "телосложение": ("телосложение", "тел"),
+        "интеллект": ("интеллект", "инт"),
+        "мудрость": ("мудрость", "муд"),
+        "харизма": ("харизма", "хар"),
+    }
+    source = text or ""
+    for ability, aliases in abilities.items():
+        for alias in aliases:
+            escaped = re.escape(alias)
+            patterns = (
+                rf"(?<![а-яa-z]){escaped}[^\n]{{0,28}}?([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)",
+                rf"(?<![а-яa-z])([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)[^\n]{{0,20}}?{escaped}(?![а-яa-z])",
+            )
+            for pattern in patterns:
+                match = re.search(pattern, source, re.IGNORECASE)
+                if match:
+                    result[ability] = match.group(1).replace(" ", "")
+                    break
+            if ability in result:
                 break
     return result
 
@@ -1130,6 +1162,8 @@ def parse_character(pdf_data):
         skills.setdefault(key, value)
 
     saving_throws = _parse_saving_throws(fields, pages)
+    for key, value in _extract_saves_from_text(text).items():
+        saving_throws.setdefault(key, value)
     attacks = _extract_attacks(fields, text, pages)
 
     languages = _field_value(
