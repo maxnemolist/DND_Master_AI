@@ -843,7 +843,6 @@ def _spell_is_supported_in_vk(spell) -> bool:
 def list_known_combat_spells(peer_id: int, user_id: int) -> str:
     _, _, state = _combat_state(peer_id)
     caster = _require_current_player(peer_id, user_id, state)
-    _require_action_capable(caster)
     if caster.spellcaster is None:
         raise ValueError(f"{caster.name} не может накладывать заклинания.")
     known = []
@@ -919,6 +918,7 @@ def cast_combat_spell(
 ) -> str:
     service, session, state = _combat_state(peer_id)
     caster = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(caster)
     if caster.spellcaster is None:
         raise ValueError(f"{caster.name} не является заклинателем.")
     pending = _get_pending(peer_id)
