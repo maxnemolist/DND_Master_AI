@@ -167,7 +167,7 @@ def dice20_payload():
                 "source": "Гифф",
                 "description": "Особенность расы.",
             }],
-            "portraitUrl": "https://example.invalid/arden.jpg",
+            "portraitUrl": "https://dice20.org/storage/v1/object/public/character-portraits/arden.jpg",
             "portraitCrop": {"x": 0, "y": 0, "width": 100, "height": 100},
             "biography": "## Мировоззрение\n\nНейтрально-добрый",
             "notes": "Тестовый лист",
@@ -250,7 +250,7 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertEqual(detail["hp"], 72)
         self.assertEqual(detail["max_hp"], 81)
         self.assertEqual(detail["ac"], 19)
-        self.assertEqual(detail["portrait_url"], "https://example.invalid/arden.jpg")
+        self.assertEqual(detail["portrait_url"], "https://dice20.org/storage/v1/object/public/character-portraits/arden.jpg")
         self.assertEqual(detail["currency"]["gold"], 507)
         self.assertEqual(len(detail["inventory_items"]), 2)
         self.assertEqual(len(detail["creatures"]), 1)
