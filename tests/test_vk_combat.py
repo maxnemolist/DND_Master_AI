@@ -1392,3 +1392,79 @@ class ConcentrationDurationExpiryTests(unittest.TestCase):
             condition.condition_type == ConditionType.RESTRAINED
             for condition in target.conditions
         ))
+
+
+class PersistentVKCombatKeyboardTests(unittest.TestCase):
+    def test_active_combat_keyboard_always_shows_action_controls_and_targets(self) -> None:
+        import json
+        import main
+        from engine.combat import CombatState
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        goblin, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(combatants=[hero, goblin], current_turn_index=0)
+        with patch("main.vk_combat._combat_state", return_value=(None, None, state)):
+            keyboard = main.make_navigation_keyboard(peer_id=123)
+        buttons = [
+            button for row in keyboard["buttons"] for button in row
+        ]
+        payloads = [
+            json.loads(button["action"]["payload"])
+            for button in buttons
+        ]
+        self.assertIn("/бой защита", [p.get("command") for p in payloads])
+        self.assertIn("/бой пропустить", [p.get("command") for p in payloads])
+        self.assertIn("/бой заклинания", [p.get("command") for p in payloads])
+        attack_payload = next(
+            p for p in payloads
+            if p.get("action") == "combat_attack"
+        )
+        self.assertEqual(attack_payload["target"], "Goblin")
+        with patch("main.vk_combat._combat_state", return_value=(None, None, state)):
+            self.assertEqual(
+                main.menu_command_from_message(
+                    {"payload": attack_payload}, 123
+                ),
+                "/бой атака Goblin",
+            )
+
+    def test_combat_keyboard_hides_attack_when_action_is_spent(self) -> None:
+        import json
+        import main
+        from engine.combat import CombatState
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        goblin, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        hero.action_budget.action_used = True
+        state = CombatState(combatants=[hero, goblin], current_turn_index=0)
+        with patch("main.vk_combat._combat_state", return_value=(None, None, state)):
+            keyboard = main.make_navigation_keyboard(peer_id=123)
+        payloads = [
+            json.loads(button["action"]["payload"])
+            for row in keyboard["buttons"] for button in row
+        ]
+        self.assertFalse(any(p.get("action") == "combat_attack" for p in payloads))
+        self.assertNotIn("/бой защита", [p.get("command") for p in payloads])
+        self.assertIn("/бой пропустить", [p.get("command") for p in payloads])
+
+    def test_digital_roll_keyboard_keeps_combat_controls_visible(self) -> None:
+        import json
+        import main
+        from engine.combat import CombatState
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        goblin, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(combatants=[hero, goblin], current_turn_index=0)
+        with patch("main.vk_combat._combat_state", return_value=(None, None, state)):
+            keyboard = main.make_digital_roll_keyboard(
+                "attack",
+                {"attacker": "Hero", "target": "Goblin", "weapon": "Longsword"},
+                peer_id=123,
+            )
+        labels = [
+            button["action"]["label"]
+            for row in keyboard["buttons"] for button in row
+        ]
+        self.assertIn("🎲 Автобросок атаки", labels)
+        self.assertIn("🛡 Защита", labels)
+        self.assertIn("⚔️ Goblin", labels)
