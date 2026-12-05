@@ -1163,6 +1163,22 @@ def apply_damage(
     if damage <= 0:
         return combatant
 
+    was_downed = (
+        combatant.side == CombatSide.PLAYER
+        and combatant.character.hp <= 0
+        and combatant.is_alive
+    )
+
+    # A hit against a character already at 0 HP causes a failed death save.
+    # Do not reset the accumulated death saves on every subsequent hit.
+    if was_downed:
+        combatant.death_saves.failures = min(
+            3, combatant.death_saves.failures + 1
+        )
+        if combatant.death_saves.failures >= 3:
+            combatant.is_alive = False
+        return combatant
+
     combatant.character.hp = max(0, combatant.character.hp - damage)
 
     # Concentration save hook — runs BEFORE death transitions so that a
