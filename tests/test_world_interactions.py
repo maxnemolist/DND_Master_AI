@@ -187,6 +187,32 @@ class SceneInteractionTests(unittest.TestCase):
             },
         )
 
+    def test_location_flags_survive_realai_database_round_trip(self) -> None:
+        from db.database import get_engine, get_session_factory, init_db
+        from db.repositories.campaign_repo import CampaignRepository
+        from db.repositories.location_repo import LocationRepository
+        from world.campaign import Campaign
+
+        engine = get_engine("sqlite:///:memory:")
+        try:
+            init_db(engine)
+            factory = get_session_factory(engine)
+            campaign = Campaign(name="Interaction persistence test")
+            location = self.make_door_location()
+            with factory() as db:
+                CampaignRepository(db).save(campaign)
+                LocationRepository(db).save(location, campaign.id)
+                db.commit()
+
+            with factory() as db:
+                restored = LocationRepository(db).get_by_name(location.name, campaign.id)
+
+            self.assertIsNotNone(restored)
+            self.assertEqual(restored.state_flags, location.state_flags)
+            self.assertEqual(get_blocked_exits(restored), ["Внутренний зал"])
+        finally:
+            engine.dispose()
+
     def test_world_generator_preserves_generated_interaction_flags(self) -> None:
         class FakeClient:
             def chat_json(self, *args, **kwargs):
