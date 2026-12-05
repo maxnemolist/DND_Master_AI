@@ -1028,3 +1028,90 @@ class ConcentrationLinkedEffectTests(unittest.TestCase):
             and c.concentration_spell == "New Bind"
             for c in target.conditions
         ))
+
+
+class CombatStatePersistenceRoundTripTests(unittest.TestCase):
+    def test_combat_resources_and_effect_metadata_survive_database_restart(self) -> None:
+        from db.database import get_engine, get_session_factory, init_db
+        from db.repositories import CampaignRepository
+        from bot.game_session import GameSession
+        from bot.persistence import persist_session
+        from engine.combat import CombatState, DeathSaves
+        from engine.conditions import (
+            ActiveCondition, ConditionType, DurationTickTiming,
+        )
+        from engine.character import Ability
+        from engine.spells import SpellcasterState
+        from world.campaign import Campaign
+
+        engine = get_engine("sqlite:///:memory:")
+        init_db(engine)
+        factory = get_session_factory(engine)
+        campaign = Campaign(name="Combat restart regression")
+        db = factory()
+        try:
+            CampaignRepository(db).save(campaign)
+            db.commit()
+        finally:
+            db.close()
+
+        mage, _ = make_combatant("Mage", CombatSide.PLAYER)
+        goblin, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        mage.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Hold Person"],
+            spell_slots_max={1: 4, 2: 2},
+            spell_slots_remaining={1: 3, 2: 1},
+            concentration_spell="Hold Person",
+        )
+        mage.conditions.append(ActiveCondition(
+            condition_type=ConditionType.CONCENTRATING,
+            source="Hold Person",
+        ))
+        goblin.conditions.append(ActiveCondition(
+            condition_type=ConditionType.PARALYZED,
+            source="Hold Person",
+            duration_rounds=4,
+            duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+            duration_owner="Mage",
+            concentration_owner="Mage",
+            concentration_spell="Hold Person",
+        ))
+        mage.death_saves = DeathSaves(successes=1, failures=2)
+        mage.action_budget.action_used = True
+        state = CombatState(
+            combatants=[mage, goblin],
+            current_turn_index=1,
+            round_number=3,
+        )
+        game_session = GameSession(campaign=campaign, combat_state=state)
+        try:
+            persist_session(factory, game_session)
+
+            # Simulate a process restart: load a fresh campaign object and
+            # reconstruct the combat state only from its persisted JSON.
+            db = factory()
+            try:
+                restored_campaign = CampaignRepository(db).get_by_id(campaign.id)
+            finally:
+                db.close()
+            restored = CombatState.model_validate_json(
+                restored_campaign.combat_state_json
+            )
+            restored_mage, restored_goblin = restored.combatants
+            self.assertEqual(restored.round_number, 3)
+            self.assertEqual(restored.current_turn_index, 1)
+            self.assertEqual(restored_mage.spellcaster.spell_slots_remaining, {1: 3, 2: 1})
+            self.assertEqual(restored_mage.spellcaster.concentration_spell, "Hold Person")
+            self.assertEqual(restored_mage.death_saves.failures, 2)
+            self.assertTrue(restored_mage.action_budget.action_used)
+            effect = next(
+                c for c in restored_goblin.conditions
+                if c.condition_type == ConditionType.PARALYZED
+            )
+            self.assertEqual(effect.duration_owner, "Mage")
+            self.assertEqual(effect.concentration_owner, "Mage")
+            self.assertEqual(effect.concentration_spell, "Hold Person")
+            self.assertEqual(effect.duration_rounds, 4)
+        finally:
+            engine.dispose()
