@@ -270,6 +270,32 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertEqual(stored["game_state"]["current_hp"], 72)
         self.assertEqual(stored["dice20_export"]["version"], 1)
 
+    def test_manual_character_edits_recalculate_dice20_derived_bonuses(self):
+        import_dice20_character(self.character_id, dice20_payload())
+        from admin_server import update_player_character
+
+        update_player_character(self.character_id, {
+            "name": "Арден",
+            "char_class": "Воин",
+            "race": "Гифф",
+            "level": 7,
+            "hp": 70,
+            "max_hp": 81,
+            "ac": 19,
+            "ability_scores": {
+                "STR": 18, "DEX": 14, "CON": 17,
+                "INT": 10, "WIS": 11, "CHA": 8,
+            },
+        })
+
+        detail = get_player_character_detail(self.character_id)
+        skills = {item["name"]: item for item in detail["skills"]}
+        self.assertEqual(detail["ability_scores"]["STR"]["modifier"], 4)
+        self.assertEqual(skills["Атлетика"]["bonus"], 7)
+        self.assertEqual(detail["attacks"][0]["attack_bonus"], 7)
+        self.assertEqual(detail["initiative"], 2)
+        self.assertEqual(detail["passive_perception"], 13)
+
     def test_rejects_non_dice20_and_incomplete_character_exports(self):
         with self.assertRaises(ValueError):
             normalize_dice20_export({"version": 2, "character": {}})
