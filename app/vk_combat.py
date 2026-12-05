@@ -305,6 +305,49 @@ def _enum_from_alias(raw: Any, aliases: dict[str, Any], label: str):
     )
 
 
+def _apply_imported_spell_state(spellcaster, data: dict[str, Any], state: dict[str, Any]):
+    """Hydrate spell knowledge and remaining slots from an imported Dice20 sheet.
+
+    PDF sheets without structured spell data keep the class-derived slot
+    progression and an empty spell list; we never invent known spells.
+    """
+    if spellcaster is None:
+        return None
+
+    raw_spells = data.get("spells")
+    if isinstance(raw_spells, list):
+        spellcaster.spells_known = list(dict.fromkeys(
+            str(name).strip() for name in raw_spells
+            if isinstance(name, str) and name.strip()
+        ))
+
+    raw_slots = state.get("spell_slots")
+    raw_used = state.get("used_slots")
+    if isinstance(raw_slots, list):
+        totals = []
+        for value in raw_slots[:9]:
+            try:
+                totals.append(max(0, min(99, int(value))))
+            except (TypeError, ValueError):
+                totals.append(0)
+        # Dice20 exports may contain an empty nine-slot array for characters
+        # whose spell slots were never initialized. In that case retain the
+        # rules-derived progression instead of replacing it with all zeroes.
+        if any(totals):
+            used_values = raw_used if isinstance(raw_used, list) else []
+            maximum = {index + 1: count for index, count in enumerate(totals) if count}
+            remaining = {}
+            for level, count in maximum.items():
+                try:
+                    used = max(0, int(used_values[level - 1])) if level - 1 < len(used_values) else 0
+                except (TypeError, ValueError):
+                    used = 0
+                remaining[level] = max(0, count - min(count, used))
+            spellcaster.spell_slots_max = maximum
+            spellcaster.spell_slots_remaining = remaining
+    return spellcaster
+
+
 def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any, str]:
     data = member["data"]
     fields = data.get("fields") or {}
@@ -390,6 +433,7 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     equip_item(inventory, weapon.name, EquipmentSlot.MAIN_HAND)
 
     spellcaster = create_spellcaster_state(char_class, level)
+    spellcaster = _apply_imported_spell_state(spellcaster, data, state)
     return char, inventory, spellcaster, weapon.name
 
 
