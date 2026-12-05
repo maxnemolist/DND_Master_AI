@@ -156,6 +156,88 @@ SKILL_NAME_PATTERNS = {
     "убеждение": r"\bубеждени(?:е|я|ю|ем|и)\b",
 }
 
+# Saving throws are separate from skills in D&D and in the character-sheet
+# importer. Store them in the existing pending_checks.skill_key column using
+# a namespaced key; no DB migration is required.
+SAVING_THROW_ABILITIES = {
+    "strength": {
+        "label": "Силы",
+        "aliases": {"сила", "силы", "силу", "силой", "strength", "str"},
+        "pattern": r"\b(?:спасброс\w*(?:\s+на)?\s+сил(?:а|ы|у|е|ой)|(?:strength|str)\s+(?:saving\s+throw|save)|(?:saving\s+throw|save)\s+(?:strength|str))\b",
+    },
+    "dexterity": {
+        "label": "Ловкости",
+        "aliases": {"ловкость", "ловкости", "ловкостью", "dexterity", "dex"},
+        "pattern": r"\b(?:спасброс\w*(?:\s+на)?\s+ловкост(?:ь|и|ью)|(?:dexterity|dex)\s+(?:saving\s+throw|save)|(?:saving\s+throw|save)\s+(?:dexterity|dex))\b",
+    },
+    "constitution": {
+        "label": "Телосложения",
+        "aliases": {"телосложение", "телосложения", "телосложению", "constitution", "con"},
+        "pattern": r"\b(?:спасброс\w*(?:\s+на)?\s+телосложени(?:е|я|ю|ем|и)|(?:constitution|con)\s+(?:saving\s+throw|save)|(?:saving\s+throw|save)\s+(?:constitution|con))\b",
+    },
+    "intelligence": {
+        "label": "Интеллекта",
+        "aliases": {"интеллект", "интеллекта", "интеллекту", "intelligence", "int"},
+        "pattern": r"\b(?:спасброс\w*(?:\s+на)?\s+интеллект(?:а|у|ом|е)?|(?:intelligence|int)\s+(?:saving\s+throw|save)|(?:saving\s+throw|save)\s+(?:intelligence|int))\b",
+    },
+    "wisdom": {
+        "label": "Мудрости",
+        "aliases": {"мудрость", "мудрости", "мудростью", "wisdom", "wis"},
+        "pattern": r"\b(?:спасброс\w*(?:\s+на)?\s+мудрост(?:ь|и|ью)|(?:wisdom|wis)\s+(?:saving\s+throw|save)|(?:saving\s+throw|save)\s+(?:wisdom|wis))\b",
+    },
+    "charisma": {
+        "label": "Харизмы",
+        "aliases": {"харизма", "харизмы", "харизму", "харизмой", "charisma", "cha"},
+        "pattern": r"\b(?:спасброс\w*(?:\s+на)?\s+харизм(?:а|ы|у|ой|е)|(?:charisma|cha)\s+(?:saving\s+throw|save)|(?:saving\s+throw|save)\s+(?:charisma|cha))\b",
+    },
+}
+
+
+def _saving_throw_key_from_text(value, *, require_marker=True):
+    """Return a namespaced saving-throw key when an ability is explicit."""
+    normalized = str(value or "").casefold().replace("ё", "е")
+    has_marker = bool(re.search(
+        r"\b(?:спасброс\w*|saving\s+throw|save)\b",
+        normalized,
+        re.IGNORECASE,
+    ))
+    if require_marker and not has_marker:
+        return None
+
+    for ability, definition in SAVING_THROW_ABILITIES.items():
+        if has_marker and re.search(definition["pattern"], normalized, re.IGNORECASE):
+            return f"save:{ability}"
+        if not require_marker:
+            clean = re.sub(r"[^a-zа-яё]+", " ", normalized).strip()
+            if clean in definition["aliases"]:
+                return f"save:{ability}"
+            if re.search(definition["pattern"], normalized, re.IGNORECASE):
+                return f"save:{ability}"
+    return None
+
+
+def _check_label_and_bonus(active_character, check_key):
+    """Resolve the display label and authoritative sheet bonus."""
+    if check_key in SKILL_FIELDS:
+        _, label = SKILL_FIELDS[check_key]
+        return label, characters.get_skill_bonus(active_character, check_key)
+    if isinstance(check_key, str) and check_key.startswith("save:"):
+        ability = check_key.split(":", 1)[1]
+        definition = SAVING_THROW_ABILITIES.get(ability)
+        if definition:
+            return (
+                f"Спасбросок {definition['label']}",
+                characters.get_saving_throw_bonus(active_character, ability),
+            )
+    return None, None
+
+
+def _parse_check_key(value):
+    """Resolve a typed check from a Russian skill or saving-throw name."""
+    normalized = re.sub(r"[^a-zа-яё]+", " ", str(value or "").casefold().replace("ё", "е")).strip()
+    if normalized in SKILL_FIELDS:
+        return normalized
+    return _saving_throw_key_from_text(value, require_marker=False)
 
 
 def init_pending_checks():
@@ -237,34 +319,35 @@ def parse_bounded_int(value, minimum=0, maximum=2_147_483_647):
 
 
 def detect_required_check(user_id, peer_id, player_message):
-    """Detect Russian skill-check actions before handing them to the AI narrator.
-
-    The game bot must ask for a physical d20 instead of letting the
-    narrative model silently resolve a meaningful skill attempt.
-    """
+    """Detect Russian skill or saving-throw actions before the AI narrator."""
     active = characters.get_active_character(user_id)
+    character_id = active["id"] if active else None
+
+    save_key = _saving_throw_key_from_text(player_message, require_marker=True)
+    if save_key and re.search(
+        r"\b(?:кида\w*|броса\w*|бросить|бросок|провер\w*|прохожу|делаю)\b",
+        str(player_message or ""),
+        re.IGNORECASE,
+    ):
+        return save_key, 15, character_id, "Спасбросок по прямому запросу игрока"
 
     from app.checks import infer_skill_check
 
     check = infer_skill_check(player_message, dc=15)
-    if check is None:
+    if check is None or check.skill_key not in SKILL_FIELDS:
         return None
-    if check.skill_key not in SKILL_FIELDS:
-        return None
-
-    character_id = active["id"] if active else None
     return check.skill_key, check.dc, character_id, check.reason
 
 
 def correct_skill_bonus_in_answer(answer, active_character, skill_key):
-    """Replace a narrator-invented skill bonus with the imported character-sheet value."""
-    if not isinstance(answer, str) or not active_character or skill_key not in SKILL_FIELDS:
+    """Replace a model-provided bonus with the exact value from the character sheet."""
+    if not isinstance(answer, str) or not active_character:
         return answer
-    actual_bonus = characters.get_skill_bonus(active_character, skill_key)
+    _, actual_bonus = _check_label_and_bonus(active_character, skill_key)
     if actual_bonus is None:
         return answer
     return re.sub(
-        r"(\bбонус(?:\s+навыка)?\s*[=:]?\s*)[+-]?\d+",
+        r"(\bбонус(?:\s+(?:навыка|спасброска))?\s*[=:]?\s*)[+-]?\d+",
         lambda match: f"{match.group(1)}{actual_bonus:+d}",
         answer,
         count=1,
@@ -273,21 +356,25 @@ def correct_skill_bonus_in_answer(answer, active_character, skill_key):
 
 
 def detect_pending_check_from_answer(answer, active_character):
-    """Extract a skill/DC request from the DM's reply so /бросок can resolve it."""
+    """Extract a skill or saving-throw request from the DM's reply for /бросок."""
     if not active_character or not isinstance(answer, str):
         return None
 
-    # Register a check when the DM either explicitly asks for a d20 roll
-    # or states that a check is required. Some concise Russian answers say
-    # "Для этого требуется проверка Атлетика ... сложность 13" without
-    # separately spelling out "брось кубик".
     roll_or_required_check = re.search(
-        r"\b(?:брос\w*|кин\w*|кубик\w*|d20|двадцатигран\w*)\b"
-        r"|\b(?:требу\w*|нужн\w*|необходим\w*)\b.{0,45}\bпровер\w*\b",
+        r"\b(?:брос\w*|кин\w*|кубик\w*|d20|двадцатигран\w*|спасброс\w*)\b"
+        r"|\b(?:требу\w*|нужн\w*|необходим\w*)\b.{0,45}\b(?:провер\w*|спасброс\w*)\b",
         answer,
         re.IGNORECASE,
     )
     if not roll_or_required_check:
+        return None
+
+    if re.search(
+        r"\b(?:не\s+(?:требу\w*|нужн\w*|понадоб\w*)|не\s+нужн\w*)\b"
+        r".{0,45}\b(?:провер\w*|спасброс\w*)\b",
+        answer,
+        re.IGNORECASE,
+    ):
         return None
 
     dc_match = re.search(
@@ -309,12 +396,11 @@ def detect_pending_check_from_answer(answer, active_character):
             r"(?<!\w)" + re.escape(skill_name.casefold()) + r"(?!\w)",
         )
         if re.search(pattern, normalized, re.IGNORECASE):
-            return (
-                skill_key,
-                dc,
-                active_character["id"],
-                "Проверка, назначенная мастером",
-            )
+            return skill_key, dc, active_character["id"], "Проверка, назначенная мастером"
+
+    save_key = _saving_throw_key_from_text(normalized, require_marker=True)
+    if save_key:
+        return save_key, dc, active_character["id"], "Спасбросок, назначенный мастером"
     return None
 
 
@@ -384,9 +470,9 @@ def handle_roll_command(user_id, peer_id, text):
             return
 
     elif len(parts) >= 4:
-        skill_key = " ".join(parts[1:-2])
-        if skill_key not in SKILL_FIELDS:
-            send_message(peer_id, "Неизвестный навык.")
+        skill_key = _parse_check_key(" ".join(parts[1:-2]))
+        if skill_key is None:
+            send_message(peer_id, "Неизвестный навык или спасбросок. Пример: /бросок спасбросок силы 12 15.")
             return
         try:
             die, dc = int(parts[-2]), int(parts[-1])
@@ -405,18 +491,18 @@ def handle_roll_command(user_id, peer_id, text):
         )
         return
 
-    if skill_key not in SKILL_FIELDS:
-        send_message(peer_id, "Неизвестный навык проверки.")
+    skill_name, bonus = _check_label_and_bonus(active, skill_key)
+    if skill_name is None:
+        send_message(peer_id, "Не удалось определить тип проверки.")
         return
-
-    field_id, skill_name = SKILL_FIELDS[skill_key]
-    bonus = characters.get_skill_bonus(active, skill_key)
     if bonus is None:
-        send_message(
-            peer_id,
-            f"В карточке {active['name']} не найден бонус «{skill_name}». "
-            "Проверь импорт PDF: навык должен быть указан в разделе навыков."
+        is_save = isinstance(skill_key, str) and skill_key.startswith("save:")
+        detail = (
+            "Бонус спасброска не распознан в карточке. Нужен явно указанный бонус."
+            if is_save
+            else f"В карточке {active['name']} не найден бонус «{skill_name}». Проверь импорт PDF."
         )
+        send_message(peer_id, detail)
         return
 
     total, success = resolve_skill_check(die, bonus, dc)
@@ -466,8 +552,9 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
         ):
             send_message(peer_id, "Эта кнопка относится к предыдущей проверке. Используй кнопку из последнего сообщения.")
             return
-        if skill_key not in SKILL_FIELDS:
-            send_message(peer_id, "Не удалось определить навык этой проверки.")
+        check_label, check_bonus = _check_label_and_bonus(active, skill_key)
+        if check_label is None or check_bonus is None:
+            send_message(peer_id, "Не удалось определить бонус навыка или спасброска этой проверки по карточке персонажа.")
             return
         die_result = roll_dice("1d20")
         send_message(peer_id, f"🎲 Цифровой бросок d20: **{die_result.rolls[0]}**.")
