@@ -22,8 +22,6 @@ _ACTION_TYPES_BY_KEY: dict[str, ActionType] = {
 }
 
 _MAX_PENDING_INTENTS = 3
-"""Clamp defensif — le 4b ne doit jamais imposer plus de 3 intentions."""
-
 _RUSSIAN_MOVE_INTENT_RE = re.compile(
     r"\b(?:иду|идем|идём|пойду|направляюсь|направляемся|двигаюсь|двигаемся|"
     r"перехожу|переходим|вхожу|входим|выхожу|выходим|спускаюсь|поднимаюсь|"
