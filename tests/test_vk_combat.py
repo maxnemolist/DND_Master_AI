@@ -627,12 +627,15 @@ class ConcentrationStateRegressionTests(unittest.TestCase):
 
     def test_incapacitating_spell_condition_breaks_existing_concentration(self) -> None:
         from engine.combat import resolve_spell
-        from engine.conditions import ConditionType
+        from engine.conditions import ActiveCondition, ConditionType
         from engine.spells import CastingTime, Spell, SpellSchool, SpellRange
 
         caster, _ = make_combatant("Mage", CombatSide.PLAYER)
         target, _ = make_combatant("Target", CombatSide.ENEMY)
-        caster.spellcaster = self._concentrating_hero().spellcaster
+        target.spellcaster = self._concentrating_hero().spellcaster
+        target.conditions.append(ActiveCondition(
+            condition_type=ConditionType.CONCENTRATING, source="Old spell"
+        ))
         incapacitating = Spell(
             name="Stunning Test", level=0, school=SpellSchool.ENCHANTMENT,
             casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
@@ -640,7 +643,11 @@ class ConcentrationStateRegressionTests(unittest.TestCase):
         )
         with patch("engine.combat.roll", return_value=SimpleNamespace(total=1)):
             resolve_spell(caster, incapacitating, target)
-        self.assertIsNone(target.spellcaster.concentration_spell if target.spellcaster else None)
+        self.assertIsNone(target.spellcaster.concentration_spell)
+        self.assertFalse(any(
+            condition.condition_type == ConditionType.CONCENTRATING
+            for condition in target.conditions
+        ))
 
     def test_casting_concentration_spell_sets_combat_condition(self) -> None:
         from engine.character import Ability
