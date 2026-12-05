@@ -500,7 +500,7 @@ def advance_turn(state: CombatState) -> CombatState:
         # at 1 HP, and they do get to play. A stabilized PC (three
         # successes) is skipped silently, no longer rolling.
         if is_downed(candidate):
-            state.pending_death_saves.append(resolve_death_save(candidate))
+            state.pending_death_saves.append(resolve_death_save(candidate, state))
             if candidate.character.hp > 0:
                 found_eligible = True
                 break
@@ -944,6 +944,7 @@ def resolve_spell(
     spell: Spell,
     target: Combatant | None = None,
     slot_level: int | None = None,
+    state: CombatState | None = None,
 ) -> SpellCastResult:
     """Resolve a spell cast. Mutates caster/target state in place. Returns SpellCastResult.
 
@@ -955,8 +956,10 @@ def resolve_spell(
     if caster.spellcaster is None:
         raise ValueError(f"{caster.name} is not a spellcaster")
 
-    # Consume the slot. Concentration is represented both in the
-    # spellcaster resource state and in the combat condition list.
+    # A new concentration spell ends the previous spell and all of its
+    # linked conditions across the encounter before the new spell is applied.
+    if spell.concentration and caster.spellcaster.concentration_spell is not None:
+        drop_concentration(caster, state)
     cast_spell(caster.spellcaster, spell, slot_level)
     if spell.concentration:
         apply_condition(
@@ -980,69 +983,62 @@ def resolve_spell(
     # Determine effective dice (handle upcasting via higher_level_dice)
     base_dice = spell.damage_dice
 
-    # Damage
+    # Damage dice are rolled before the target's saving throw. The save
+    # applies to both damage spells and condition-only spells such as Hold Person.
     if base_dice is not None:
         if spell.level == 0:
             dice_expr = get_cantrip_damage_dice(spell, caster.character.level)
         else:
             dice_expr = base_dice
-            # Upcast: add extra dice per slot level above base
             effective_slot = slot_level if slot_level is not None else spell.level
             extra_levels = effective_slot - spell.level
             if extra_levels > 0 and spell.higher_level_dice is not None:
-                # Parse extra dice using canonical parser and scale by upcast levels
                 e_count, e_sides, e_mod = parse_dice(spell.higher_level_dice)
                 e_count *= extra_levels
                 mod_str = f"+{e_mod}" if e_mod > 0 else (str(e_mod) if e_mod < 0 else "")
                 extra_expr = f"{e_count}d{e_sides}{mod_str}"
-                # Roll base + extra separately and sum
                 base_result = roll(dice_expr)
                 extra_result = roll(extra_expr)
                 damage = base_result.total + extra_result.total
-                dice_expr = None  # signal that we already rolled
+                dice_expr = None
 
         if dice_expr is not None:
-            damage_result = roll(dice_expr)
-            damage = damage_result.total
+            damage = roll(dice_expr).total
 
-        # Saving throw
-        if spell.saving_throw is not None and target is not None:
-            ability_score = caster.character.ability_scores.get(
-                caster.spellcaster.spellcasting_ability
-            )
-            dc = compute_spell_dc(ability_score, caster.character.proficiency_bonus)
+    # Saving throws are independent of whether the spell also deals damage.
+    if spell.saving_throw is not None and target is not None:
+        ability_score = caster.character.ability_scores.get(
+            caster.spellcaster.spellcasting_ability
+        )
+        dc = compute_spell_dc(ability_score, caster.character.proficiency_bonus)
+        save_ability = spell.saving_throw
+        save_score = target.character.ability_scores.get(save_ability)
+        save_mod = compute_modifier(save_score)
+        if save_ability in target.character.saving_throw_proficiencies:
+            save_mod += target.character.proficiency_bonus
 
-            # Target save roll
-            save_ability = spell.saving_throw
-            save_score = target.character.ability_scores.get(save_ability)
-            save_mod = compute_modifier(save_score)
+        if (
+            save_ability in (Ability.STR, Ability.DEX)
+            and auto_fails_str_dex_saves(target.conditions)
+        ):
+            save_total = 0
+            save_outcome = RollOutcome.FAILURE
+        else:
+            save_expr = f"1d20+{save_mod}" if save_mod >= 0 else f"1d20{save_mod}"
+            save_check = roll_check(save_expr, dc)
+            save_total = save_check.total
+            save_outcome = save_check.outcome
 
-            # Check save proficiency
-            if save_ability in target.character.saving_throw_proficiencies:
-                save_mod += target.character.proficiency_bonus
+        if save_total >= dc:
+            target_failed_save = False
+            if damage > 0:
+                damage //= 2
 
-            # Auto-fail STR/DEX saves if conditions dictate
-            if (
-                save_ability in (Ability.STR, Ability.DEX)
-                and auto_fails_str_dex_saves(target.conditions)
-            ):
-                save_total = 0  # auto-fail
-                save_outcome = RollOutcome.FAILURE
-            else:
-                save_expr = (
-                    f"1d20+{save_mod}" if save_mod >= 0 else f"1d20{save_mod}"
-                )
-                save_check = roll_check(save_expr, dc)
-                save_total = save_check.total
-                save_outcome = save_check.outcome
-
-            if save_total >= dc:
-                damage = damage // 2
-                target_failed_save = False
-
-        if target is not None and damage > 0:
-            damage = calculate_effective_damage(target.character, damage, spell.damage_type, target.stat_block)
-            apply_damage(target, damage)
+    if target is not None and damage > 0:
+        damage = calculate_effective_damage(
+            target.character, damage, spell.damage_type, target.stat_block
+        )
+        apply_damage(target, damage, state)
 
     # Healing
     if spell.healing_dice is not None:
@@ -1065,11 +1061,13 @@ def resolve_spell(
                 else DurationTickTiming.END_OF_TURN
             ),
             duration_owner=caster.name if spell.duration_rounds is not None else None,
+            concentration_owner=caster.name if spell.concentration else None,
+            concentration_spell=spell.name if spell.concentration else None,
         )
         apply_condition(target.conditions, active_cond)
         condition_name = spell.condition_applied
         if is_incapacitated(target.conditions):
-            drop_concentration(target)
+            drop_concentration(target, state)
 
     return SpellCastResult(
         caster=caster.name,
@@ -1105,7 +1103,10 @@ def is_downed(combatant: Combatant) -> bool:
     )
 
 
-def resolve_death_save(combatant: Combatant) -> DeathSaveResult:
+def resolve_death_save(
+    combatant: Combatant,
+    state: CombatState | None = None,
+) -> DeathSaveResult:
     """Roll a death saving throw for a downed combatant.
 
     - Nat 1: 2 failures.
@@ -1148,7 +1149,7 @@ def resolve_death_save(combatant: Combatant) -> DeathSaveResult:
     if combatant.death_saves.failures >= 3:
         died = True
         combatant.is_alive = False
-        drop_concentration(combatant)
+        drop_concentration(combatant, state)
 
     return DeathSaveResult(
         character_name=combatant.name,
@@ -1243,7 +1244,7 @@ def apply_damage(
     # them outright. Otherwise, a critical hit causes two failures.
     if was_downed:
         # A creature at 0 HP is unconscious and cannot maintain concentration.
-        drop_concentration(combatant)
+        drop_concentration(combatant, state)
         if damage >= combatant.character.max_hp:
             combatant.death_saves.failures = 3
             combatant.is_alive = False
@@ -1261,7 +1262,7 @@ def apply_damage(
     combatant.character.temporary_hp -= absorbed
     hp_damage = damage - absorbed
     if hp_damage <= 0:
-        _on_damage_taken(combatant, damage)
+        _on_damage_taken(combatant, damage, state)
         return combatant
 
     # Massive damage kills instantly only when this hit drops a conscious
@@ -1271,7 +1272,7 @@ def apply_damage(
         and hp_damage >= combatant.character.hp + combatant.character.max_hp
     ):
         # Massive damage kills outright; concentration ends without a save.
-        drop_concentration(combatant)
+        drop_concentration(combatant, state)
         combatant.character.hp = 0
         combatant.is_alive = False
         combatant.death_saves.failures = 3
@@ -1282,7 +1283,7 @@ def apply_damage(
     # Concentration save hook — runs BEFORE death transitions so that a
     # caster who drops to 0 HP still loses concentration the same way a
     # still-standing caster would.
-    _on_damage_taken(combatant, damage)
+    _on_damage_taken(combatant, damage, state)
 
     # Phase transition hook (task 54). Always mutates the stat block so
     # the mechanical bonuses take effect immediately; only appends to
@@ -1318,7 +1319,11 @@ def apply_damage(
     return combatant
 
 
-def _on_damage_taken(combatant: Combatant, damage: int) -> None:
+def _on_damage_taken(
+    combatant: Combatant,
+    damage: int,
+    state: CombatState | None = None,
+) -> None:
     """Concentration hook fired whenever a combatant loses HP.
 
     Rolls a CON save (DC = max(10, damage // 2)) and drops the
@@ -1333,13 +1338,13 @@ def _on_damage_taken(combatant: Combatant, damage: int) -> None:
     # Incapacitation or dropping to 0 HP ends concentration immediately;
     # no Constitution save can preserve it.
     if combatant.character.hp <= 0 or is_incapacitated(combatant.conditions):
-        drop_concentration(combatant)
+        drop_concentration(combatant, state)
         return
     if not is_concentrating(combatant.conditions):
         return
     save = check_concentration_save(combatant, damage)
     if save.outcome in (RollOutcome.FAILURE, RollOutcome.CRITICAL_FAILURE):
-        drop_concentration(combatant)
+        drop_concentration(combatant, state)
 
 
 def grant_temporary_hp(combatant: Combatant, amount: int) -> Combatant:
