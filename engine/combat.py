@@ -17,6 +17,7 @@ from engine.combat_trigger import CombatTrigger, InitiativeSide
 from engine.conditions import (
     ActiveCondition,
     ConditionType,
+    DurationTickTiming,
     apply_condition,
     auto_fails_str_dex_saves,
     check_concentration_save,
@@ -482,6 +483,14 @@ def advance_turn(state: CombatState) -> CombatState:
         candidate = state.combatants[next_index]
         if not candidate.is_alive or candidate.fled:
             continue
+        # A spell's round-based duration expires at the start of its
+        # caster's next turn, not at the end of the affected target's turn.
+        for affected in state.combatants:
+            tick_durations(
+                affected.conditions,
+                timing=DurationTickTiming.START_OF_OWNER_TURN,
+                owner_name=candidate.name,
+            )
         if candidate.character.hp > 0:
             found_eligible = True
             break
@@ -1050,6 +1059,12 @@ def resolve_spell(
             condition_type=cond_type,
             source=spell.name,
             duration_rounds=spell.duration_rounds,
+            duration_timing=(
+                DurationTickTiming.START_OF_OWNER_TURN
+                if spell.duration_rounds is not None
+                else DurationTickTiming.END_OF_TURN
+            ),
+            duration_owner=caster.name if spell.duration_rounds is not None else None,
         )
         apply_condition(target.conditions, active_cond)
         condition_name = spell.condition_applied
