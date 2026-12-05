@@ -553,6 +553,7 @@ MENU_BUTTONS = (
     ("⚔️ Бой", "/бой статус"),
     ("🧭 Осмотреться", "/мастер осмотрись"),
     ("❔ Помощь", "/помощь"),
+    ("🗑 Удалить персонажа", "/персонаж удалить"),
 )
 
 
@@ -580,7 +581,11 @@ def make_navigation_keyboard(kind=None, context=None):
         ],
         [
             _text_button(label, {"action": "menu", "command": command})
-            for label, command in MENU_BUTTONS[4:]
+            for label, command in MENU_BUTTONS[4:6]
+        ],
+        [
+            _text_button(label, {"action": "menu", "command": command}, "negative")
+            for label, command in MENU_BUTTONS[6:]
         ],
     ]
 
@@ -1194,7 +1199,17 @@ def handle_character_command(user_id, peer_id, text):
     if command == "удалить":
         character_id = parse_bounded_int(parts[2], 1) if len(parts) >= 3 else None
         if character_id is None:
-            send_message(peer_id, "Укажи корректный ID персонажа: /персонаж удалить 1")
+            items = characters.list_characters(user_id)
+            if not items:
+                send_message(peer_id, "У тебя нет активных персонажей для удаления.")
+                return
+            lines = [
+                "Выбери персонажа, которого нужно переместить в архив:",
+                *[f"ID {item[0]} — {item[1]}" for item in items],
+                "",
+                "Затем отправь: /персонаж удалить ID",
+            ]
+            send_message(peer_id, "\n".join(lines))
             return
 
         row = characters.get_character(user_id, character_id)
@@ -1202,10 +1217,12 @@ def handle_character_command(user_id, peer_id, text):
             send_message(peer_id, "Персонаж не найден или не принадлежит тебе.")
             return
 
-        characters.request_delete(user_id, character_id)
+        if not characters.request_delete(user_id, character_id):
+            send_message(peer_id, "Не удалось создать запрос на удаление. Обнови список персонажей.")
+            return
         send_message(
             peer_id,
-            f"Удалить персонажа «{row[1]}»?\n"
+            f"Переместить персонажа «{row[1]}» в архив?\n"
             f"Для подтверждения отправь: /персонаж подтвердить удаление\n"
             f"Для отмены: /персонаж отмена удаления"
         )
@@ -1217,10 +1234,8 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command == "отмена" and len(parts) > 2 and parts[2] == "удаления":
-        import sqlite3
-        with sqlite3.connect(characters.DB_PATH) as db:
-            db.execute("DELETE FROM pending_deletions WHERE vk_user_id = ?", (user_id,))
-        send_message(peer_id, "Удаление отменено.")
+        characters.cancel_delete(user_id)
+        send_message(peer_id, "Перемещение персонажа в архив отменено.")
         return
 
     if command == "импорт":
@@ -1232,7 +1247,10 @@ def handle_character_command(user_id, peer_id, text):
         "Команды персонажей:\n"
         "/персонаж — мои персонажи\n"
         "/персонаж импорт — инструкция по импорту PDF\n"
-        "/персонаж удалить ID — удалить персонажа"
+        "/персонаж удалить — выбрать персонажа для архивации\n"
+        "/персонаж удалить ID — запросить архивирование\n"
+        "/персонаж подтвердить удаление — подтвердить\n"
+        "/персонаж отмена удаления — отменить"
     )
 
 
