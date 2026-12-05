@@ -983,69 +983,62 @@ def resolve_spell(
     # Determine effective dice (handle upcasting via higher_level_dice)
     base_dice = spell.damage_dice
 
-    # Damage
+    # Damage dice are rolled before the target's saving throw. The save
+    # applies to both damage spells and condition-only spells such as Hold Person.
     if base_dice is not None:
         if spell.level == 0:
             dice_expr = get_cantrip_damage_dice(spell, caster.character.level)
         else:
             dice_expr = base_dice
-            # Upcast: add extra dice per slot level above base
             effective_slot = slot_level if slot_level is not None else spell.level
             extra_levels = effective_slot - spell.level
             if extra_levels > 0 and spell.higher_level_dice is not None:
-                # Parse extra dice using canonical parser and scale by upcast levels
                 e_count, e_sides, e_mod = parse_dice(spell.higher_level_dice)
                 e_count *= extra_levels
                 mod_str = f"+{e_mod}" if e_mod > 0 else (str(e_mod) if e_mod < 0 else "")
                 extra_expr = f"{e_count}d{e_sides}{mod_str}"
-                # Roll base + extra separately and sum
                 base_result = roll(dice_expr)
                 extra_result = roll(extra_expr)
                 damage = base_result.total + extra_result.total
-                dice_expr = None  # signal that we already rolled
+                dice_expr = None
 
         if dice_expr is not None:
-            damage_result = roll(dice_expr)
-            damage = damage_result.total
+            damage = roll(dice_expr).total
 
-        # Saving throw
-        if spell.saving_throw is not None and target is not None:
-            ability_score = caster.character.ability_scores.get(
-                caster.spellcaster.spellcasting_ability
-            )
-            dc = compute_spell_dc(ability_score, caster.character.proficiency_bonus)
+    # Saving throws are independent of whether the spell also deals damage.
+    if spell.saving_throw is not None and target is not None:
+        ability_score = caster.character.ability_scores.get(
+            caster.spellcaster.spellcasting_ability
+        )
+        dc = compute_spell_dc(ability_score, caster.character.proficiency_bonus)
+        save_ability = spell.saving_throw
+        save_score = target.character.ability_scores.get(save_ability)
+        save_mod = compute_modifier(save_score)
+        if save_ability in target.character.saving_throw_proficiencies:
+            save_mod += target.character.proficiency_bonus
 
-            # Target save roll
-            save_ability = spell.saving_throw
-            save_score = target.character.ability_scores.get(save_ability)
-            save_mod = compute_modifier(save_score)
+        if (
+            save_ability in (Ability.STR, Ability.DEX)
+            and auto_fails_str_dex_saves(target.conditions)
+        ):
+            save_total = 0
+            save_outcome = RollOutcome.FAILURE
+        else:
+            save_expr = f"1d20+{save_mod}" if save_mod >= 0 else f"1d20{save_mod}"
+            save_check = roll_check(save_expr, dc)
+            save_total = save_check.total
+            save_outcome = save_check.outcome
 
-            # Check save proficiency
-            if save_ability in target.character.saving_throw_proficiencies:
-                save_mod += target.character.proficiency_bonus
+        if save_total >= dc:
+            target_failed_save = False
+            if damage > 0:
+                damage //= 2
 
-            # Auto-fail STR/DEX saves if conditions dictate
-            if (
-                save_ability in (Ability.STR, Ability.DEX)
-                and auto_fails_str_dex_saves(target.conditions)
-            ):
-                save_total = 0  # auto-fail
-                save_outcome = RollOutcome.FAILURE
-            else:
-                save_expr = (
-                    f"1d20+{save_mod}" if save_mod >= 0 else f"1d20{save_mod}"
-                )
-                save_check = roll_check(save_expr, dc)
-                save_total = save_check.total
-                save_outcome = save_check.outcome
-
-            if save_total >= dc:
-                damage = damage // 2
-                target_failed_save = False
-
-        if target is not None and damage > 0:
-            damage = calculate_effective_damage(target.character, damage, spell.damage_type, target.stat_block)
-            apply_damage(target, damage, state)
+    if target is not None and damage > 0:
+        damage = calculate_effective_damage(
+            target.character, damage, spell.damage_type, target.stat_block
+        )
+        apply_damage(target, damage, state)
 
     # Healing
     if spell.healing_dice is not None:
