@@ -1018,9 +1018,9 @@ def handle_battle_command(user_id, peer_id, text):
 
 
 _FREE_TEXT_ATTACK_RE = re.compile(
-    r"(?<!не\\s)\\b(?:атакую|нападаю\\s+на|бью|ударяю|стреляю\\s+в|"
-    r"наношу\\s+удар\\s+по|хочу\\s+атаковать|хочу\\s+ударить)\\s+"
-    r"(?:по\\s+)?(.+?)(?:[.!?,;]|$)",
+    r"(?<!не\s)\b(?:атакую|нападаю\s+на|бью|ударяю|стреляю\s+в|"
+    r"наношу\s+удар\s+по|хочу\s+атаковать|хочу\s+ударить)\s+"
+    r"(?:по\s+)?(.+?)(?:[.!?,;]|$)",
     re.IGNORECASE,
 )
 
@@ -1028,7 +1028,7 @@ _FREE_TEXT_ATTACK_RE = re.compile(
 def resolve_free_text_attack_target(message, enemy_names):
     """Resolve an explicitly declared attack only when its target is unambiguous."""
     normalized = (message or "").strip().casefold().replace("ё", "е")
-    if re.search(r"\\bне\\s+(?:атакую|бью|ударяю|стреляю)\\b", normalized):
+    if re.search(r"\bне\s+(?:атакую|бью|ударяю|стреляю)\b", normalized):
         return "not_attack", None
     match = _FREE_TEXT_ATTACK_RE.search(normalized)
     if not match:
@@ -1061,8 +1061,8 @@ def resolve_free_text_attack_target(message, enemy_names):
 def handle_free_text_combat_action(user_id, peer_id, message):
     """Route clear free-text attacks into the deterministic VK combat engine."""
     if not re.search(
-        r"\\b(?:атакую|нападаю\\s+на|бью|ударяю|стреляю\\s+в|"
-        r"наношу\\s+удар\\s+по|хочу\\s+(?:атаковать|ударить))\\b",
+        r"\b(?:атакую|нападаю\s+на|бью|ударяю|стреляю\s+в|"
+        r"наношу\s+удар\s+по|хочу\s+(?:атаковать|ударить))\b",
         (message or "").casefold().replace("ё", "е"),
     ):
         return False
@@ -1105,7 +1105,7 @@ def handle_free_text_combat_action(user_id, peer_id, message):
                 "target": pending[2].get("target"),
                 "weapon": pending[2].get("weapon"),
             }
-            answer += "\\nМожно бросить физический d20 или нажать кнопку цифрового броска."
+            answer += "\nМожно бросить физический d20 или нажать кнопку цифрового броска."
         save_history(peer_id, "assistant", answer)
         send_message(
             peer_id, answer,
