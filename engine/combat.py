@@ -779,7 +779,7 @@ def resolve_attack(
 
     # Apply damage
     if damage > 0:
-        apply_damage(defender, damage)
+        apply_damage(defender, damage, critical=critical)
 
     return AttackResult(
         attacker=attacker.name,
@@ -902,7 +902,7 @@ def resolve_attack_with_rolls(
             damage_roll_total + compute_damage_modifier(attacker, weapon),
         )
         if damage > 0:
-            apply_damage(defender, damage, state=state)
+            apply_damage(defender, damage, state=state, critical=critical)
 
     return AttackResult(
         attacker=attacker.name,
@@ -1139,12 +1139,13 @@ def apply_damage(
     combatant: Combatant,
     damage: int,
     state: "CombatState | None" = None,
+    critical: bool = False,
 ) -> Combatant:
     """Subtract damage from HP, clamped at 0.
 
-    If HP reaches 0:
-    - PLAYER: set unconscious, reset death saves.
-    - ENEMY: is_alive=False (instant death).
+    If HP reaches 0, players fall unconscious. Further damage causes failed
+    death saves (two on a critical hit); damage at least equal to max HP kills
+    outright. Enemies are marked dead at 0 HP.
 
     Additional hooks:
 
@@ -1172,8 +1173,13 @@ def apply_damage(
     # A hit against a character already at 0 HP causes a failed death save.
     # Do not reset the accumulated death saves on every subsequent hit.
     if was_downed:
+        if damage >= combatant.character.max_hp:
+            combatant.is_alive = False
+            combatant.death_saves.failures = 3
+            return combatant
+        failures = 2 if critical else 1
         combatant.death_saves.failures = min(
-            3, combatant.death_saves.failures + 1
+            3, combatant.death_saves.failures + failures
         )
         if combatant.death_saves.failures >= 3:
             combatant.is_alive = False
@@ -1410,7 +1416,7 @@ def resolve_npc_attack(
         damage = max(0, damage_roll.total)
 
     if damage > 0:
-        apply_damage(defender, damage)
+        apply_damage(defender, damage, critical=critical)
 
     return AttackResult(
         attacker=attacker.name,
