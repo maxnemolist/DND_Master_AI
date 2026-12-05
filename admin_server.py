@@ -704,8 +704,15 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         return next((v for v in values if v not in (None, "")), None)
 
     def number(value: object, fallback: int | None = None) -> int | None:
-        parsed = characters._integer(value, minimum=-99999, maximum=99999)
-        return fallback if parsed is None else parsed
+        if value in (None, ""):
+            return fallback
+        match = re.search(r"[+-]?\\d+", str(value))
+        if not match:
+            return fallback
+        try:
+            return int(match.group(0))
+        except ValueError:
+            return fallback
 
     ability_keys = {
         "strength": "STR", "dexterity": "DEX", "constitution": "CON",
