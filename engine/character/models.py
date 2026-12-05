@@ -34,6 +34,7 @@ class Character(BaseModel):
     ability_scores: AbilityScores
     hp: int = Field(ge=0)
     max_hp: int = Field(ge=1)
+    temporary_hp: int = Field(default=0, ge=0)
     ac: int = Field(ge=0)
     speed: int = Field(ge=0)
     proficiency_bonus: int = Field(ge=2)
