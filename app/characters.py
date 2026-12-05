@@ -516,24 +516,15 @@ def _extract_skills_from_fields(fields):
 def _extract_skills_from_text(text):
     result = {}
     aliases = {
-        "акробатика": ("акробатика",),
-        "анализ": ("анализ",),
-        "атлетика": ("атлетика",),
-        "восприятие": ("восприятие", "внимательность"),
-        "выживание": ("выживание",),
-        "выступление": ("выступление", "представление"),
-        "запугивание": ("запугивание",),
-        "история": ("история",),
-        "ловкость рук": ("ловкость рук",),
-        "магия": ("магия", "тайные знания"),
-        "медицина": ("медицина", "лечение"),
-        "обман": ("обман",),
-        "природа": ("природа",),
-        "проницательность": ("проницательность", "интуиция"),
-        "религия": ("религия",),
-        "скрытность": ("скрытность",),
-        "убеждение": ("убеждение",),
-        "уход за животными": ("уход за животными", "дрессировка"),
+        "акробатика": ("акробатика",), "анализ": ("анализ",),
+        "атлетика": ("атлетика",), "восприятие": ("восприятие", "внимательность"),
+        "выживание": ("выживание",), "выступление": ("выступление", "представление"),
+        "запугивание": ("запугивание",), "история": ("история",),
+        "ловкость рук": ("ловкость рук",), "магия": ("магия", "тайные знания"),
+        "медицина": ("медицина", "лечение"), "обман": ("обман",),
+        "природа": ("природа",), "проницательность": ("проницательность", "интуиция"),
+        "религия": ("религия",), "скрытность": ("скрытность",),
+        "убеждение": ("убеждение",), "уход за животными": ("уход за животными", "дрессировка"),
     }
     source = text or ""
     occurrences = []
@@ -541,27 +532,32 @@ def _extract_skills_from_text(text):
         for variant in variants:
             for match in re.finditer(
                 rf"(?<![а-яa-z]){re.escape(variant)}(?![а-яa-z])",
-                source,
-                re.IGNORECASE,
+                source, re.IGNORECASE,
             ):
                 occurrences.append((match.start(), match.end(), skill))
     occurrences.sort()
     for index, (start, end, skill) in enumerate(occurrences):
         if skill in result:
             continue
+        line_start = source.rfind("\n", 0, start) + 1
         line_end = source.find("\n", end)
         if line_end < 0:
             line_end = len(source)
-        next_skill = next(
-            (
-                other_start
-                for other_start, _, other_skill in occurrences[index + 1:]
-                if other_skill != skill and other_start < line_end
-            ),
-            line_end,
+        previous_skill_end = max(
+            (other_end for _, other_end, _ in occurrences[:index]
+             if other_end > line_start),
+            default=line_start,
         )
-        segment = source[end:next_skill]
-        bonus = re.search(r"(?<!\d)([+-]\s*\d{1,2}|0)(?!\d)", segment)
+        next_skill_start = min(
+            (other_start for other_start, _, other_skill in occurrences[index + 1:]
+             if other_skill != skill and other_start < line_end),
+            default=line_end,
+        )
+        before = source[previous_skill_end:start]
+        after = source[end:next_skill_start]
+        bonus = re.search(r"(?<!\d)([+-]\s*\d{1,2}|0)(?!\d)", after)
+        if not bonus:
+            bonus = re.search(r"(?<!\d)([+-]\s*\d{1,2}|0)(?!\d)", before)
         if bonus:
             result[skill] = bonus.group(1).replace(" ", "")
     return result
