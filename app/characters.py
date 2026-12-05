@@ -1010,6 +1010,15 @@ def parse_character(pdf_data):
     )
     if current_hp is None and current_widget:
         current_hp = _integer(current_widget, minimum=0, maximum=999)
+    if current_hp is None:
+        # Some flattened 2024 sheets expose the current HP as a standalone
+        # value next to the explicit "Текущие хиты" label, not as an HP pair.
+        current_match = re.search(
+            r"(?:текущ(?:ие|их)\s+хиты|тек\.?\s*хп|current\s+hp)\s*[:=]?\s*(\d{1,3})",
+            text, re.IGNORECASE,
+        )
+        if current_match:
+            current_hp = int(current_match.group(1))
     if max_hp is None and max_widget:
         max_hp = _integer(max_widget, minimum=1, maximum=999)
 
