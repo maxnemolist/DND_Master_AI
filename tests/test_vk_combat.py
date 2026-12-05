@@ -217,5 +217,162 @@ class GiffRaceCompatibilityTests(unittest.TestCase):
         self.assertEqual(RACIAL_FEATURES[Race.GIFF], [])
 
 
+
+class DownedDamageRegressionTests(unittest.TestCase):
+    def test_damage_at_zero_hp_adds_failure_without_resetting_saves(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves(successes=1, failures=1)
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+
+        apply_damage(hero, 3)
+
+        self.assertEqual(hero.character.hp, 0)
+        self.assertEqual(hero.death_saves.successes, 1)
+        self.assertEqual(hero.death_saves.failures, 2)
+        self.assertTrue(hero.is_alive)
+
+    def test_third_damage_failure_at_zero_hp_kills_player(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves(successes=0, failures=2)
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+
+        apply_damage(hero, 1)
+
+        self.assertEqual(hero.death_saves.failures, 3)
+        self.assertFalse(hero.is_alive)
+        self.assertEqual(hero.character.hp, 0)
+
+    def test_critical_damage_at_zero_hp_causes_two_failures(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves(successes=1, failures=0)
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+
+        apply_damage(hero, 1, critical=True)
+
+        self.assertEqual(hero.death_saves.failures, 2)
+        self.assertTrue(hero.is_alive)
+
+    def test_massive_damage_overflow_kills_when_dropping_to_zero(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 1
+        hero.death_saves = DeathSaves()
+
+        apply_damage(hero, hero.character.max_hp + 1)
+
+        self.assertFalse(hero.is_alive)
+        self.assertEqual(hero.character.hp, 0)
+        self.assertEqual(hero.death_saves.failures, 3)
+
+    def test_large_hit_against_already_downed_player_is_one_failure(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves(successes=1, failures=0)
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+
+        apply_damage(hero, hero.character.max_hp * 10)
+
+        self.assertTrue(hero.is_alive)
+        self.assertEqual(hero.death_saves.failures, 1)
+
+
+
+class DamageDefenseRegressionTests(unittest.TestCase):
+    def _hero_with_effect(self, effect_type: str, value):
+        from engine.character import Feature, FeatureSource, MechanicalEffect
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.features.append(Feature(
+            name="Damage defense",
+            source=FeatureSource.RACE,
+            source_name="Test",
+            description="Test defense",
+            effects=[MechanicalEffect(effect_type=effect_type, value=value)],
+        ))
+        return hero
+
+    def test_resistance_halves_damage(self) -> None:
+        from engine.combat import apply_damage
+        from engine.inventory import DamageType
+
+        hero = self._hero_with_effect("damage_resistance", ["Fire"])
+        apply_damage(hero, 9, damage_type=DamageType.FIRE)
+        self.assertEqual(hero.character.hp, 16)
+
+    def test_immunity_prevents_damage(self) -> None:
+        from engine.combat import apply_damage
+        from engine.inventory import DamageType
+
+        hero = self._hero_with_effect("damage_immunity", ["Fire"])
+        apply_damage(hero, 9, damage_type=DamageType.FIRE)
+        self.assertEqual(hero.character.hp, 20)
+
+    def test_vulnerability_doubles_damage(self) -> None:
+        from engine.combat import apply_damage
+        from engine.inventory import DamageType
+
+        hero = self._hero_with_effect("damage_vulnerability", ["Fire"])
+        apply_damage(hero, 4, damage_type=DamageType.FIRE)
+        self.assertEqual(hero.character.hp, 12)
+
+    def test_resistance_and_vulnerability_cancel(self) -> None:
+        from engine.combat import apply_damage
+        from engine.inventory import DamageType
+
+        hero = self._hero_with_effect("damage_resistance", ["Fire"])
+        from engine.character import Feature, FeatureSource, MechanicalEffect
+        hero.character.features.append(Feature(
+            name="Fire weakness",
+            source=FeatureSource.RACE,
+            source_name="Test",
+            description="Test weakness",
+            effects=[MechanicalEffect(effect_type="damage_vulnerability", value=["Fire"])],
+        ))
+        apply_damage(hero, 7, damage_type=DamageType.FIRE)
+        self.assertEqual(hero.character.hp, 13)
+
+    def test_temporary_hp_absorbs_damage_before_hp(self) -> None:
+        from engine.combat import apply_damage
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.temporary_hp = 5
+        apply_damage(hero, 8)
+        self.assertEqual(hero.character.temporary_hp, 0)
+        self.assertEqual(hero.character.hp, 17)
+
+    def test_temporary_hp_is_not_added_to_existing_temporary_hp(self) -> None:
+        from engine.combat import grant_temporary_hp
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        grant_temporary_hp(hero, 4)
+        grant_temporary_hp(hero, 7)
+        self.assertEqual(hero.character.temporary_hp, 7)
+        grant_temporary_hp(hero, 3)
+        self.assertEqual(hero.character.temporary_hp, 7)
+
+
 if __name__ == "__main__":
     unittest.main()

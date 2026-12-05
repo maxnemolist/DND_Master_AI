@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field, PrivateAttr
 
 from engine.character import Ability, Character, compute_modifier
+from engine.character.features import get_damage_defense
 from engine.combat_trigger import CombatTrigger, InitiativeSide
 from engine.conditions import (
     ActiveCondition,
@@ -779,7 +780,8 @@ def resolve_attack(
 
     # Apply damage
     if damage > 0:
-        apply_damage(defender, damage)
+        damage = calculate_effective_damage(defender.character, damage, weapon.damage_type)
+        apply_damage(defender, damage, critical=critical)
 
     return AttackResult(
         attacker=attacker.name,
@@ -902,7 +904,8 @@ def resolve_attack_with_rolls(
             damage_roll_total + compute_damage_modifier(attacker, weapon),
         )
         if damage > 0:
-            apply_damage(defender, damage, state=state)
+            damage = calculate_effective_damage(defender.character, damage, weapon.damage_type)
+            apply_damage(defender, damage, state=state, critical=critical)
 
     return AttackResult(
         attacker=attacker.name,
@@ -1018,6 +1021,7 @@ def resolve_spell(
                 target_failed_save = False
 
         if target is not None and damage > 0:
+            damage = calculate_effective_damage(target.character, damage, spell.damage_type)
             apply_damage(target, damage)
 
     # Healing
@@ -1135,16 +1139,36 @@ def resolve_death_save(combatant: Combatant) -> DeathSaveResult:
 # ---------------------------------------------------------------------------
 
 
+def calculate_effective_damage(
+    character: Character,
+    damage: int,
+    damage_type: DamageType | str | None = None,
+) -> int:
+    """Apply immunity, resistance and vulnerability to a raw damage amount."""
+    if damage <= 0 or damage_type is None:
+        return max(0, damage)
+    immune, resistant, vulnerable = get_damage_defense(
+        character, str(getattr(damage_type, "value", damage_type))
+    )
+    if immune:
+        return 0
+    if resistant != vulnerable:
+        return max(0, damage // 2) if resistant else damage * 2
+    return damage
+
+
 def apply_damage(
     combatant: Combatant,
     damage: int,
     state: "CombatState | None" = None,
+    critical: bool = False,
+    damage_type: DamageType | str | None = None,
 ) -> Combatant:
     """Subtract damage from HP, clamped at 0.
 
-    If HP reaches 0:
-    - PLAYER: set unconscious, reset death saves.
-    - ENEMY: is_alive=False (instant death).
+    If HP reaches 0, players fall unconscious. Further damage causes failed
+    death saves (two on a critical hit). Excess damage equal to max HP when
+    dropping from positive HP kills outright. Enemies are marked dead at 0 HP.
 
     Additional hooks:
 
@@ -1163,7 +1187,50 @@ def apply_damage(
     if damage <= 0:
         return combatant
 
-    combatant.character.hp = max(0, combatant.character.hp - damage)
+    damage = calculate_effective_damage(
+        combatant.character, damage, damage_type
+    )
+    if damage <= 0:
+        return combatant
+
+    was_downed = (
+        combatant.side == CombatSide.PLAYER
+        and combatant.character.hp <= 0
+        and combatant.is_alive
+    )
+
+    # A hit against a character already at 0 HP causes a failed death save.
+    # Do not reset the accumulated death saves on every subsequent hit.
+    if was_downed:
+        failures = 2 if critical else 1
+        combatant.death_saves.failures = min(
+            3, combatant.death_saves.failures + failures
+        )
+        if combatant.death_saves.failures >= 3:
+            combatant.is_alive = False
+        return combatant
+
+    # Temporary hit points absorb damage before ordinary HP. They never stack.
+    absorbed = min(combatant.character.temporary_hp, damage)
+    combatant.character.temporary_hp -= absorbed
+    hp_damage = damage - absorbed
+    if hp_damage <= 0:
+        _on_damage_taken(combatant, damage)
+        return combatant
+
+    # Massive damage kills instantly only when this hit drops a conscious
+    # character to 0 HP and the excess damage is at least their max HP.
+    if (
+        combatant.side == CombatSide.PLAYER
+        and hp_damage >= combatant.character.hp + combatant.character.max_hp
+    ):
+        _on_damage_taken(combatant, damage)
+        combatant.character.hp = 0
+        combatant.is_alive = False
+        combatant.death_saves.failures = 3
+        return combatant
+
+    combatant.character.hp = max(0, combatant.character.hp - hp_damage)
 
     # Concentration save hook — runs BEFORE death transitions so that a
     # caster who drops to 0 HP still loses concentration the same way a
@@ -1221,6 +1288,15 @@ def _on_damage_taken(combatant: Combatant, damage: int) -> None:
     save = check_concentration_save(combatant, damage)
     if save.outcome in (RollOutcome.FAILURE, RollOutcome.CRITICAL_FAILURE):
         drop_concentration(combatant)
+
+
+def grant_temporary_hp(combatant: Combatant, amount: int) -> Combatant:
+    """Grant temporary HP using the 5e rule: keep the higher current/new value."""
+    if amount > 0:
+        combatant.character.temporary_hp = max(
+            combatant.character.temporary_hp, amount
+        )
+    return combatant
 
 
 def apply_healing(combatant: Combatant, healing: int) -> Combatant:
@@ -1394,7 +1470,8 @@ def resolve_npc_attack(
         damage = max(0, damage_roll.total)
 
     if damage > 0:
-        apply_damage(defender, damage)
+        damage = calculate_effective_damage(defender.character, damage, npc_attack.damage_type)
+        apply_damage(defender, damage, critical=critical)
 
     return AttackResult(
         attacker=attacker.name,

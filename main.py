@@ -1,5 +1,6 @@
 import os
 import time
+import concurrent.futures
 import random
 import re
 import json
@@ -1250,6 +1251,12 @@ def find_pdf_attachment(message):
 
 MAX_VK_DICE20_JSON_BYTES = 2 * 1024 * 1024
 
+# OCR and PDF extraction are CPU-/I/O-heavy. Keep them off the Long Poll
+# thread so one large character sheet cannot stall every player's commands.
+PDF_IMPORT_POOL = concurrent.futures.ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="vk-pdf-import"
+)
+
 
 def build_dice20_character(payload):
     """Convert a Dice20 export into the legacy VK character storage contract."""
@@ -1804,7 +1811,16 @@ def main():
     party.init_party()
     print("D&D Master запущен. PDF/Dice20 JSON-импорт, персонажи и учёт торговли подключены.")
 
-    lp = get_longpoll()
+    # VK may be temporarily unavailable during process startup. Keep the
+    # bot alive and retry obtaining a Long Poll server instead of exiting.
+    while True:
+        try:
+            lp = get_longpoll()
+            break
+        except (requests.RequestException, RuntimeError) as error:
+            print(f"Не удалось получить VK Long Poll при запуске: {error}")
+            time.sleep(5)
+
     server, key, ts = lp["server"], lp["key"], lp["ts"]
 
     while True:
@@ -1859,7 +1875,13 @@ def main():
                 pdf_url = find_pdf_attachment(msg)
                 if pdf_url:
                     party.register_member(peer_id, user_id)
-                    import_pdf_from_url(pdf_url, user_id, peer_id)
+                    send_message(
+                        peer_id,
+                        "📄 PDF получен. Обрабатываю лист в фоне — остальные команды продолжают работать.",
+                    )
+                    PDF_IMPORT_POOL.submit(
+                        import_pdf_from_url, pdf_url, user_id, peer_id
+                    )
                     continue
 
                 if not text:
