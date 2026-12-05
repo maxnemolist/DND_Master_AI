@@ -341,7 +341,7 @@ class CharacterPDFVariantTests(unittest.TestCase):
     def test_text_parser_reads_skill_bonus_before_skill_name(self):
         parsed = parse_character({
             "sha256": "reverse-skill-order",
-            "text": "Навыки\\n+5 Акробатика\\n+3 Восприятие\\n-1 Атлетика",
+            "text": "Навыки\n+5 Акробатика\n+3 Восприятие\n-1 Атлетика",
             "fields": {},
             "pages": [],
         })
@@ -353,9 +353,9 @@ class CharacterPDFVariantTests(unittest.TestCase):
         parsed = parse_character({
             "sha256": "text-saves-section",
             "text": (
-                "Характеристики\\nСила 18\\nЛовкость 12\\n"
-                "Спасброски\\nСила +7\\nЛовкость +1\\n"
-                "Мудрость +4\\nНавыки\\nАкробатика +5"
+                "Характеристики\nСила 18\nЛовкость 12\n"
+                "Спасброски\nСила +7\nЛовкость +1\n"
+                "Мудрость +4\nНавыки\nАкробатика +5"
             ),
             "fields": {},
             "pages": [],
@@ -368,7 +368,7 @@ class CharacterPDFVariantTests(unittest.TestCase):
     def test_text_parser_does_not_treat_ability_scores_as_saving_throws(self):
         parsed = parse_character({
             "sha256": "no-fake-saves",
-            "text": "Сила 18\\nЛовкость 14\\nТелосложение 16",
+            "text": "Сила 18\nЛовкость 14\nТелосложение 16",
             "fields": {},
             "pages": [],
         })
