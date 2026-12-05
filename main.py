@@ -430,7 +430,7 @@ def handle_roll_command(user_id, peer_id, text):
                 })
                 if pending_after
                 and pending_after[0] == int(user_id)
-                and pending_after[1] == "damage"
+                and pending_after[1] in {"damage", "spell_damage"}
                 else None
             )
             send_message(peer_id, answer, keyboard=keyboard)
@@ -571,7 +571,7 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
     payload = pending[2]
 
     if kind == "attack":
-        if stage != "attack":
+        if stage not in {"attack", "spell_attack"}:
             send_message(peer_id, "Бросок атаки уже обработан. Используй актуальную кнопку урона, если она появилась.")
             return
         if button_payload and any(
@@ -589,7 +589,7 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
         return
 
     if kind == "damage":
-        if stage != "damage":
+        if stage not in {"damage", "spell_damage"}:
             send_message(peer_id, "Сейчас нет ожидающего цифрового броска урона.")
             return
         if button_payload and any(
@@ -995,7 +995,22 @@ def handle_battle_command(user_id, peer_id, text):
             answer = vk_combat.cast_combat_spell(
                 peer_id, user_id, spell_name, target_name, slot_level
             )
-            send_message(peer_id, answer)
+            pending_roll = vk_combat._get_pending(peer_id)
+            roll_context = None
+            roll_kind = None
+            if pending_roll and pending_roll[0] == int(user_id) and pending_roll[1] == "spell_attack":
+                roll_kind = "attack"
+                roll_context = {
+                    "attacker": pending_roll[2].get("attacker"),
+                    "target": pending_roll[2].get("target"),
+                    "weapon": pending_roll[2].get("weapon"),
+                }
+                answer += "\nМожно бросить физический d20 или нажать кнопку цифрового броска."
+            send_message(
+                peer_id,
+                answer,
+                keyboard=make_digital_roll_keyboard(roll_kind, roll_context) if roll_kind else None,
+            )
         except (ValueError, TypeError) as error:
             send_message(peer_id, str(error))
         except Exception as error:

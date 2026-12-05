@@ -866,21 +866,24 @@ class VKCombatSpellCastingTests(unittest.TestCase):
         self.assertTrue(caster.action_budget.bonus_action_used)
         self.assertEqual(caster.spellcaster.spell_slots_remaining[1], 1)
 
-    def test_unsupported_attack_roll_spell_is_not_auto_hit(self) -> None:
+    def test_spell_attack_cast_requests_d20_without_automatic_hit(self) -> None:
         from engine.combat import CombatState
         caster, _ = make_combatant("Mage", CombatSide.PLAYER)
         target, _ = make_combatant("Goblin", CombatSide.ENEMY)
         caster.spellcaster = self._spell_state()
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state)
+        session = SimpleNamespace(combat_state=state, current_location=None)
         with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
             vk_combat, "_require_current_player", return_value=caster
-        ), patch.object(vk_combat, "_get_pending", return_value=None):
-            with self.assertRaisesRegex(ValueError, "не подключено"):
-                vk_combat.cast_combat_spell(1, 2, "Fire Bolt", "Goblin")
+        ), patch.object(vk_combat, "_get_pending", return_value=None), patch.object(
+            vk_combat, "_set_pending"
+        ) as pending:
+            answer = vk_combat.cast_combat_spell(1, 2, "Fire Bolt", "Goblin")
+        self.assertIn("/бросок атака", answer)
         self.assertEqual(target.character.hp, 20)
         self.assertEqual(caster.spellcaster.spell_slots_remaining[1], 2)
-        self.assertFalse(caster.action_budget.action_used)
+        self.assertTrue(caster.action_budget.action_used)
+        self.assertEqual(pending.call_args.args[2], "spell_attack")
 
     def test_spell_list_marks_catalog_entries_without_mechanics(self) -> None:
         from engine.combat import CombatState
@@ -1171,3 +1174,117 @@ class VKIncapacitatedActionGuardTests(unittest.TestCase):
                 vk_combat.cast_combat_spell(1, 2, "Cure Wounds", "Ally")
         self.assertEqual(actor.spellcaster.spell_slots_remaining[1], 2)
         self.assertFalse(actor.action_budget.action_used)
+
+
+class VKSpellAttackRollTests(unittest.TestCase):
+    def _spell_attack_fixture(self):
+        from engine.character import Ability
+        from engine.combat import CombatState
+        from engine.spells import SpellcasterState
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Fire Bolt"],
+        )
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state, current_location=None)
+        return caster, target, state, session
+
+    def test_fire_bolt_hit_requests_physical_damage_roll(self) -> None:
+        caster, target, state, session = self._spell_attack_fixture()
+        pending = (
+            2,
+            "spell_attack",
+            {
+                "attacker": "Mage",
+                "target": "Goblin",
+                "spell_name": "Fire Bolt",
+                "damage_expr": "1d10",
+                "needs_two_rolls": False,
+            },
+        )
+        with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(vk_combat, "_require_current_player", return_value=caster), patch.object(
+            vk_combat, "_set_pending"
+        ) as set_pending:
+            answer = vk_combat.process_spell_attack_roll(1, 2, [15])
+        self.assertIn("1d10", answer)
+        self.assertEqual(set_pending.call_args.args[2], "spell_damage")
+        self.assertEqual(set_pending.call_args.args[3]["attack_total"], 17)
+        self.assertEqual(target.character.hp, 20)
+
+    def test_fire_bolt_critical_doubles_damage_dice(self) -> None:
+        caster, target, state, session = self._spell_attack_fixture()
+        pending = (
+            2,
+            "spell_attack",
+            {
+                "attacker": "Mage",
+                "target": "Goblin",
+                "spell_name": "Fire Bolt",
+                "damage_expr": "1d10",
+                "needs_two_rolls": False,
+            },
+        )
+        with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(vk_combat, "_require_current_player", return_value=caster), patch.object(
+            vk_combat, "_set_pending"
+        ) as set_pending:
+            vk_combat.process_spell_attack_roll(1, 2, [20])
+        self.assertEqual(set_pending.call_args.args[3]["damage_expr"], "2d10")
+        self.assertTrue(set_pending.call_args.args[3]["critical"])
+
+    def test_fire_bolt_damage_roll_applies_damage_and_resistances(self) -> None:
+        from engine.character import Feature, FeatureSource, MechanicalEffect
+        from engine.inventory import DamageType
+
+        caster, target, state, session = self._spell_attack_fixture()
+        target.character.features.append(Feature(
+            name="Fire resistance",
+            source=FeatureSource.RACE,
+            source_name="Test",
+            description="Fire resistance",
+            effects=[MechanicalEffect(effect_type="damage_resistance", value=["Fire"])],
+        ))
+        pending = (
+            2,
+            "spell_damage",
+            {
+                "attacker": "Mage",
+                "target": "Goblin",
+                "spell_name": "Fire Bolt",
+                "damage_expr": "1d10",
+                "critical": False,
+            },
+        )
+        with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(vk_combat, "_require_current_player", return_value=caster), patch.object(
+            vk_combat, "_clear_pending"
+        ), patch.object(vk_combat, "_finish_player_turn", return_value="finished"):
+            result = vk_combat.process_spell_damage_roll(1, 2, 8)
+        self.assertEqual(result, "finished")
+        self.assertEqual(target.character.hp, 16)
+
+    def test_fire_bolt_rejects_impossible_damage_total(self) -> None:
+        caster, target, state, session = self._spell_attack_fixture()
+        pending = (
+            2,
+            "spell_damage",
+            {
+                "attacker": "Mage",
+                "target": "Goblin",
+                "spell_name": "Fire Bolt",
+                "damage_expr": "1d10",
+                "critical": False,
+            },
+        )
+        with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(vk_combat, "_require_current_player", return_value=caster):
+            with self.assertRaisesRegex(ValueError, "невозможен"):
+                vk_combat.process_spell_damage_roll(1, 2, 99)
+        self.assertEqual(target.character.hp, 20)

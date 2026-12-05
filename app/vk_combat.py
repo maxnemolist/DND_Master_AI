@@ -37,6 +37,7 @@ from engine.combat import (
     check_combat_end,
     consume_action,
     consume_bonus_action,
+    apply_damage,
     get_current_combatant,
     resolve_spell,
     record_combat_event,
@@ -50,7 +51,14 @@ from engine.combat_trigger import (
     CombatTriggerKind,
     InitiativeSide,
 )
-from engine.conditions import ActiveCondition, ConditionType, is_incapacitated
+from engine.conditions import (
+    ActiveCondition,
+    ConditionType,
+    grants_advantage_to_attackers,
+    has_disadvantage_on_attacks,
+    imposes_disadvantage_on_attackers,
+    is_incapacitated,
+)
 from engine.dice import parse_dice
 from engine.inventory import (
     ITEM_CATALOG,
@@ -66,6 +74,9 @@ from engine.spells import (
     CastingTime,
     SpellRange,
     can_cast_spell,
+    cast_spell,
+    compute_spell_attack_bonus,
+    get_cantrip_damage_dice,
     create_spellcaster_state,
 )
 from engine.npc_ai.scripted import decide_action_for, execute_action_plan
@@ -831,10 +842,11 @@ def _canonical_spell_name(name: str) -> str | None:
 
 
 def _spell_is_supported_in_vk(spell) -> bool:
-    # The current combat schema resolves one target at a time. Do not silently
-    # turn area spells, attack-roll spells, or narrative-only spells into hits.
+    # Only single-target spells with fully modeled mechanics are enabled.
     if spell.name in {"Burning Hands", "Thunderwave", "Fireball", "Lightning Bolt"}:
         return False
+    if spell.requires_attack_roll:
+        return spell.name == "Fire Bolt"
     if spell.damage_dice and spell.saving_throw is None and spell.name != "Magic Missile":
         return False
     return bool(spell.damage_dice or spell.healing_dice or spell.condition_applied)
@@ -987,6 +999,36 @@ def cast_combat_spell(
 
     _validate_spell_range(caster, target, spell, getattr(session, "current_location", None))
 
+    if spell.requires_attack_roll:
+        cast_spell(caster.spellcaster, spell, slot_level)
+        if spell.casting_time == CastingTime.ACTION:
+            consume_action(caster)
+        else:
+            consume_bonus_action(caster)
+        damage_expr = (
+            get_cantrip_damage_dice(spell, caster.character.level)
+            if spell.level == 0 else spell.damage_dice
+        )
+        _set_pending(
+            peer_id,
+            user_id,
+            "spell_attack",
+            {
+                "attacker": caster.name,
+                "target": target.name,
+                "spell_name": spell.name,
+                "weapon": spell.name,
+                "slot_level": slot_level,
+                "damage_expr": damage_expr,
+                "needs_two_rolls": _spell_attack_needs_two_rolls(caster, target),
+            },
+        )
+        dice_hint = "два d20 (преимущество/помеха)" if _spell_attack_needs_two_rolls(caster, target) else "один d20"
+        return (
+            f"✨ {caster.name} накладывает «{spell.name}» на {target.name}. "
+            f"Брось {dice_hint} для атаки заклинанием и отправь: /бросок атака 15"
+        )
+
     if spell.casting_time == CastingTime.ACTION:
         consume_action(caster)
     else:
@@ -1073,8 +1115,36 @@ def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: st
     )
 
 
+def _spell_attack_needs_two_rolls(caster, target) -> bool:
+    advantage = grants_advantage_to_attackers(target.conditions)
+    disadvantage = (
+        has_disadvantage_on_attacks(caster.conditions)
+        or imposes_disadvantage_on_attackers(target.conditions)
+    )
+    return advantage != disadvantage
+
+
+def _spell_attack_roll_mode(caster, target) -> str:
+    advantage = grants_advantage_to_attackers(target.conditions)
+    disadvantage = (
+        has_disadvantage_on_attacks(caster.conditions)
+        or imposes_disadvantage_on_attackers(target.conditions)
+    )
+    if advantage and disadvantage:
+        return "normal"
+    return "advantage" if advantage else "disadvantage" if disadvantage else "normal"
+
+
+def _double_spell_damage_dice(expression: str) -> str:
+    count, sides, modifier = parse_dice(expression)
+    mod = f"+{modifier}" if modifier > 0 else str(modifier) if modifier < 0 else ""
+    return f"{count * 2}d{sides}{mod}"
+
+
 def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     pending = _get_pending(peer_id)
+    if pending and pending[0] == int(user_id) and pending[1] == "spell_attack":
+        return process_spell_attack_roll(peer_id, user_id, rolls)
     if not pending or pending[0] != int(user_id) or pending[1] != "attack":
         raise ValueError("Нет ожидающего броска атаки для этого игрока.")
     service, session, state = _combat_state(peer_id)
@@ -1125,8 +1195,132 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     )
 
 
+def process_spell_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
+    pending = _get_pending(peer_id)
+    if not pending or pending[0] != int(user_id) or pending[1] != "spell_attack":
+        raise ValueError("Нет ожидающего броска атаки заклинанием.")
+    service, session, state = _combat_state(peer_id)
+    payload = pending[2]
+    caster = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(caster)
+    if caster.name != payload["attacker"]:
+        raise ValueError("Активный участник боя изменился. Начни действие заново.")
+    target = next(
+        (
+            item for item in state.combatants
+            if item.name.casefold() == payload["target"].casefold()
+            and item.is_alive
+        ),
+        None,
+    )
+    if target is None:
+        _clear_pending(peer_id)
+        raise ValueError("Цель больше недоступна. Начни действие заново.")
+    if any(not isinstance(value, int) or value < 1 or value > 20 for value in rolls):
+        raise ValueError("Результат атаки должен быть от 1 до 20.")
+    mode = _spell_attack_roll_mode(caster, target)
+    required = 2 if mode in {"advantage", "disadvantage"} else 1
+    if len(rolls) != required:
+        raise ValueError(f"Для этой атаки заклинанием требуется {required} бросок(а) d20.")
+    raw_roll = max(rolls) if mode == "advantage" else min(rolls) if mode == "disadvantage" else rolls[0]
+    ability_score = caster.character.ability_scores.get(
+        caster.spellcaster.spellcasting_ability
+    )
+    bonus = compute_spell_attack_bonus(
+        ability_score, caster.character.proficiency_bonus
+    )
+    total = raw_roll + bonus
+    hit = raw_roll != 1 and (raw_roll == 20 or total >= target.character.ac)
+    if not hit:
+        record_combat_event(
+            state,
+            f"{caster.name} промахивается заклинанием «{payload['spell_name']}» по {target.name} "
+            f"({total} против КЗ {target.character.ac}).",
+        )
+        _clear_pending(peer_id)
+        return _finish_player_turn(
+            peer_id, service, session,
+            f"❌ Заклинание «{payload['spell_name']}» промахивается: {total} против КЗ {target.character.ac}.",
+        )
+
+    critical = raw_roll == 20
+    damage_expr = (
+        _double_spell_damage_dice(payload["damage_expr"])
+        if critical else payload["damage_expr"]
+    )
+    _set_pending(
+        peer_id,
+        user_id,
+        "spell_damage",
+        {
+            **payload,
+            "critical": critical,
+            "attack_roll": raw_roll,
+            "attack_total": total,
+            "damage_expr": damage_expr,
+        },
+    )
+    return (
+        f"🎯 Попадание заклинанием «{payload['spell_name']}» по {target.name}: "
+        f"{total} против КЗ {target.character.ac}. "
+        f"Теперь брось урон {damage_expr}: /бросок урон 6"
+    )
+
+
+def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
+    pending = _get_pending(peer_id)
+    if not pending or pending[0] != int(user_id) or pending[1] != "spell_damage":
+        raise ValueError("Нет ожидающего броска урона заклинанием.")
+    service, session, state = _combat_state(peer_id)
+    payload = pending[2]
+    caster = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(caster)
+    target = next(
+        (
+            item for item in state.combatants
+            if item.name.casefold() == payload["target"].casefold()
+        ),
+        None,
+    )
+    if target is None:
+        _clear_pending(peer_id)
+        raise ValueError("Цель больше недоступна.")
+    spell = SPELL_CATALOG[payload["spell_name"]]
+    count, sides, modifier = parse_dice(payload["damage_expr"])
+    minimum = count + modifier
+    maximum = count * sides + modifier
+    if not minimum <= int(total) <= maximum:
+        raise ValueError(
+            f"Результат {total} невозможен для {payload['damage_expr']} "
+            f"(допустимо {minimum}–{maximum})."
+        )
+    apply_damage(
+        target,
+        int(total),
+        state,
+        critical=bool(payload.get("critical")),
+        damage_type=spell.damage_type,
+    )
+    damage_type = spell.damage_type.value if spell.damage_type else "магического"
+    record_combat_event(
+        state,
+        f"{caster.name} наносит {target.name} {int(total)} {damage_type} "
+        f"урона заклинанием «{spell.name}».",
+    )
+    _clear_pending(peer_id)
+    return _finish_player_turn(
+        peer_id,
+        service,
+        session,
+        f"✨ «{spell.name}» наносит {target.name} {int(total)} урона. "
+        f"Осталось ХП: {target.character.hp}/{target.character.max_hp}.",
+    )
+
+
 def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     pending = _get_pending(peer_id)
+    if pending and pending[0] == int(user_id) and pending[1] == "spell_damage":
+        return process_spell_damage_roll(peer_id, user_id, total)
     if not pending or pending[0] != int(user_id) or pending[1] != "damage":
         raise ValueError("Нет ожидающего броска урона для этого игрока.")
     service, session, state = _combat_state(peer_id)
