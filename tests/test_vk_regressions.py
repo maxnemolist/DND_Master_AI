@@ -754,3 +754,37 @@ class SkillCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PersistentKeyboardDeliveryTests(unittest.TestCase):
+    def test_send_message_attaches_navigation_keyboard_by_default(self):
+        from main import send_message
+        with patch("main.vk_api") as api:
+            send_message(2000000001, "Обычный ответ мастера")
+        params = api.call_args.kwargs
+        keyboard = json.loads(params["keyboard"])
+        self.assertFalse(keyboard["one_time"])
+        labels = [
+            button["action"]["label"]
+            for row in keyboard["buttons"] for button in row
+        ]
+        self.assertIn("🎭 Мой герой", labels)
+        self.assertIn("⚔️ Бой", labels)
+        self.assertIn("❔ Помощь", labels)
+        self.assertFalse(any(label.startswith("🎲 Автобросок") for label in labels))
+
+    def test_send_message_preserves_navigation_when_contextual_keyboard_is_used(self):
+        from main import send_message
+        contextual = make_digital_roll_keyboard(
+            "skill", {"skill_key": "восприятие", "dc": 15, "character_id": 3}
+        )
+        with patch("main.vk_api") as api:
+            send_message(2000000001, "Нужна проверка Восприятия", keyboard=contextual)
+        keyboard = json.loads(api.call_args.kwargs["keyboard"])
+        labels = [
+            button["action"]["label"]
+            for row in keyboard["buttons"] for button in row
+        ]
+        self.assertIn("🎭 Мой герой", labels)
+        self.assertIn("⚔️ Бой", labels)
+        self.assertIn("🎲 Автобросок d20", labels)
