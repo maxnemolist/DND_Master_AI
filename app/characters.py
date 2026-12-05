@@ -1224,6 +1224,69 @@ def request_delete(vk_user_id, character_id):
     return True
 
 
+def cancel_delete(vk_user_id):
+    """Cancel the pending character archive request for one VK owner."""
+    with connect() as db:
+        db.execute(
+            "DELETE FROM pending_deletions WHERE vk_user_id = ?",
+            (vk_user_id,),
+        )
+
+
+def _archive_character_in_db(db, vk_user_id, character_id):
+    character = db.execute(
+        """SELECT id, name, data FROM characters
+           WHERE id = ? AND vk_user_id = ? AND active = 1""",
+        (character_id, vk_user_id),
+    ).fetchone()
+    if not character:
+        return None
+
+    db.execute(
+        """INSERT INTO character_archive
+           (character_id, vk_user_id, name, data)
+           VALUES (?, ?, ?, ?)""",
+        (character[0], vk_user_id, character[1], character[2]),
+    )
+    db.execute(
+        "UPDATE characters SET active = 0 WHERE id = ? AND vk_user_id = ?",
+        (character_id, vk_user_id),
+    )
+
+    # Do not leave an archived hero selected as the VK user's active character.
+    tables = {
+        row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    if "active_characters" in tables:
+        db.execute(
+            "DELETE FROM active_characters WHERE vk_user_id = ? AND character_id = ?",
+            (vk_user_id, character_id),
+        )
+    db.execute(
+        "DELETE FROM pending_deletions WHERE vk_user_id = ? AND character_id = ?",
+        (vk_user_id, character_id),
+    )
+    return {"id": character[0], "vk_user_id": vk_user_id, "name": character[1]}
+
+
+def archive_character_by_id(character_id):
+    """Archive one active character from the local GM panel.
+
+    This is a soft-delete: the original character row is retained with
+    active=0 and a complete copy is added to character_archive.
+    """
+    with connect() as db:
+        row = db.execute(
+            "SELECT vk_user_id FROM characters WHERE id = ? AND active = 1",
+            (character_id,),
+        ).fetchone()
+        if not row:
+            return None
+        return _archive_character_in_db(db, row[0], character_id)
+
+
 def confirm_delete(vk_user_id):
     with connect() as db:
         row = db.execute(
@@ -1231,39 +1294,17 @@ def confirm_delete(vk_user_id):
                WHERE vk_user_id = ?""",
             (vk_user_id,)
         ).fetchone()
-
         if not row:
             return None
 
-        character_id = row[0]
-        character = db.execute(
-            """SELECT id, name, data FROM characters
-               WHERE id = ? AND vk_user_id = ? AND active = 1""",
-            (character_id, vk_user_id)
-        ).fetchone()
-
-        if not character:
+        result = _archive_character_in_db(db, vk_user_id, row[0])
+        if not result:
             db.execute(
                 "DELETE FROM pending_deletions WHERE vk_user_id = ?",
-                (vk_user_id,)
+                (vk_user_id,),
             )
             return None
-
-        db.execute(
-            """INSERT INTO character_archive
-               (character_id, vk_user_id, name, data)
-               VALUES (?, ?, ?, ?)""",
-            (character[0], vk_user_id, character[1], character[2])
-        )
-        db.execute(
-            "UPDATE characters SET active = 0 WHERE id = ?",
-            (character_id,)
-        )
-        db.execute(
-            "DELETE FROM pending_deletions WHERE vk_user_id = ?",
-            (vk_user_id,)
-        )
-        return character[1]
+        return result["name"]
 
 
 def init_active_characters():
