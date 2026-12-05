@@ -439,6 +439,200 @@ def list_player_characters() -> list[dict[str, Any]]:
     return result
 
 
+
+
+def _display_lines(value: object, *, limit: int = 80) -> list[str]:
+    """Normalize optional imported PDF text into safe display lines."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        raw = [str(x).strip() for x in value if x is not None and str(x).strip()]
+    elif isinstance(value, dict):
+        raw = [
+            f"{str(k).strip()}: {str(v).strip()}"
+            for k, v in value.items()
+            if str(k).strip() and str(v).strip()
+        ]
+    else:
+        raw = [line.strip(" •\t-") for line in str(value).splitlines() if line.strip(" •\t-")]
+        if len(raw) == 1 and len(raw[0]) > 220:
+            raw = [raw[0]]
+    return raw[:limit]
+
+
+def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
+    """Return a normalized, read-only view of one imported VK character."""
+    path = Path(characters.DB_PATH)
+    if not path.exists():
+        return None
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        row = db.execute(
+            "SELECT id, vk_user_id, name, data FROM characters WHERE id=? AND active=1",
+            (character_id,),
+        ).fetchone()
+    if row is None:
+        return None
+
+    cid, vk_user_id, name, raw = row
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    character = {"id": cid, "name": name, "data": data}
+    state = characters.get_game_state(character)
+    fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
+
+    def first_value(*values: object) -> object:
+        return next((v for v in values if v not in (None, "")), None)
+
+    def number(value: object, fallback: int | None = None) -> int | None:
+        parsed = characters._integer(value, minimum=-99999, maximum=99999)
+        return fallback if parsed is None else parsed
+
+    ability_keys = {
+        "strength": "STR", "dexterity": "DEX", "constitution": "CON",
+        "intelligence": "INT", "wisdom": "WIS", "charisma": "CHA",
+    }
+    ability_labels = {
+        "strength": "Сила", "dexterity": "Ловкость", "constitution": "Телосложение",
+        "intelligence": "Интеллект", "wisdom": "Мудрость", "charisma": "Харизма",
+    }
+    ability_scores: dict[str, dict[str, Any]] = {}
+    for key, code in ability_keys.items():
+        aliases = getattr(characters, "_ABILITY_ALIASES", {}).get(key, (key,))
+        raw_score = first_value(data.get(key), characters._field_value(fields, *aliases))
+        score = number(raw_score)
+        ability_scores[code] = {
+            "key": key,
+            "label": ability_labels[key],
+            "score": score,
+            "modifier": (score - 10) // 2 if score is not None else None,
+        }
+
+    skill_abilities = {
+        "Атлетика": "СИЛ", "Акробатика": "ЛОВ", "Ловкость рук": "ЛОВ",
+        "Скрытность": "ЛОВ", "Восприятие": "МДР", "Выживание": "МДР",
+        "Медицина": "МДР", "Проницательность": "МДР", "Уход за животными": "МДР",
+        "История": "ИНТ", "Природа": "ИНТ", "Расследование": "ИНТ",
+        "Религия": "ИНТ", "Магия": "ИНТ", "Выступление": "ХАР",
+        "Запугивание": "ХАР", "Обман": "ХАР", "Убеждение": "ХАР",
+    }
+    skills = [
+        {
+            "name": skill,
+            "ability": ability,
+            "bonus": characters.get_skill_bonus(character, skill.casefold()),
+        }
+        for skill, ability in skill_abilities.items()
+    ]
+    # get_skill_bonus accepts canonical lower-case Russian names.
+    for entry in skills:
+        if entry["bonus"] is None:
+            continue
+        entry["bonus"] = int(entry["bonus"])
+
+    raw_saves = data.get("saving_throws") if isinstance(data.get("saving_throws"), dict) else {}
+    saving_throws = []
+    for key, value in raw_saves.items():
+        bonus = number(value)
+        if bonus is not None:
+            saving_throws.append({"name": str(key), "bonus": bonus})
+
+    raw_attacks = data.get("attacks") if isinstance(data.get("attacks"), list) else []
+    attacks = []
+    for entry in raw_attacks[:30]:
+        if not isinstance(entry, dict):
+            continue
+        attack_name = str(entry.get("name") or "").strip()
+        if not attack_name:
+            continue
+        attacks.append({
+            "name": attack_name,
+            "attack_bonus": number(entry.get("attack_bonus")),
+            "damage": str(entry.get("damage") or "").strip(),
+            "damage_type": str(entry.get("damage_type") or "").strip(),
+            "notes": str(entry.get("notes") or "").strip(),
+        })
+
+    raw_spells = first_value(
+        data.get("spells"), data.get("known_spells"), data.get("prepared_spells"),
+    )
+    spells = _display_lines(raw_spells, limit=100)
+
+    raw_resources = first_value(state.get("resources"), data.get("resources"))
+    resources: list[dict[str, Any]] = []
+    if isinstance(raw_resources, dict):
+        for resource_name, resource in raw_resources.items():
+            if isinstance(resource, dict):
+                current = number(first_value(resource.get("current"), resource.get("remaining")))
+                maximum = number(first_value(resource.get("max"), resource.get("maximum")))
+            else:
+                current, maximum = None, None
+            resources.append({
+                "name": str(resource_name),
+                "current": current,
+                "max": maximum,
+                "description": str(resource.get("description") or "") if isinstance(resource, dict) else "",
+            })
+    elif isinstance(raw_resources, list):
+        for resource in raw_resources[:40]:
+            if isinstance(resource, dict):
+                resources.append({
+                    "name": str(resource.get("name") or "Ресурс"),
+                    "current": number(first_value(resource.get("current"), resource.get("remaining"))),
+                    "max": number(first_value(resource.get("max"), resource.get("maximum"))),
+                    "description": str(resource.get("description") or ""),
+                })
+
+    current_hp = number(state.get("current_hp"), number(data.get("hp"), 0))
+    max_hp = number(state.get("max_hp"), number(data.get("max_hp"), 0))
+    portrait = first_value(data.get("portrait_url"), data.get("avatar_url"), data.get("image_url"))
+    portrait_url = str(portrait).strip() if isinstance(portrait, str) else ""
+    if not portrait_url.startswith(("https://", "http://")):
+        portrait_url = ""
+
+    return {
+        "id": cid,
+        "vk_user_id": vk_user_id,
+        "name": name,
+        "char_class": str(data.get("class") or characters._field_value(fields, "class", "класс") or "Класс не указан"),
+        "subclass": str(data.get("subclass") or ""),
+        "race": str(data.get("race") or "Раса не указана"),
+        "background": str(data.get("background") or "Предыстория не указана"),
+        "alignment": str(data.get("alignment") or ""),
+        "level": number(data.get("level"), 1),
+        "experience": number(data.get("experience")),
+        "hp": current_hp or 0,
+        "max_hp": max_hp or 0,
+        "ac": number(data.get("armor_class")),
+        "initiative": first_value(data.get("initiative"), characters._field_value(fields, "text_13wrft", "иниц", "инициатива")),
+        "speed": first_value(data.get("speed"), characters._field_value(fields, "text_14lvnq", "скорость")),
+        "proficiency_bonus": first_value(data.get("proficiency_bonus"), characters._field_value(fields, "бм", "бонус мастерства")),
+        "passive_perception": first_value(data.get("passive_perception"), characters._field_value(fields, "text_16wgea", "пас.восприятие")),
+        "hit_dice": first_value(data.get("hit_dice"), characters._field_value(fields, "text_12kvai", "кости хитов", "hd1")),
+        "ability_scores": ability_scores,
+        "skills": skills,
+        "saving_throws": saving_throws,
+        "attacks": attacks,
+        "spells": spells,
+        "resources": resources,
+        "features": _display_lines(data.get("features")),
+        "racial_traits": _display_lines(data.get("racial_traits")),
+        "feats": _display_lines(data.get("feats")),
+        "equipment": _display_lines(first_value(data.get("equipment"), characters._field_value(fields, "textarea_260nudr", "снаряжение", "экипировка"))),
+        "extra_inventory": _display_lines(state.get("extra_inventory")),
+        "languages": _display_lines(first_value(data.get("languages"), characters._field_value(fields, "textarea_259fnwq", "языки1", "языки"))),
+        "conditions": _display_lines(state.get("conditions")),
+        "concentration": str(state.get("concentration") or ""),
+        "exhaustion": number(state.get("exhaustion"), 0),
+        "notes": _display_lines(first_value(data.get("notes"), state.get("notes"))),
+        "biography": _display_lines(first_value(data.get("biography"), data.get("backstory"))),
+        "portrait_url": portrait_url,
+        "parser_warnings": _display_lines(data.get("parser_warnings")),
+    }
+
 def _try_int(value: object) -> int:
     try:
         match = re.search(r"[+-]?\d+", str(value))
@@ -966,6 +1160,9 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200 if detail else 404, detail or {"error": "Кампания не найдена."})
             elif path == "/api/characters":
                 self._json(200, {"characters": list_player_characters()})
+            elif re.fullmatch(r"/api/characters/\d+", path):
+                detail = get_player_character_detail(_int_value(path.rsplit("/", 1)[-1], "ID персонажа", 1, 2_147_483_647))
+                self._json(200 if detail else 404, {"character": detail} if detail else {"error": "Персонаж не найден."})
             elif path == "/api/adventures":
                 self._json(200, {"adventures": list_adventures()})
             elif path.startswith("/api/adventures/"):
