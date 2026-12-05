@@ -264,7 +264,7 @@ def correct_skill_bonus_in_answer(answer, active_character, skill_key):
     if actual_bonus is None:
         return answer
     return re.sub(
-        r"(\\bбонус(?:\\s+навыка)?\\s*[=:]?\\s*)[+-]?\\d+",
+        r"(\bбонус(?:\s+навыка)?\s*[=:]?\s*)[+-]?\d+",
         lambda match: f"{match.group(1)}{actual_bonus:+d}",
         answer,
         count=1,
