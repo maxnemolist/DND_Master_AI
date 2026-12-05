@@ -173,7 +173,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <p class="muted">Выбранная модель применяется ко всем игровым ролям RealmAI при следующем запросе. Перезапуск VK-бота не требуется.</p>
 <div class="grid">
 <div class="field"><label for="provider">Провайдер</label><select id="provider"><option value="ollama">Ollama — локально</option><option value="vega">ВЕГА API</option><option value="openai_compatible">Другой OpenAI-совместимый API</option></select></div>
-<div class="field"><label for="model">Модель (ID API)</label><input id="model" list="model-list" placeholder="Например, qwen3.5:4b"><datalist id="model-list"></datalist></div>
+<div class="field"><label for="model">Модель (ID API)</label><input id="model" list="model-list" placeholder="Например, baidu/ernie-5.5-flash-preview:free"><datalist id="model-list"></datalist></div>
 <div class="field"><label for="base-url">Адрес API</label><input id="base-url" placeholder="http://localhost:11434"></div>
 <div class="field"><label for="api-key">API-ключ</label><input id="api-key" type="password" autocomplete="new-password" placeholder="Оставь пустым, чтобы не менять сохранённый ключ"><div id="key-state" class="muted small"></div></div>
 </div>
@@ -237,7 +237,7 @@ document.querySelectorAll('nav button').forEach(button => button.addEventListene
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='tab-'+button.dataset.tab));
 }));
 function defaultBase(provider){return provider==='vega'?'https://api.vega.chat/api/v1':provider==='ollama'?'http://localhost:11434':'';}
-$('provider').addEventListener('change', () => { const p=$('provider').value; $('base-url').value=defaultBase(p); $('model').value=p==='ollama'?'qwen3.5:4b':p==='vega'?'aion-labs/aion-3.5-mini':''; $('model-list').innerHTML=''; });
+$('provider').addEventListener('change', () => { const p=$('provider').value; $('base-url').value=defaultBase(p); $('model').value=p==='ollama'?'qwen3.5:4b':p==='vega'?'baidu/ernie-5.5-flash-preview:free':''; $('model-list').innerHTML=''; });
 async function loadConfig(){
   try{
     const c=await api('/api/config'); $('provider').value=c.provider; $('model').value=c.model; $('base-url').value=c.base_url;
