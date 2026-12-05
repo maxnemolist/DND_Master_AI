@@ -772,6 +772,15 @@ def start_new_history_epoch(peer_id):
     import sqlite3
     with sqlite3.connect(characters.DB_PATH) as db:
         db.execute("""
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                peer_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        db.execute("""
             CREATE TABLE IF NOT EXISTS peer_history_epochs (
                 peer_id INTEGER PRIMARY KEY,
                 first_message_id INTEGER NOT NULL
