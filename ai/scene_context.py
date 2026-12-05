@@ -36,6 +36,8 @@ class SceneContext(BaseModel):
     in_combat: bool = False
     combat_summary: str | None = None
     enemies_visible: list[str] = Field(default_factory=list)
+    recent_history: str = ""
+    """Recent dialogue for reference resolution; never authoritative scene state."""
 
 
 def build_scene_context(
