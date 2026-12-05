@@ -5,10 +5,16 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.realm_service import RealmVKService, _run_pipeline_locked
+from app.realm_service import (
+    RealmVKService,
+    _run_pipeline_locked,
+    _find_visible_item,
+    _handle_vk_scene_pickup,
+)
 from main import (
     detect_pending_check_from_answer,
     detect_required_check,
+    correct_skill_bonus_in_answer,
     handle_character_command,
     is_payment_intent,
     parse_bounded_int,
@@ -202,6 +208,84 @@ class DigitalDiceButtonTests(unittest.TestCase):
         self.assertIn("3 + 5 = 8", send.call_args.args[1])
 
 
+class VKScenePickupTests(unittest.TestCase):
+    def test_matches_visible_item_by_unique_specific_noun(self):
+        location = SimpleNamespace(items_available=["Ржавый шестигранный ключ", "Кусок искореженного кабеля"])
+        self.assertEqual(_find_visible_item(location, "Я забираю ключ"), "Ржавый шестигранный ключ")
+
+    def test_vk_pickup_adds_character_inventory_and_removes_scene_item(self):
+        session = SimpleNamespace(
+            current_location=SimpleNamespace(items_available=["Ржавый шестигранный ключ"]),
+            campaign=SimpleNamespace(id="campaign-1"),
+        )
+        active = {"id": 7, "name": "Магнус"}
+        with (
+            patch("app.realm_service.characters.change_inventory", return_value=(True, "Добавлено")) as change,
+            patch("bot.scene_hydration.take_scene_item", return_value=object()) as take,
+        ):
+            result = _handle_vk_scene_pickup(
+                session,
+                user_id=100,
+                active_character=active,
+                player_message="Я забираю ключ",
+                db_factory=lambda: None,
+            )
+        self.assertIn("Ржавый шестигранный ключ", result)
+        change.assert_called_once_with(100, 7, "Ржавый шестигранный ключ")
+        take.assert_called_once()
+
+    def test_vk_pickup_rolls_back_inventory_when_scene_save_fails(self):
+        session = SimpleNamespace(
+            current_location=SimpleNamespace(items_available=["Ржавый шестигранный ключ"]),
+            campaign=SimpleNamespace(id="campaign-1"),
+        )
+        active = {"id": 7, "name": "Магнус"}
+        with (
+            patch("app.realm_service.characters.change_inventory", side_effect=[
+                (True, "Добавлено"),
+                (True, "Удалено"),
+            ]) as change,
+            patch("bot.scene_hydration.take_scene_item", return_value=None),
+        ):
+            result = _handle_vk_scene_pickup(
+                session,
+                user_id=100,
+                active_character=active,
+                player_message="Я забираю ключ",
+                db_factory=lambda: None,
+            )
+        self.assertIn("остался на месте", result)
+        self.assertEqual(change.call_count, 2)
+        self.assertTrue(change.call_args_list[1].kwargs["remove"])
+
+    def test_vk_pickup_does_not_add_an_item_not_in_current_scene(self):
+        session = SimpleNamespace(
+            current_location=SimpleNamespace(items_available=["Ржавый шестигранный ключ"]),
+            campaign=SimpleNamespace(id="campaign-1"),
+        )
+        with patch("app.realm_service.characters.change_inventory") as change:
+            result = _handle_vk_scene_pickup(
+                session,
+                user_id=100,
+                active_character={"id": 7, "name": "Магнус"},
+                player_message="Я забираю золотую корону",
+                db_factory=lambda: None,
+            )
+        change.assert_not_called()
+        self.assertIn("Уточни, что именно", result)
+
+    def test_not_picking_up_an_item_falls_through_to_normal_pipeline(self):
+        self.assertIsNone(
+            _handle_vk_scene_pickup(
+                SimpleNamespace(current_location=SimpleNamespace(items_available=["Ключ"])),
+                user_id=100,
+                active_character={"id": 7, "name": "Магнус"},
+                player_message="Я смотрю на ключ",
+                db_factory=lambda: None,
+            )
+        )
+
+
 class PipelineLockTests(unittest.IsolatedAsyncioTestCase):
     async def test_vk_pipeline_holds_session_lock_and_releases_it(self):
         session = SimpleNamespace(action_lock=asyncio.Lock())
@@ -291,6 +375,19 @@ class PaymentIntentTests(unittest.TestCase):
 
     def test_negated_purchase_is_not_intercepted(self):
         self.assertFalse(is_payment_intent("Я не покупаю зелье, только смотрю."))
+
+
+class SkillBonusCorrectionTests(unittest.TestCase):
+    def test_narrator_bonus_is_replaced_with_character_sheet_bonus(self):
+        character = {"id": 7}
+        with patch("main.characters.get_skill_bonus", return_value=8):
+            corrected = correct_skill_bonus_in_answer(
+                "Для этого нужна проверка Атлетики (Сила), бонус навыка +2, сложность 13.",
+                character,
+                "атлетика",
+            )
+        self.assertIn("бонус навыка +8", corrected)
+        self.assertNotIn("бонус навыка +2", corrected)
 
 
 class SkillCheckTests(unittest.TestCase):
