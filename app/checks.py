@@ -78,8 +78,9 @@ _RULES = (
         "восприятие",
         (
             r"\b(?:осматрива\w*|оглядыва\w*|вглядыва\w*|прислушива\w*|"
-            r"всматрива\w*|ищу глазами|смотрю вокруг|внимательно смотрю|"
-            r"замечаю детали|осмотр\w* помещени\w*|осмотр\w* окрестност\w*|"
+            r"всматрива\w*|ищу глазами|смотрю вокруг|смотрю\s*,?\s*что\s+там|"
+            r"смотрю по сторонам|внимательно смотрю|замечаю детали|"
+            r"осмотр\w* помещени\w*|осмотр\w* окрестност\w*|"
             r"проверяю обстановку|пытаюсь что-нибудь заметить)\b",
             r"\b(?:слушаю|вслушиваюсь|различаю звук|пытаюсь расслышать)\b",
             r"\b(?:заметить|увидеть|услышать)\b.{0,35}\b(?:издалека|в темноте|"
@@ -211,6 +212,35 @@ _COMPILED = tuple(
     for skill, patterns, reason in _RULES
 )
 
+# Direct requests such as "кидаю на восприятие" must not be sent to the
+# narrator as ordinary flavour text. The player has explicitly requested
+# a named skill check, so the VK adapter can queue a physical/digital d20.
+_DIRECT_CHECK_INTENT = re.compile(
+    r"\\b(?:кида\\w*|броса\\w*|бросить|бросок|кин\\w*|"
+    r"проверя\\w*|провер\\w*|прохожу)\\b",
+    re.IGNORECASE,
+)
+_DIRECT_SKILL_NAMES = {
+    "атлетика": r"\\bатлетик\\w*\\b",
+    "акробатика": r"\\bакробатик\\w*\\b",
+    "ловкость рук": r"\\bловкост\\w*\\s+рук\\w*\\b",
+    "скрытность": r"\\bскрытност\\w*\\b",
+    "восприятие": r"\\bвосприяти\\w*\\b",
+    "выживание": r"\\bвыживани\\w*\\b",
+    "медицина": r"\\bмедицин\\w*\\b",
+    "проницательность": r"\\bпроницательност\\w*\\b",
+    "уход за животными": r"\\bуход\\s+за\\s+животн\\w*\\b",
+    "история": r"\\bистори\\w*\\b",
+    "природа": r"\\bприрод\\w*\\b",
+    "расследование": r"\\bрасследовани\\w*\\b",
+    "религия": r"\\bрелиги\\w*\\b",
+    "магия": r"\\bмаги\\w*\\b",
+    "выступление": r"\\bвыступлени\\w*\\b",
+    "запугивание": r"\\bзапугивани\\w*\\b",
+    "обман": r"\\bобман\\w*\\b",
+    "убеждение": r"\\bубеждени\\w*\\b",
+}
+
 _NEGATED_ACTION = re.compile(
     r"\bне\s+(?:(?:буду|стану|хочу|собираюсь)\s+)?"
     r"(?:пытаюсь\s+(?:убедить|уговорить|обмануть|напугать)|"
@@ -235,6 +265,15 @@ def infer_skill_check(text: str, dc: int = 15) -> SkillCheck | None:
     normalized = re.sub(r"\s+", " ", text.lower().replace("ё", "е")).strip()
     if _NEGATED_ACTION.search(normalized):
         return None
+
+    if _DIRECT_CHECK_INTENT.search(normalized):
+        for skill, pattern in _DIRECT_SKILL_NAMES.items():
+            if re.search(pattern, normalized, re.IGNORECASE):
+                return SkillCheck(
+                    skill,
+                    dc,
+                    f"Проверка {skill} по прямому запросу игрока",
+                )
 
     for skill, patterns, reason in _COMPILED:
         if any(pattern.search(normalized) for pattern in patterns):
