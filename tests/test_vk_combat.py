@@ -254,6 +254,38 @@ class DownedDamageRegressionTests(unittest.TestCase):
         self.assertFalse(hero.is_alive)
         self.assertEqual(hero.character.hp, 0)
 
+    def test_critical_damage_at_zero_hp_causes_two_failures(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves(successes=1, failures=0)
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+
+        apply_damage(hero, 1, critical=True)
+
+        self.assertEqual(hero.death_saves.failures, 2)
+        self.assertTrue(hero.is_alive)
+
+    def test_massive_damage_at_zero_hp_kills_out_right(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 0
+        hero.death_saves = DeathSaves()
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+
+        apply_damage(hero, hero.character.max_hp)
+
+        self.assertFalse(hero.is_alive)
+        self.assertEqual(hero.death_saves.failures, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
