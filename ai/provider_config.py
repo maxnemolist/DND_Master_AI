@@ -30,7 +30,7 @@ PROVIDER_DEFAULTS = {
     "vega": {
         "label": "ВЕГА API",
         "base_url": "https://api.vega.chat/api/v1",
-        "model": "aion-labs/aion-3.5-mini",
+        "model": "baidu/ernie-5.5-flash-preview:free",
         "key_env": "VEGA_API_KEY",
     },
     "openai_compatible": {
@@ -70,6 +70,10 @@ def load_provider_settings() -> dict[str, str]:
     else:
         env_model = os.getenv("AI_MODEL", "")
     model = str(stored.get("model") or env_model or defaults["model"]).strip()
+    # Aion was only the temporary VEGA placeholder used by the first admin UI.
+    # Migrate that untouched default to the ERNIE model verified for this project.
+    if provider == "vega" and model == "aion-labs/aion-3.5-mini":
+        model = defaults["model"]
     env_base_url = os.getenv("OLLAMA_HOST", "") if provider == "ollama" else ""
     base_url = str(stored.get("base_url") or env_base_url or defaults["base_url"]).strip().rstrip("/")
 
