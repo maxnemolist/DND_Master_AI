@@ -951,6 +951,8 @@ class ConditionOnlySpellSavingThrowTests(unittest.TestCase):
         caster.spellcaster = SpellcasterState(
             spellcasting_ability=Ability.INT,
             spells_known=["Hold Person"],
+            spell_slots_max={2: 1},
+            spell_slots_remaining={2: 1},
         )
         spell = Spell(
             name="Hold Person",
@@ -963,7 +965,7 @@ class ConditionOnlySpellSavingThrowTests(unittest.TestCase):
             saving_throw=Ability.WIS,
             condition_applied="Paralyzed",
         )
-        outcome = RollOutcome.SUCCESS if save_total >= 12 else RollOutcome.FAILURE
+        outcome = RollOutcome.SUCCESS if save_total >= 10 else RollOutcome.FAILURE
         save = SimpleNamespace(total=save_total, outcome=outcome)
         with patch("engine.combat.roll_check", return_value=save):
             result = resolve_spell(caster, spell, target, slot_level=2)
