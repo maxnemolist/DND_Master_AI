@@ -680,7 +680,7 @@ def _combat_keyboard_rows(peer_id):
         _text_button("📊 Статус боя", {"action": "menu", "command": "/бой статус"}),
         _text_button("✨ Заклинания", {"action": "menu", "command": "/бой заклинания"}),
     ]
-    if can_act:
+    if can_act and not current.action_budget.action_used:
         controls.append(
             _text_button("🛡 Защита", {"action": "menu", "command": "/бой защита"})
         )
@@ -1113,7 +1113,7 @@ def handle_battle_command(user_id, peer_id, text):
             send_message(
                 peer_id,
                 answer,
-                keyboard=make_digital_roll_keyboard(roll_kind, roll_context) if roll_kind else None,
+                keyboard=make_digital_roll_keyboard(roll_kind, roll_context, peer_id) if roll_kind else None,
             )
         except Exception as error:
             send_message(peer_id, str(error))
@@ -2138,7 +2138,7 @@ def main():
                                 "skill_key": skill_key,
                                 "dc": dc,
                                 "character_id": character_id,
-                            }),
+                            }, peer_id),
                         )
                         continue
 
@@ -2173,7 +2173,7 @@ def main():
                                 "skill_key": skill_key,
                                 "dc": dc,
                                 "character_id": character_id,
-                            })
+                            }, peer_id)
 
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer, keyboard=keyboard)
