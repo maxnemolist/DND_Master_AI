@@ -439,5 +439,46 @@ class VKCharacterStateHydrationTests(unittest.TestCase):
         self.assertEqual(stored["game_state"]["max_hp"], 20)
         self.assertEqual(stored["game_state"]["temporary_hp"], 4)
 
+
+class NPCDamageDefenseTests(unittest.TestCase):
+    def test_npc_stat_block_resistance_applies_to_incoming_damage(self) -> None:
+        from engine.combat import calculate_effective_damage
+        from engine.inventory import DamageType
+        from engine.npc_stat_block import NPCStatBlock, NPCTier
+
+        hero, _ = make_combatant("Ogre", CombatSide.ENEMY)
+        hero.stat_block = NPCStatBlock(
+            tier=NPCTier.ELITE,
+            archetype="fire-resistant",
+            damage_resistances=[DamageType.FIRE],
+        )
+
+        self.assertEqual(
+            calculate_effective_damage(
+                hero.character, 9, DamageType.FIRE, hero.stat_block
+            ),
+            4,
+        )
+
+    def test_npc_stat_block_immunity_overrides_vulnerability(self) -> None:
+        from engine.combat import calculate_effective_damage
+        from engine.inventory import DamageType
+        from engine.npc_stat_block import NPCStatBlock, NPCTier
+
+        hero, _ = make_combatant("Ogre", CombatSide.ENEMY)
+        hero.stat_block = NPCStatBlock(
+            tier=NPCTier.ELITE,
+            archetype="immune",
+            damage_immunities=[DamageType.FIRE],
+            damage_vulnerabilities=[DamageType.FIRE],
+        )
+
+        self.assertEqual(
+            calculate_effective_damage(
+                hero.character, 9, DamageType.FIRE, hero.stat_block
+            ),
+            0,
+        )
+
 if __name__ == "__main__":
     unittest.main()
