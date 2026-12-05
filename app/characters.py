@@ -516,34 +516,90 @@ def _extract_skills_from_fields(fields):
 def _extract_skills_from_text(text):
     result = {}
     aliases = {
-        "акробатика": ("акробатика",),
-        "анализ": ("анализ",),
-        "атлетика": ("атлетика",),
-        "восприятие": ("восприятие", "внимательность"),
-        "выживание": ("выживание",),
-        "выступление": ("выступление", "представление"),
-        "запугивание": ("запугивание",),
-        "история": ("история",),
-        "ловкость рук": ("ловкость рук",),
-        "магия": ("магия", "тайные знания"),
-        "медицина": ("медицина", "лечение"),
-        "обман": ("обман",),
-        "природа": ("природа",),
-        "проницательность": ("проницательность", "интуиция"),
-        "религия": ("религия",),
-        "скрытность": ("скрытность",),
-        "убеждение": ("убеждение",),
-        "уход за животными": ("уход за животными", "дрессировка"),
+        "акробатика": ("акробатика",), "анализ": ("анализ",),
+        "атлетика": ("атлетика",), "восприятие": ("восприятие", "внимательность"),
+        "выживание": ("выживание",), "выступление": ("выступление", "представление"),
+        "запугивание": ("запугивание",), "история": ("история",),
+        "ловкость рук": ("ловкость рук",), "магия": ("магия", "тайные знания"),
+        "медицина": ("медицина", "лечение"), "обман": ("обман",),
+        "природа": ("природа",), "проницательность": ("проницательность", "интуиция"),
+        "религия": ("религия",), "скрытность": ("скрытность",),
+        "убеждение": ("убеждение",), "уход за животными": ("уход за животными", "дрессировка"),
     }
+    source = text or ""
+    occurrences = []
     for skill, variants in aliases.items():
         for variant in variants:
-            pattern = re.compile(
-                rf"(?<![а-яa-z]){re.escape(variant)}[^\n]{{0,42}}?([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)",
-                re.IGNORECASE,
+            for match in re.finditer(
+                rf"(?<![а-яa-z]){re.escape(variant)}(?![а-яa-z])",
+                source, re.IGNORECASE,
+            ):
+                occurrences.append((match.start(), match.end(), skill))
+    occurrences.sort()
+    for index, (start, end, skill) in enumerate(occurrences):
+        if skill in result:
+            continue
+        line_start = source.rfind("\n", 0, start) + 1
+        line_end = source.find("\n", end)
+        if line_end < 0:
+            line_end = len(source)
+        previous_skill_end = max(
+            (other_end for _, other_end, _ in occurrences[:index]
+             if other_end > line_start),
+            default=line_start,
+        )
+        next_skill_start = min(
+            (other_start for other_start, _, other_skill in occurrences[index + 1:]
+             if other_skill != skill and other_start < line_end),
+            default=line_end,
+        )
+        before = source[previous_skill_end:start]
+        after = source[end:next_skill_start]
+        bonus = re.search(r"(?<!\d)([+-]\s*\d{1,2}|0)(?!\d)", after)
+        if not bonus:
+            bonus = re.search(r"(?<!\d)([+-]\s*\d{1,2}|0)(?!\d)", before)
+        if bonus:
+            result[skill] = bonus.group(1).replace(" ", "")
+    return result
+
+
+def _extract_saves_from_text(text):
+    result = {}
+    source = text or ""
+    section = re.search(
+        r"(?is)(?:спасброски|saving\s+throws)(.{0,900})",
+        source,
+    )
+    if not section:
+        return result
+    block = section.group(1)
+    next_section = re.search(
+        r"(?i)\b(?:навыки|умения|атаки|снаряжение|equipment|skills|features)\b",
+        block,
+    )
+    if next_section:
+        block = block[:next_section.start()]
+    abilities = {
+        "сила": ("сила", "сил"),
+        "ловкость": ("ловкость", "лов"),
+        "телосложение": ("телосложение", "тел"),
+        "интеллект": ("интеллект", "инт"),
+        "мудрость": ("мудрость", "муд"),
+        "харизма": ("харизма", "хар"),
+    }
+    for ability, aliases in abilities.items():
+        for alias in aliases:
+            escaped = re.escape(alias)
+            patterns = (
+                rf"(?<![а-яa-z]){escaped}[^\n]{{0,28}}?([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)",
+                rf"(?<![а-яa-z])([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)[^\n]{{0,20}}?{escaped}(?![а-яa-z])",
             )
-            match = pattern.search(text or "")
-            if match:
-                result[skill] = match.group(1).replace(" ", "")
+            for pattern in patterns:
+                match = re.search(pattern, block, re.IGNORECASE)
+                if match:
+                    result[ability] = match.group(1).replace(" ", "")
+                    break
+            if ability in result:
                 break
     return result
 
@@ -1130,6 +1186,8 @@ def parse_character(pdf_data):
         skills.setdefault(key, value)
 
     saving_throws = _parse_saving_throws(fields, pages)
+    for key, value in _extract_saves_from_text(text).items():
+        saving_throws.setdefault(key, value)
     attacks = _extract_attacks(fields, text, pages)
 
     languages = _field_value(

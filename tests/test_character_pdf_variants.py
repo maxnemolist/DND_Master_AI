@@ -338,5 +338,42 @@ class CharacterPDFVariantTests(unittest.TestCase):
         self.assertGreaterEqual(len(parsed["attacks"]), 2)
 
 
+    def test_text_parser_reads_skill_bonus_before_skill_name(self):
+        parsed = parse_character({
+            "sha256": "reverse-skill-order",
+            "text": "Навыки\n+5 Акробатика\n+3 Восприятие\n-1 Атлетика",
+            "fields": {},
+            "pages": [],
+        })
+        self.assertEqual(parsed["skills"]["акробатика"], "+5")
+        self.assertEqual(parsed["skills"]["восприятие"], "+3")
+        self.assertEqual(parsed["skills"]["атлетика"], "-1")
+
+    def test_text_parser_reads_saving_throws_in_labeled_section(self):
+        parsed = parse_character({
+            "sha256": "text-saves-section",
+            "text": (
+                "Характеристики\nСила 18\nЛовкость 12\n"
+                "Спасброски\nСила +7\nЛовкость +1\n"
+                "Мудрость +4\nНавыки\nАкробатика +5"
+            ),
+            "fields": {},
+            "pages": [],
+        })
+        self.assertEqual(parsed["saving_throws"]["сила"], "+7")
+        self.assertEqual(parsed["saving_throws"]["ловкость"], "+1")
+        self.assertEqual(parsed["saving_throws"]["мудрость"], "+4")
+        self.assertNotIn("интеллект", parsed["saving_throws"])
+
+    def test_text_parser_does_not_treat_ability_scores_as_saving_throws(self):
+        parsed = parse_character({
+            "sha256": "no-fake-saves",
+            "text": "Сила 18\nЛовкость 14\nТелосложение 16",
+            "fields": {},
+            "pages": [],
+        })
+        self.assertEqual(parsed["saving_throws"], {})
+
+
 if __name__ == "__main__":
     unittest.main()
