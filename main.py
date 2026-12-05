@@ -1027,11 +1027,11 @@ _FREE_TEXT_ATTACK_RE = re.compile(
 
 def _is_negated_free_text_attack(message):
     """Do not route refusals or hypothetical non-actions into combat."""
-    normalized = re.sub(r"\\s+", " ", (message or "").strip().casefold().replace("ё", "е"))
+    normalized = re.sub(r"\s+", " ", (message or "").strip().casefold().replace("ё", "е"))
     return bool(re.search(
-        r"\\bне\\s+(?:(?:буду|стану|хочу|собираюсь)\\s+)?"
+        r"\bне\s+(?:(?:буду|стану|хочу|собираюсь)\s+)?"
         r"(?:атаковать|атакую|нападать|нападаю|бить|бью|ударить|ударяю|"
-        r"стрелять|стреляю|наносить удар|наношу удар)\\b",
+        r"стрелять|стреляю|наносить удар|наношу удар)\b",
         normalized,
     ))
 
