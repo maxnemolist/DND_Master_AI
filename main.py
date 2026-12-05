@@ -975,6 +975,19 @@ def ask_master(peer_id, user_id, player_message):
     return answer
 
 
+def find_dice20_attachment(message):
+    """Return a VK document URL only when its filename/extension is JSON."""
+    for attachment in message.get("attachments", []):
+        if attachment.get("type") != "doc":
+            continue
+        doc = attachment.get("doc", {})
+        extension = str(doc.get("ext") or "").strip().casefold()
+        title = str(doc.get("title") or "").strip().casefold()
+        if extension == "json" or title.endswith(".json"):
+            return doc.get("url")
+    return None
+
+
 def find_pdf_attachment(message):
     for attachment in message.get("attachments", []):
         if attachment.get("type") == "doc":
@@ -982,6 +995,188 @@ def find_pdf_attachment(message):
             if doc.get("ext", "").lower() == "pdf" or doc.get("title", "").lower().endswith(".pdf"):
                 return doc.get("url")
     return None
+
+
+
+MAX_VK_DICE20_JSON_BYTES = 2 * 1024 * 1024
+
+
+def build_dice20_character(payload):
+    """Convert a Dice20 export into the legacy VK character storage contract."""
+    from admin_server import normalize_dice20_export
+
+    normalized = normalize_dice20_export(payload)
+    import hashlib
+
+    canonical = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    digest = hashlib.sha256(canonical).hexdigest()
+    attacks = normalized["attacks"]
+    skills = {
+        item["name"]: f"{int(item['bonus']):+d}"
+        for item in normalized["skills"]
+    }
+    hp = normalized["current_hp"]
+    max_hp = normalized["max_hp"]
+    state = {
+        "extra_inventory": [],
+        "temp_hp": normalized["temp_hp"],
+        "currency": normalized["currency"],
+        "gold": normalized["currency"]["gold"],
+        "resources": normalized["resources"],
+        "spell_slots": normalized["spell_slots"],
+        "used_slots": normalized["used_slots"],
+        "death_saves": normalized["death_saves"],
+        "hit_dice_used": normalized["hit_dice_used"],
+    }
+    if hp is not None:
+        state["current_hp"] = hp
+    if max_hp is not None:
+        state["max_hp"] = max_hp
+
+    return {
+        "name": normalized["name"],
+        "class": normalized["class"],
+        "class_id": normalized["class_id"],
+        "subclass": normalized["subclass"],
+        "background": normalized["background"],
+        "race": normalized["race"],
+        "level": str(normalized["level"]),
+        "ruleset": normalized["ruleset"],
+        "experience": str(normalized["experience"]) if normalized["experience"] is not None else "",
+        "alignment": normalized["alignment"],
+        "hp": str(hp) if hp is not None else "",
+        "max_hp": str(max_hp) if max_hp is not None else "",
+        "temp_hp": normalized["temp_hp"],
+        "armor_class": str(normalized["armor_class"]) if normalized["armor_class"] is not None else "",
+        "strength": str(normalized["ability_scores"]["strength"]),
+        "dexterity": str(normalized["ability_scores"]["dexterity"]),
+        "constitution": str(normalized["ability_scores"]["constitution"]),
+        "intelligence": str(normalized["ability_scores"]["intelligence"]),
+        "wisdom": str(normalized["ability_scores"]["wisdom"]),
+        "charisma": str(normalized["ability_scores"]["charisma"]),
+        "skills": skills,
+        "skill_proficiencies": normalized["skill_proficiencies"],
+        "expertise": normalized["expertise"],
+        "saving_throws": normalized["saving_throws"],
+        "attacks": attacks,
+        "initiative": f"{normalized['initiative']:+d}" if normalized["initiative"] is not None else "",
+        "speed": str(normalized["speed"]) if normalized["speed"] is not None else "",
+        "proficiency_bonus": f"+{normalized['proficiency_bonus']}",
+        "passive_perception": str(normalized["passive_perception"]),
+        "hit_dice": "",
+        "languages": "\n".join(normalized["languages"]),
+        "equipment": "\n".join(normalized["equipment_lines"]),
+        "features": "\n".join(normalized["features"]),
+        "racial_traits": "\n".join(normalized["racial_traits"]),
+        "feats": "\n".join(normalized["feats"]),
+        "spells": normalized["spells"],
+        "resources": normalized["resources"],
+        "portrait_url": normalized["portrait_url"],
+        "biography": normalized["biography"],
+        "notes": normalized["notes"],
+        "fields": {},
+        "raw_text": "",
+        "parser_warnings": [],
+        "pdf_hash": f"dice20:{digest}",
+        "game_state": state,
+        "dice20_sheet": normalized,
+        "dice20_export": payload,
+        "dice20_imported_at": str(payload.get("exportedAt") or ""),
+    }
+
+
+def dice20_preview(character):
+    """Build a compact import preview before a VK player confirms the new hero."""
+    abilities = [
+        ("СИЛ", character["strength"]),
+        ("ЛОВ", character["dexterity"]),
+        ("ТЕЛ", character["constitution"]),
+        ("ИНТ", character["intelligence"]),
+        ("МДР", character["wisdom"]),
+        ("ХАР", character["charisma"]),
+    ]
+    hp = character["hp"] or "не указан"
+    if character["max_hp"]:
+        hp += f"/{character['max_hp']}"
+    attacks = ", ".join(
+        str(item.get("name") or "") for item in character.get("attacks", [])[:4]
+    ) or "не указаны"
+    skill_count = len(character.get("skill_proficiencies") or [])
+    resources = character.get("resources") or []
+    resource_preview = ", ".join(
+        f"{item['name']} {item['current']}/{item['max']}"
+        if item.get("current") is not None and item.get("max") is not None
+        else str(item["name"])
+        for item in resources[:5]
+    ) or "нет распознанных счётчиков"
+    currency = character["game_state"]["currency"]
+    money = (
+        f"{currency['gold']} зм. · {currency['silver']} см. · "
+        f"{currency['copper']} мм."
+    )
+    lines = [
+        "📜 Предварительный импорт персонажа Dice20",
+        "",
+        f"Имя: {character['name']}",
+        f"Раса: {character['race']}",
+        f"Класс: {character['class']}"
+        + (f" ({character['subclass']})" if character["subclass"] else ""),
+        f"Уровень: {character['level']} · правила {character['ruleset']}",
+        f"HP: {hp} · КД: {character['armor_class'] or 'не указан'}",
+        f"Характеристики: {' · '.join(f'{key} {value}' for key, value in abilities)}",
+        f"Бонус мастерства: {character['proficiency_bonus']} · пассивное восприятие: {character['passive_perception']}",
+        f"Владения навыками: {skill_count} · атаки: {attacks}",
+        f"Предметов в инвентаре: {len((character.get('dice20_sheet') or {}).get('inventory') or [])}",
+        f"Ресурсы: {resource_preview}",
+        f"Монеты: {money}",
+    ]
+    if character.get("parser_warnings"):
+        lines.extend(["", "Замечания:", *[f"• {x}" for x in character["parser_warnings"][:4]]])
+    lines.extend([
+        "",
+        "Это будет создана новая карточка персонажа.",
+        "Для сохранения отправь: /персонаж подтвердить",
+        "Для отмены: /персонаж отмена",
+    ])
+    return "\n".join(lines)
+
+
+def import_dice20_from_url(url, vk_user_id, peer_id):
+    """Download, validate and stage a Dice20 JSON export for explicit confirmation."""
+    if not url:
+        send_message(peer_id, "Не удалось получить ссылку на JSON. Прикрепи экспорт Dice20 документом.")
+        return
+
+    response = None
+    try:
+        response = requests.get(url, timeout=60, stream=True)
+        response.raise_for_status()
+        raw = bytearray()
+        for chunk in response.iter_content(65536):
+            if not chunk:
+                continue
+            raw.extend(chunk)
+            if len(raw) > MAX_VK_DICE20_JSON_BYTES:
+                raise ValueError("JSON-файл больше 2 МБ.")
+        if not raw:
+            raise ValueError("JSON-файл пуст.")
+        try:
+            payload = json.loads(bytes(raw).decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Файл не является корректным UTF-8 JSON.") from exc
+
+        character = build_dice20_character(payload)
+        characters.save_pending(vk_user_id, character)
+        send_message(peer_id, dice20_preview(character))
+    except Exception as error:
+        print(f"Ошибка импорта Dice20 JSON: {error}")
+        send_message(peer_id, f"Не удалось обработать Dice20 JSON: {error}")
+    finally:
+        if response is not None:
+            response.close()
+
 
 
 def import_pdf_from_url(url, vk_user_id, peer_id):
@@ -1239,14 +1434,18 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command == "импорт":
-        send_message(peer_id, "Прикрепи PDF-лист персонажа к сообщению. Я распознаю его и покажу карточку для проверки.")
+        send_message(
+            peer_id,
+            "Прикрепи к сообщению PDF-лист или JSON-экспорт персонажа с Dice20. "
+            "Я проверю файл, покажу предварительную карточку и сохраню её только после подтверждения."
+        )
         return
 
     send_message(
         peer_id,
         "Команды персонажей:\n"
         "/персонаж — мои персонажи\n"
-        "/персонаж импорт — инструкция по импорту PDF\n"
+        "/персонаж импорт — импорт PDF или Dice20 JSON\n"
         "/персонаж удалить — выбрать персонажа для архивации\n"
         "/персонаж удалить ID — запросить архивирование\n"
         "/персонаж подтвердить удаление — подтвердить\n"
@@ -1353,7 +1552,7 @@ def main():
     from app import economy
     economy.init_economy()
     party.init_party()
-    print("D&D Master запущен. PDF-импорт, персонажи и учёт торговли подключены.")
+    print("D&D Master запущен. PDF/Dice20 JSON-импорт, персонажи и учёт торговли подключены.")
 
     lp = get_longpoll()
     server, key, ts = lp["server"], lp["key"], lp["ts"]
@@ -1400,6 +1599,12 @@ def main():
                 menu_command = menu_command_from_message(msg)
                 if menu_command:
                     text = menu_command
+
+                dice20_url = find_dice20_attachment(msg)
+                if dice20_url:
+                    party.register_member(peer_id, user_id)
+                    import_dice20_from_url(dice20_url, user_id, peer_id)
+                    continue
 
                 pdf_url = find_pdf_attachment(msg)
                 if pdf_url:
