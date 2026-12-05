@@ -73,6 +73,37 @@ def _item_words(value: str) -> set[str]:
     }
 
 
+def _build_vk_inventory(active_character: dict[str, Any] | None) -> Any:
+    """Adapt explicit VK inventory entries for RealmAI's interaction rules.
+
+    VK character sheets use campaign.db and RealmAI sessions intentionally do
+    not materialize PDF characters as engine Characters. The explicitly
+    managed extra_inventory list is safe to expose as simple adventuring gear,
+    allowing keys collected in VK to unlock matching scene doors.
+    """
+    from engine.inventory import Item, ItemType, add_item, create_inventory
+
+    inventory = create_inventory()
+    if active_character is None:
+        return inventory
+    state = characters.get_game_state(active_character)
+    names = state.get("extra_inventory", []) if isinstance(state, dict) else []
+    for raw_name in names if isinstance(names, list) else []:
+        name = str(raw_name).strip()
+        if not name:
+            continue
+        add_item(
+            inventory,
+            Item(
+                name=name,
+                item_type=ItemType.ADVENTURING_GEAR,
+                weight=0.5,
+                value_gp=0,
+            ),
+        )
+    return inventory
+
+
 def _find_visible_item(location: Any, player_message: str) -> str | None:
     """Resolve a spoken item reference only against items in the current scene."""
     items = list(getattr(location, "items_available", []) or [])
@@ -597,6 +628,7 @@ class RealmVKService:
                 narrator=session.narrator,
                 location=session.current_location,
                 npcs=session.npcs,
+                inventory=_build_vk_inventory(active),
                 actor_name=actor_name,
                 language="ru",
                 campaign_id=session.campaign.id,
