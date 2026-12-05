@@ -1288,3 +1288,51 @@ class VKSpellAttackRollTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "невозможен"):
                 vk_combat.process_spell_damage_roll(1, 2, 99)
         self.assertEqual(target.character.hp, 20)
+
+
+class CombatEventJournalTests(unittest.TestCase):
+    def test_combat_events_have_both_narration_and_durable_journal_copies(self) -> None:
+        from engine.combat import CombatState, record_combat_event
+        state = CombatState()
+        record_combat_event(state, "Mage hits the goblin for 6 fire damage.")
+        self.assertEqual(
+            state.recent_events,
+            ["Mage hits the goblin for 6 fire damage."],
+        )
+        self.assertEqual(
+            state.mechanical_events,
+            ["Mage hits the goblin for 6 fire damage."],
+        )
+
+    def test_vk_persistence_appends_each_combat_event_once(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from bot.story_bible_logger import StoryBibleLogger
+        from engine.combat import CombatState, record_combat_event
+
+        state = CombatState(round_number=2)
+        record_combat_event(state, "Mage hits Goblin for 6 fire damage.")
+        with tempfile.TemporaryDirectory() as folder:
+            journal = StoryBibleLogger("combat-journal-test", Path(folder))
+            session = SimpleNamespace(combat_state=state, story_bible=journal)
+            service = SimpleNamespace(db_factory=None)
+            with patch.object(vk_combat, "_sync_player_hp"), patch.object(
+                vk_combat, "persist_session"
+            ):
+                vk_combat._persist(service, session, 123)
+                vk_combat._persist(service, session, 123)
+            text = journal.path.read_text(encoding="utf-8")
+            self.assertEqual(
+                text.count("Mage hits Goblin for 6 fire damage."),
+                1,
+            )
+            self.assertEqual(state.journaled_event_count, 1)
+
+    def test_event_journal_cursor_and_events_survive_combat_state_serialization(self) -> None:
+        from engine.combat import CombatState, record_combat_event
+        state = CombatState()
+        record_combat_event(state, "The mage casts Fire Bolt.")
+        state.journaled_event_count = 1
+        restored = CombatState.model_validate_json(state.model_dump_json())
+        self.assertEqual(restored.mechanical_events, ["The mage casts Fire Bolt."])
+        self.assertEqual(restored.journaled_event_count, 1)
