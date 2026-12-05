@@ -413,9 +413,33 @@ function renderSheetSection(){
   root.innerHTML='<div class="sheet-section-head"><h3>Спутники и существа</h3><span class="sheet-count">'+(c.creatures||[]).length+' записей</span></div>'+(companions?'<div class="sheet-card-grid">'+companions+'</div>':listEmpty('В экспорте персонажа нет спутников или призванных существ.'));
  }else if(selectedCharacterTab==='stats'){
   const cards=Object.entries(c.ability_scores||{}).map(([code,a])=>'<article class="sheet-card"><h4>'+escapeHtml(a.label)+' · '+code+'</h4><div class="sheet-card-value">'+displayValue(a.score)+'</div><p>Модификатор: '+modText(a.modifier)+'</p></article>').join('');
+  const hitDiceTrackers=(c.hit_dice_tracker||[]).map(entry=>{
+   const marks=Array.from({length:entry.total},(_,index)=>{
+    const marked=index<entry.used;
+    return '<button type="button" data-hit-dice-class="'+escapeHtml(entry.class_id)+'" data-hit-dice-index="'+index+'" title="'+(marked?'Снять отметку':'Отметить использованную кость')+'" style="width:30px;height:30px;border-radius:50%;border:1px solid '+(marked?'#b66a55':'var(--line)')+';background:'+(marked?'#633c38':'var(--panel2)')+';color:var(--text);font-weight:700;cursor:pointer">'+(marked?'✓':'○')+'</button>';
+   }).join('');
+   return '<article class="sheet-card"><div class="sheet-section-head"><h4>Кости хитов · '+escapeHtml(entry.class_name||'Основной класс')+'</h4><span class="sheet-count">'+entry.used+' / '+entry.total+' использовано</span></div><p class="muted small">'+escapeHtml(entry.die)+' · нажми на кружок, чтобы отметить или снять использование</p><div style="display:flex;flex-wrap:wrap;gap:7px">'+marks+'</div></article>';
+  }).join('');
   root.innerHTML='<h3>Характеристики</h3><div class="sheet-card-grid">'+cards+'</div><h3 style="margin-top:18px">Производные показатели</h3><div class="sheet-card-grid">'+[
    ['Бонус мастерства',modText(c.proficiency_bonus)],['Инициатива',modText(c.initiative)],['Скорость',displayValue(c.speed)],['Пассивное восприятие',displayValue(c.passive_perception)],['Кости хитов',displayValue(c.hit_dice)],['КД',displayValue(c.ac)]
-  ].map(([k,v])=>'<article class="sheet-card"><h4>'+k+'</h4><div class="sheet-card-value">'+escapeHtml(v)+'</div></article>').join('')+'</div>';
+  ].map(([k,v])=>'<article class="sheet-card"><h4>'+k+'</h4><div class="sheet-card-value">'+escapeHtml(v)+'</div></article>').join('')+'</div>'+
+  (hitDiceTrackers?'<h3 style="margin-top:18px">Учёт использованных костей хитов</h3><div class="sheet-card-grid">'+hitDiceTrackers+'</div>':'');
+  root.querySelectorAll('[data-hit-dice-index]').forEach(button=>{
+   button.onclick=async()=>{
+    const entry=(c.hit_dice_tracker||[]).find(item=>item.class_id===button.dataset.hitDiceClass);
+    if(!entry)return;
+    const index=Number(button.dataset.hitDiceIndex);
+    const nextUsed=index<entry.used?index:index+1;
+    button.disabled=true;
+    try{
+     await api('/api/characters/'+c.id+'/hit-dice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({class_id:entry.class_id,used:nextUsed})});
+     const fresh=await api('/api/characters/'+c.id);
+     selectedCharacterData=fresh.character;
+     renderSheetSection();
+     status('character-status','Использованные кости хитов сохранены.','ok');
+    }catch(e){button.disabled=false;status('character-status',e.message,'error');}
+   };
+  });
  }else if(selectedCharacterTab==='notes'){
   const history=(c.level_history||[]).map(item=>{
    const level=displayValue(item.totalLevel||item.level||item.classLevel);
