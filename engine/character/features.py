@@ -81,3 +81,26 @@ def get_damage_resistances(character: Character) -> list[str]:
         else:
             resistances.append(str(eff.value))
     return resistances
+
+
+
+def get_damage_defense(character: Character, damage_type: str) -> tuple[bool, bool, bool]:
+    """Return (immune, resistant, vulnerable) for a damage type."""
+    normalized = damage_type.strip().casefold().replace("_", " ")
+    effects = {
+        "damage_resistance": set(),
+        "damage_immunity": set(),
+        "damage_vulnerability": set(),
+    }
+    for effect_type in effects:
+        for effect in get_feature_effects(character, effect_type):
+            values = effect.value if isinstance(effect.value, list) else [effect.value]
+            effects[effect_type].update(
+                str(value).strip().casefold().replace("_", " ")
+                for value in values
+            )
+    return (
+        normalized in effects["damage_immunity"] or "all" in effects["damage_immunity"],
+        normalized in effects["damage_resistance"] or "all" in effects["damage_resistance"],
+        normalized in effects["damage_vulnerability"] or "all" in effects["damage_vulnerability"],
+    )
