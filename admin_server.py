@@ -1271,6 +1271,9 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
     if initiative is None:
         initiative = ability_modifiers["dexterity"]
 
+    passive_perception = 10 + next(
+        item["bonus"] for item in skills if item["name"] == "Восприятие"
+    )
     feat_names = [
         item["name"] for item in feature_details
         if item["source"].casefold() == "черта"
@@ -1301,6 +1304,7 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
         "ability_scores": ability_scores,
         "ability_modifiers": ability_modifiers,
         "proficiency_bonus": proficiency,
+        "passive_perception": passive_perception,
         "initiative": initiative,
         "speed": speed,
         "current_hp": current_hp,
@@ -1388,7 +1392,7 @@ def import_dice20_character(character_id: int, payload: object) -> dict[str, Any
             "initiative": f"{normalized['initiative']:+d}" if normalized["initiative"] is not None else "",
             "speed": str(normalized["speed"]) if normalized["speed"] is not None else "",
             "proficiency_bonus": f"+{normalized['proficiency_bonus']}",
-            "passive_perception": str(normalized["ability_modifiers"]["wisdom"] + normalized["proficiency_bonus"] + 10),
+            "passive_perception": str(normalized["passive_perception"]),
             "skills": {item["name"]: f"{item['bonus']:+d}" for item in normalized["skills"]},
             "saving_throws": normalized["saving_throws"],
             "attacks": normalized["attacks"],
