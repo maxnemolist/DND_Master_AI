@@ -109,8 +109,8 @@ class CharacterArchiveTests(unittest.TestCase):
         self.assertEqual(active_ids, {another_id})
 
         with sqlite3.connect(self.db_path) as db:
-            active, archived_owner, archived_name, archived_data = db.execute(
-                """SELECT c.active, a.vk_user_id, a.name, a.data
+            active, archived_owner, archived_name, archived_data, pdf_hash = db.execute(
+                """SELECT c.active, a.vk_user_id, a.name, a.data, c.pdf_hash
                    FROM characters c
                    JOIN character_archive a ON a.character_id = c.id
                    WHERE c.id = ?""",
@@ -119,7 +119,8 @@ class CharacterArchiveTests(unittest.TestCase):
         self.assertEqual(active, 0)
         self.assertEqual(archived_owner, 202)
         self.assertEqual(archived_name, "Никиква")
-        self.assertEqual(json.loads(archived_data)["pdf_hash"], "nikikva")
+        self.assertEqual(json.loads(archived_data)["name"], "Никиква")
+        self.assertEqual(pdf_hash, "nikikva")
 
     def test_archived_character_cannot_be_archived_again(self):
         character_id = self.create_character(404, "Архивный", "archive-me")
