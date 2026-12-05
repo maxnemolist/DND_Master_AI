@@ -270,21 +270,34 @@ class DownedDamageRegressionTests(unittest.TestCase):
         self.assertEqual(hero.death_saves.failures, 2)
         self.assertTrue(hero.is_alive)
 
-    def test_massive_damage_at_zero_hp_kills_out_right(self) -> None:
+    def test_massive_damage_overflow_kills_when_dropping_to_zero(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.hp = 1
+        hero.death_saves = DeathSaves()
+
+        apply_damage(hero, hero.character.max_hp + 1)
+
+        self.assertFalse(hero.is_alive)
+        self.assertEqual(hero.character.hp, 0)
+        self.assertEqual(hero.death_saves.failures, 3)
+
+    def test_large_hit_against_already_downed_player_is_one_failure(self) -> None:
         from engine.combat import DeathSaves, apply_damage
         from engine.conditions import ActiveCondition, ConditionType
 
         hero, _ = make_combatant("Hero", CombatSide.PLAYER)
         hero.character.hp = 0
-        hero.death_saves = DeathSaves()
+        hero.death_saves = DeathSaves(successes=1, failures=0)
         hero.conditions.append(ActiveCondition(
             condition_type=ConditionType.UNCONSCIOUS, source="test"
         ))
 
-        apply_damage(hero, hero.character.max_hp)
+        apply_damage(hero, hero.character.max_hp * 10)
 
-        self.assertFalse(hero.is_alive)
-        self.assertEqual(hero.death_saves.failures, 3)
+        self.assertTrue(hero.is_alive)
+        self.assertEqual(hero.death_saves.failures, 1)
 
 
 if __name__ == "__main__":
