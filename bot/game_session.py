@@ -107,7 +107,9 @@ class GameSession:
 
     memory_context: str | None = None
     vk_context: str = ""
-    """External VK campaign context (character sheet, confirmed facts and legacy log)."""
+    """Verified VK campaign facts and current character data."""
+    vk_history_context: str = ""
+    """Recent VK dialogue for continuity; explicitly not current scene state."""
     vk_actor_context: str = ""
     """Character-sheet details supplied to the interpreter without enabling engine auto-rolls."""
     """Rendered memory block (summaries + sliding window [+ lore]) that
