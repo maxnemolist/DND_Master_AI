@@ -39,6 +39,17 @@ Return JSON only:
   "item_descriptions": {
     "<exact item name from items_available>": "<one short sentence describing what the item canonically IS — material, era, condition, purpose>"
   },
+  "state_flags": {
+    "door:<exact door name>:open": false,
+    "door:<exact door name>:locked": true,
+    "door:<exact door name>:unlocks:<exact connection name>": true,
+    "door:<exact door name>:key:<exact key item name>": true,
+    "lever:<exact lever name>:activated": false,
+    "lever:<exact lever name>:unlocks:<exact destination name>": true,
+    "mechanism:<exact mechanism name>:activated": false,
+    "mechanism:<exact mechanism name>:unlocks:<exact destination name>": true,
+    "exit:<exact destination name>:unlocked": false
+  },
   "combat_zones": [
     {
       "name": "<nom court en français, 2-5 mots>",
@@ -89,6 +100,35 @@ Rules:
   martelée à la main par un forgeron du village au XIIe siècle.")
 - Keep each description to one sentence (≤ 15 words), grounded in the
   campaign's setting and era. No vague filler ("an interesting item").
+
+## Stateful interactive objects (persistent world logic)
+
+Use `state_flags` only when the location contains a real door, lever, switch,
+mechanism or gated route that players can manipulate. Each value MUST be a
+JSON boolean. The runtime persists these flags between turns and after bot
+restarts.
+
+Reserved key formats (names must not contain a colon):
+- `door:<name>:open` — false when closed, true when open.
+- `door:<name>:locked` — true when locked, false when unlocked.
+- `door:<name>:unlocks:<destination>` — true links this door to an exit in
+  `connections`. A linked exit is not traversable while its door is closed
+  or locked.
+- `door:<name>:key:<item name>` — true identifies the exact key that opens it.
+  Do not invent a key item; reference a real item that exists in the campaign.
+- `lever:<name>:activated` or `mechanism:<name>:activated` — false until used.
+- `lever:<name>:unlocks:<destination>` or
+  `mechanism:<name>:unlocks:<destination>` — true links activation to a route.
+  The destination may be added to the available exits when the mechanism is used.
+- `exit:<destination>:unlocked` — false means blocked, true means unlocked.
+
+For a locked door, include open=false and locked=true. For a closed but
+unlocked door, include open=false and locked=false. For a lever, include
+activated=false. Use the exact same object and destination names everywhere.
+A lever that opens a hidden passage should link to the exact destination name.
+Do NOT emit state flags for ordinary scenery, decorative objects or items that
+have no mechanical interaction. Do not describe a passage as unlocked until
+the corresponding flag changes in play.
 - For each NPC in npcs_present, include an entry in npc_details with 2-4 aliases:
   generic words a player could use to refer to this character (gender, profession,
   archetype, nicknames). Include masculine/feminine variants when relevant.
