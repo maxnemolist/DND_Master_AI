@@ -1354,6 +1354,94 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
     }
 
 
+
+
+def _refresh_dice20_derived_fields(data: dict[str, Any]) -> None:
+    """Recalculate dependent bonuses if an imported Dice20 sheet is edited locally."""
+    sheet = data.get("dice20_sheet")
+    export = data.get("dice20_export")
+    if not isinstance(sheet, dict) or not isinstance(export, dict):
+        return
+    source = export.get("character") if isinstance(export.get("character"), dict) else {}
+    ability_keys = ("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")
+    scores = {
+        key: _dice20_int(data.get(key), sheet.get("ability_scores", {}).get(key, 10)) or 10
+        for key in ability_keys
+    }
+    modifiers = {key: (score - 10) // 2 for key, score in scores.items()}
+    level = _dice20_int(data.get("level"), sheet.get("level", 1)) or 1
+    override = _dice20_int(source.get("proficiencyBonusOverride"))
+    proficiency = override if override is not None else 2 + (level - 1) // 4
+    sheet["ability_scores"] = scores
+    sheet["ability_modifiers"] = modifiers
+    sheet["proficiency_bonus"] = proficiency
+    sheet["level"] = level
+
+    for skill in sheet.get("skills", []):
+        if not isinstance(skill, dict):
+            continue
+        ability = skill.get("ability")
+        if ability not in modifiers:
+            continue
+        proficient = bool(skill.get("proficient"))
+        expertise = bool(skill.get("expertise"))
+        skill["bonus"] = modifiers[ability] + (
+            proficiency * (2 if expertise else 1) if proficient else 0
+        )
+    data["skills"] = {
+        item["name"]: f"{int(item['bonus']):+d}"
+        for item in sheet.get("skills", [])
+        if isinstance(item, dict) and item.get("name") and item.get("bonus") is not None
+    }
+
+    class_id = str(sheet.get("class_id") or "").casefold()
+    save_proficiencies = _DICE20_SAVE_PROFICIENCIES.get(class_id, set())
+    runtime = source.get("runtimeState") if isinstance(source.get("runtimeState"), dict) else {}
+    extra_saves = {name.casefold() for name in _dice20_names(runtime.get("extraSavingThrows"))}
+    save_names = {
+        "strength": "СИЛ", "dexterity": "ЛОВ", "constitution": "ТЕЛ",
+        "intelligence": "ИНТ", "wisdom": "МДР", "charisma": "ХАР",
+    }
+    saves = {
+        save_names[key]: f"{modifiers[key] + (proficiency if key in save_proficiencies or key in extra_saves else 0):+d}"
+        for key in ability_keys
+    }
+    data["saving_throws"] = saves
+    sheet["saving_throws"] = saves
+
+    raw_weapons = source.get("combatWeapons") if isinstance(source.get("combatWeapons"), list) else []
+    weapon_adjustments = {
+        str(item.get("name") or ""): item
+        for item in raw_weapons if isinstance(item, dict)
+    }
+    for attack in sheet.get("attacks", []):
+        if not isinstance(attack, dict):
+            continue
+        raw_weapon = weapon_adjustments.get(str(attack.get("name") or ""), {})
+        ability = str(raw_weapon.get("ability") or attack.get("ability") or "strength").casefold()
+        if ability not in modifiers:
+            ability = "strength"
+        proficient = bool(raw_weapon.get("proficient", attack.get("proficient")))
+        adjustment = _dice20_int(raw_weapon.get("attackBonus"), 0) or 0
+        attack["attack_bonus"] = modifiers[ability] + (proficiency if proficient else 0) + adjustment
+        attack["ability"] = ability
+        attack["proficient"] = proficient
+    data["attacks"] = sheet.get("attacks", [])
+
+    initiative_override = _dice20_int(source.get("initiativeOverride"))
+    initiative = initiative_override if initiative_override is not None else modifiers["dexterity"]
+    data["initiative"] = f"{initiative:+d}"
+    data["proficiency_bonus"] = f"+{proficiency}"
+    perception = next(
+        (int(item["bonus"]) for item in sheet.get("skills", [])
+         if isinstance(item, dict) and item.get("name") == "Восприятие"),
+        modifiers["wisdom"],
+    )
+    passive = 10 + perception
+    data["passive_perception"] = str(passive)
+    sheet["initiative"] = initiative
+    sheet["passive_perception"] = passive
+
 def import_dice20_character(character_id: int, payload: object) -> dict[str, Any]:
     """Merge a Dice20 JSON export into the selected existing VK character row."""
     normalized = normalize_dice20_export(payload)
@@ -1514,6 +1602,7 @@ def update_player_character(character_id: int, payload: dict[str, Any]) -> None:
         state["current_hp"] = current
         state["max_hp"] = maximum
         data["game_state"] = state
+        _refresh_dice20_derived_fields(data)
         fields = data.get("fields")
         if isinstance(fields, dict):
             fields["text_6agjh"] = str(ac)
