@@ -364,9 +364,13 @@ class DamageDefenseRegressionTests(unittest.TestCase):
         self.assertEqual(hero.character.hp, 17)
 
     def test_temporary_hp_is_not_added_to_existing_temporary_hp(self) -> None:
+        from engine.combat import grant_temporary_hp
+
         hero, _ = make_combatant("Hero", CombatSide.PLAYER)
-        hero.character.temporary_hp = 4
-        hero.character.temporary_hp = max(hero.character.temporary_hp, 7)
+        grant_temporary_hp(hero, 4)
+        grant_temporary_hp(hero, 7)
+        self.assertEqual(hero.character.temporary_hp, 7)
+        grant_temporary_hp(hero, 3)
         self.assertEqual(hero.character.temporary_hp, 7)
 
 
