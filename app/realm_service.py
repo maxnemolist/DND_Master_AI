@@ -371,6 +371,8 @@ class RealmVKService:
     @staticmethod
     def _describe_current_scene(location: Location) -> str:
         """Answer 'what do I see?' from persisted canon, without LLM paraphrase."""
+        from world.interactions import describe_interactables, get_blocked_exits, get_exit_blocker
+
         lines = [f"Ты находишься в месте «{location.name}»."]
         if location.arrival_hook:
             lines.append(location.arrival_hook)
@@ -380,9 +382,18 @@ class RealmVKService:
             lines.append("Рядом находятся: " + ", ".join(location.npcs_present) + ".")
         if location.items_available:
             lines.append("Можно заметить: " + ", ".join(location.items_available) + ".")
+        interactables = describe_interactables(location)
+        if interactables:
+            lines.append("Механизмы и их состояние: " + "; ".join(interactables) + ".")
         exits = list(dict.fromkeys(location.connections + location.unlocked_exits))
         if exits:
             lines.append("Видимые пути отсюда: " + ", ".join(exits) + ".")
+        blocked = [
+            f"{name} — {get_exit_blocker(location, name)}"
+            for name in get_blocked_exits(location)
+        ]
+        if blocked:
+            lines.append("Пока недоступны: " + "; ".join(blocked) + ".")
         return "\n\n".join(lines)
 
     def _load_or_create_session(self, peer_id: int) -> GameSession:
