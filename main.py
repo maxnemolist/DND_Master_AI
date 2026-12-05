@@ -1829,17 +1829,28 @@ def main():
                         skill_key, dc, character_id, reason = pending_request
                         # The character sheet, not the language model, is the
                         # source of truth for the modifier shown to the player.
-                        answer = correct_skill_bonus_in_answer(
-                            answer, active, skill_key
+                        check_label, check_bonus = _check_label_and_bonus(
+                            active, skill_key
                         )
-                        save_pending_check(
-                            user_id, peer_id, skill_key, dc, character_id, reason
-                        )
-                        keyboard = make_digital_roll_keyboard("skill", {
-                            "skill_key": skill_key,
-                            "dc": dc,
-                            "character_id": character_id,
-                        })
+                        if check_label is None or check_bonus is None:
+                            answer += (
+                                "\\n\\nПроверка не зарегистрирована: в карточке "
+                                "персонажа не найден точный бонус "
+                                + (check_label or "навыка/спасброска")
+                                + ". Исправь лист персонажа, затем повтори действие."
+                            )
+                        else:
+                            answer = correct_skill_bonus_in_answer(
+                                answer, active, skill_key
+                            )
+                            save_pending_check(
+                                user_id, peer_id, skill_key, dc, character_id, reason
+                            )
+                            keyboard = make_digital_roll_keyboard("skill", {
+                                "skill_key": skill_key,
+                                "dc": dc,
+                                "character_id": character_id,
+                            })
 
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer, keyboard=keyboard)
