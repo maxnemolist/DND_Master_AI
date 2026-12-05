@@ -16,6 +16,19 @@ class RussianSkillCheckTests(unittest.TestCase):
         self.assertIsNotNone(check)
         self.assertEqual(check.skill_key, "убеждение")
 
+    def test_detects_explicit_intimidation_attempt(self) -> None:
+        for message in (
+            "Я пытаюсь запугать стражника",
+            "Я стараюсь запугать бандита",
+        ):
+            with self.subTest(message=message):
+                check = infer_skill_check(message)
+                self.assertIsNotNone(check)
+                self.assertEqual(check.skill_key, "запугивание")
+
+    def test_negated_intimidation_does_not_request_a_roll(self) -> None:
+        self.assertIsNone(infer_skill_check("Я не пытаюсь запугать стражника"))
+
     def test_detects_deception(self) -> None:
         check = infer_skill_check("Я обманываю стражника, говоря что я посыльный")
         self.assertIsNotNone(check)
