@@ -1065,7 +1065,7 @@ def build_dice20_character(payload):
         "speed": str(normalized["speed"]) if normalized["speed"] is not None else "",
         "proficiency_bonus": f"+{normalized['proficiency_bonus']}",
         "passive_perception": str(normalized["passive_perception"]),
-        "hit_dice": "",
+        "hit_dice": normalized["hit_dice"],
         "languages": "\n".join(normalized["languages"]),
         "equipment": "\n".join(normalized["equipment_lines"]),
         "features": "\n".join(normalized["features"]),
