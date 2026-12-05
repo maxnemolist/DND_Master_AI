@@ -984,7 +984,7 @@ def cast_combat_spell(
     else:
         raise ValueError(f"Для «{spell.name}» укажи цель: /бой заклинание {spell.name}|ИМЯ.")
 
-    _validate_spell_range(caster, target, spell, session.current_location)
+    _validate_spell_range(caster, target, spell, getattr(session, "current_location", None))
 
     if spell.casting_time == CastingTime.ACTION:
         consume_action(caster)
