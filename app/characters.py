@@ -847,7 +847,7 @@ def _spatial_hp_pair(page):
             if _normalise_key(word["text"]) in {"хитов", "хиты", "хп"}
             and maximum_label is not None
             and abs(word["y0"] - maximum_label["y0"]) <= 8
-            and 0 <= word["x0"] - maximum_label["x1"] <= 45
+            and -35 <= word["x0"] - maximum_label["x1"] <= 45
         ),
         None,
     )
