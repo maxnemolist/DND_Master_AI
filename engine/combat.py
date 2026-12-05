@@ -1151,9 +1151,15 @@ def calculate_effective_damage(
     normalized_type = str(getattr(damage_type, "value", damage_type)).casefold()
     immune, resistant, vulnerable = get_damage_defense(character, normalized_type)
     if stat_block is not None:
-        immune = immune or damage_type in stat_block.damage_immunities
-        resistant = resistant or damage_type in stat_block.damage_resistances
-        vulnerable = vulnerable or damage_type in stat_block.damage_vulnerabilities
+        immune = immune or normalized_type in {
+            str(value.value).casefold() for value in stat_block.damage_immunities
+        }
+        resistant = resistant or normalized_type in {
+            str(value.value).casefold() for value in stat_block.damage_resistances
+        }
+        vulnerable = vulnerable or normalized_type in {
+            str(value.value).casefold() for value in stat_block.damage_vulnerabilities
+        }
     if immune:
         return 0
     if resistant != vulnerable:
