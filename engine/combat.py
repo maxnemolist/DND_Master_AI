@@ -486,12 +486,34 @@ def advance_turn(state: CombatState) -> CombatState:
             continue
         # A spell's round-based duration expires at the start of its
         # caster's next turn, not at the end of the affected target's turn.
+        expired_concentrations: list[tuple[str, str]] = []
         for affected in state.combatants:
+            for condition in affected.conditions:
+                if (
+                    condition.condition_type == ConditionType.CONCENTRATING
+                    and condition.duration_rounds == 1
+                    and condition.duration_timing == DurationTickTiming.START_OF_OWNER_TURN
+                    and condition.duration_owner == candidate.name
+                ):
+                    expired_concentrations.append((affected.name, condition.source))
             tick_durations(
                 affected.conditions,
                 timing=DurationTickTiming.START_OF_OWNER_TURN,
                 owner_name=candidate.name,
             )
+        # Expiring a concentration marker ends the spell itself, not just
+        # the marker. Remove any linked effects still present on other targets.
+        for owner_name, spell_name in expired_concentrations:
+            owner = next(
+                (item for item in state.combatants if item.name == owner_name),
+                None,
+            )
+            if (
+                owner is not None
+                and owner.spellcaster is not None
+                and owner.spellcaster.concentration_spell == spell_name
+            ):
+                drop_concentration(owner, state)
         if candidate.character.hp > 0:
             found_eligible = True
             break
@@ -968,6 +990,15 @@ def resolve_spell(
             ActiveCondition(
                 condition_type=ConditionType.CONCENTRATING,
                 source=spell.name,
+                duration_rounds=spell.duration_rounds,
+                duration_timing=(
+                    DurationTickTiming.START_OF_OWNER_TURN
+                    if spell.duration_rounds is not None
+                    else DurationTickTiming.END_OF_TURN
+                ),
+                duration_owner=(
+                    caster.name if spell.duration_rounds is not None else None
+                ),
             ),
         )
 

@@ -1336,3 +1336,59 @@ class CombatEventJournalTests(unittest.TestCase):
         restored = CombatState.model_validate_json(state.model_dump_json())
         self.assertEqual(restored.mechanical_events, ["The mage casts Fire Bolt."])
         self.assertEqual(restored.journaled_event_count, 1)
+
+
+
+class ConcentrationDurationExpiryTests(unittest.TestCase):
+    def test_spell_duration_expiry_ends_concentration_and_linked_effects(self) -> None:
+        from engine.character import Ability
+        from engine.combat import CombatState, advance_turn, resolve_spell
+        from engine.conditions import ActiveCondition, ConditionType
+        from engine.spells import (
+            CastingTime, Spell, SpellRange, SpellSchool, SpellcasterState,
+        )
+
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Target", CombatSide.ENEMY)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["One Round Bind"],
+        )
+        spell = Spell(
+            name="One Round Bind",
+            level=0,
+            school=SpellSchool.ENCHANTMENT,
+            casting_time=CastingTime.ACTION,
+            spell_range=SpellRange.FEET_30,
+            concentration=True,
+            duration_rounds=1,
+            condition_applied=ConditionType.RESTRAINED.value,
+        )
+        state = CombatState(
+            combatants=[caster, target],
+            current_turn_index=0,
+            round_number=1,
+        )
+        resolve_spell(caster, spell, target, state=state)
+        self.assertEqual(caster.spellcaster.concentration_spell, "One Round Bind")
+        self.assertTrue(any(
+            condition.condition_type == ConditionType.RESTRAINED
+            for condition in target.conditions
+        ))
+
+        advance_turn(state)  # Target's turn: full duration remains.
+        self.assertEqual(caster.spellcaster.concentration_spell, "One Round Bind")
+        self.assertTrue(any(
+            condition.condition_type == ConditionType.RESTRAINED
+            for condition in target.conditions
+        ))
+        advance_turn(state)  # Caster's next turn: duration expires.
+        self.assertIsNone(caster.spellcaster.concentration_spell)
+        self.assertFalse(any(
+            condition.condition_type == ConditionType.CONCENTRATING
+            for condition in caster.conditions
+        ))
+        self.assertFalse(any(
+            condition.condition_type == ConditionType.RESTRAINED
+            for condition in target.conditions
+        ))
