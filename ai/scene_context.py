@@ -18,6 +18,7 @@ from world.npc import NPC
 from world.interactions import (
     describe_interactables,
     get_blocked_exits,
+    get_exit_blocker,
     get_interactable_names,
 )
 
@@ -74,9 +75,8 @@ def build_scene_context(
         )),
         visible_interactables=describe_interactables(location),
         blocked_exits=[
-            f"{name}: {reason}"
+            f"{name}: {get_exit_blocker(location, name)}"
             for name in get_blocked_exits(location)
-            if (reason := __import__("world.interactions", fromlist=["get_exit_blocker"]).get_exit_blocker(location, name))
         ],
     )
 
