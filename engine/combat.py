@@ -780,7 +780,7 @@ def resolve_attack(
 
     # Apply damage
     if damage > 0:
-        damage = calculate_effective_damage(defender.character, damage, weapon.damage_type)
+        damage = calculate_effective_damage(defender.character, damage, weapon.damage_type, defender.stat_block)
         apply_damage(defender, damage, critical=critical)
 
     return AttackResult(
@@ -1021,7 +1021,7 @@ def resolve_spell(
                 target_failed_save = False
 
         if target is not None and damage > 0:
-            damage = calculate_effective_damage(target.character, damage, spell.damage_type)
+            damage = calculate_effective_damage(target.character, damage, spell.damage_type, target.stat_block)
             apply_damage(target, damage)
 
     # Healing
@@ -1143,13 +1143,17 @@ def calculate_effective_damage(
     character: Character,
     damage: int,
     damage_type: DamageType | str | None = None,
+    stat_block: NPCStatBlock | None = None,
 ) -> int:
     """Apply immunity, resistance and vulnerability to a raw damage amount."""
     if damage <= 0 or damage_type is None:
         return max(0, damage)
-    immune, resistant, vulnerable = get_damage_defense(
-        character, str(getattr(damage_type, "value", damage_type))
-    )
+    normalized_type = str(getattr(damage_type, "value", damage_type)).casefold()
+    immune, resistant, vulnerable = get_damage_defense(character, normalized_type)
+    if stat_block is not None:
+        immune = immune or damage_type in stat_block.damage_immunities
+        resistant = resistant or damage_type in stat_block.damage_resistances
+        vulnerable = vulnerable or damage_type in stat_block.damage_vulnerabilities
     if immune:
         return 0
     if resistant != vulnerable:
@@ -1163,6 +1167,7 @@ def apply_damage(
     state: "CombatState | None" = None,
     critical: bool = False,
     damage_type: DamageType | str | None = None,
+    stat_block: NPCStatBlock | None = None,
 ) -> Combatant:
     """Subtract damage from HP, clamped at 0.
 
@@ -1188,7 +1193,7 @@ def apply_damage(
         return combatant
 
     damage = calculate_effective_damage(
-        combatant.character, damage, damage_type
+        combatant.character, damage, damage_type, combatant.stat_block
     )
     if damage <= 0:
         return combatant
@@ -1470,7 +1475,7 @@ def resolve_npc_attack(
         damage = max(0, damage_roll.total)
 
     if damage > 0:
-        damage = calculate_effective_damage(defender.character, damage, npc_attack.damage_type)
+        damage = calculate_effective_damage(defender.character, damage, npc_attack.damage_type, defender.stat_block)
         apply_damage(defender, damage, critical=critical)
 
     return AttackResult(
