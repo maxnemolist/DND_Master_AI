@@ -352,6 +352,30 @@ class SkillCheckTests(unittest.TestCase):
             )
         )
 
+    def test_dm_required_check_without_explicit_dice_word_is_saved(self):
+        result = detect_pending_check_from_answer(
+            "Магнус поднимает боевой молот. Для этого требуется проверка "
+            "Атлетика (Сила), сложность 13.",
+            {"id": 42},
+        )
+        self.assertEqual(
+            result,
+            (
+                "атлетика",
+                13,
+                42,
+                "Проверка, назначенная мастером",
+            ),
+        )
+
+    def test_dm_statement_that_no_check_is_required_does_not_create_pending_check(self):
+        self.assertIsNone(
+            detect_pending_check_from_answer(
+                "Проверка Атлетики с КС 13 здесь не требуется.",
+                {"id": 42},
+            )
+        )
+
     def test_dm_can_express_dc_as_difficulty(self):
         result = detect_pending_check_from_answer(
             "Проверка Скрытности. Сложность проверки — 13. Брось d20.",
