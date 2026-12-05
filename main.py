@@ -261,17 +261,21 @@ def detect_pending_check_from_answer(answer, active_character):
     if not active_character or not isinstance(answer, str):
         return None
 
-    # A skill name and DC alone are not enough: the DM must explicitly ask
-    # for a physical d20 roll.
-    if not re.search(
-        r"\b(?:брос\w*|кин\w*|кубик\w*|d20|двадцатигран\w*)\b",
+    # Register a check when the DM either explicitly asks for a d20 roll
+    # or states that a check is required. Some concise Russian answers say
+    # "Для этого требуется проверка Атлетика ... сложность 13" without
+    # separately spelling out "брось кубик".
+    roll_or_required_check = re.search(
+        r"\b(?:брос\w*|кин\w*|кубик\w*|d20|двадцатигран\w*)\b"
+        r"|\b(?:требу\w*|нужн\w*|необходим\w*)\b.{0,45}\bпровер\w*\b",
         answer,
         re.IGNORECASE,
-    ):
+    )
+    if not roll_or_required_check:
         return None
 
     dc_match = re.search(
-        r"(?:\b(?:кс|сл|dc)\b|\bсложност[ьи]\s*(?:проверки\b)?)"
+        r"(?:\b(?:кс|сл|dc)\b|\bсложност(?:ь|и)\s*(?:проверки\b)?)"
         r"\s*[:=–—-]?\s*(\d{1,2})\b",
         answer,
         re.IGNORECASE,
