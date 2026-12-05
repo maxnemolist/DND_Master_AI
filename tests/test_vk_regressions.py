@@ -10,6 +10,7 @@ from app.realm_service import (
     _run_pipeline_locked,
     _find_visible_item,
     _handle_vk_scene_pickup,
+    _build_vk_inventory,
 )
 from main import (
     detect_pending_check_from_answer,
@@ -206,6 +207,21 @@ class DigitalDiceButtonTests(unittest.TestCase):
         dice.assert_called_once_with("2d8")
         handle_roll.assert_called_once_with(100, 200, "/бросок урон 8")
         self.assertIn("3 + 5 = 8", send.call_args.args[1])
+
+
+class VKInventoryBridgeTests(unittest.TestCase):
+    def test_explicit_vk_items_are_available_to_realm_interactions(self):
+        with patch(
+            "app.realm_service.characters.get_game_state",
+            return_value={"extra_inventory": ["Медный ключ", "Факел"]},
+        ):
+            inventory = _build_vk_inventory({"id": 7, "name": "Магнус"})
+        names = {item.name for item in inventory.items}
+        self.assertEqual(names, {"Медный ключ", "Факел"})
+
+    def test_missing_vk_character_has_an_empty_realm_inventory(self):
+        inventory = _build_vk_inventory(None)
+        self.assertEqual(inventory.items, [])
 
 
 class VKScenePickupTests(unittest.TestCase):
