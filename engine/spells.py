@@ -77,6 +77,7 @@ class Spell(BaseModel):
     damage_type: DamageType | None = None
     healing_dice: str | None = None
     saving_throw: Ability | None = None
+    requires_attack_roll: bool = False
     condition_applied: str | None = None  # ConditionType name as string
     higher_level_dice: str | None = None  # extra dice per slot above base level
 
@@ -375,6 +376,7 @@ SPELL_CATALOG: dict[str, Spell] = {
         components=["V", "S"],
         damage_dice="1d10",
         damage_type=DamageType.FIRE,
+        requires_attack_roll=True,
         description="A mote of fire streaks toward a creature within range.",
     ),
     "Sacred Flame": Spell(
@@ -398,6 +400,7 @@ SPELL_CATALOG: dict[str, Spell] = {
         components=["V", "S"],
         damage_dice="1d8",
         damage_type=DamageType.COLD,
+        requires_attack_roll=True,
         description="A frigid beam of blue-white light streaks toward a creature.",
     ),
     "Light": Spell(
