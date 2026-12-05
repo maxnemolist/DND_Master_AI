@@ -1115,3 +1115,59 @@ class CombatStatePersistenceRoundTripTests(unittest.TestCase):
             self.assertEqual(effect.duration_rounds, 4)
         finally:
             engine.dispose()
+
+
+class VKIncapacitatedActionGuardTests(unittest.TestCase):
+    def _stunned_actor(self):
+        from engine.conditions import ActiveCondition, ConditionType
+        actor, _ = make_combatant("Stunned Mage", CombatSide.PLAYER)
+        actor.conditions.append(ActiveCondition(
+            condition_type=ConditionType.STUNNED, source="test"
+        ))
+        return actor
+
+    def test_incapacitated_character_cannot_start_weapon_attack(self) -> None:
+        from engine.combat import CombatState
+        actor = self._stunned_actor()
+        target, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(combatants=[actor, target], current_turn_index=0)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ):
+            with self.assertRaisesRegex(ValueError, "недееспособен"):
+                vk_combat.prepare_attack(1, 2, "Goblin")
+        self.assertFalse(actor.action_budget.action_used)
+
+    def test_incapacitated_character_cannot_defend(self) -> None:
+        from engine.combat import CombatState
+        actor = self._stunned_actor()
+        target, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(combatants=[actor, target], current_turn_index=0)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ):
+            with self.assertRaisesRegex(ValueError, "недееспособен"):
+                vk_combat.defend(1, 2)
+        self.assertFalse(actor.action_budget.action_used)
+
+    def test_incapacitated_spellcaster_cannot_spend_spell_slot(self) -> None:
+        from engine.character import Ability
+        from engine.combat import CombatState
+        from engine.spells import SpellcasterState
+        actor = self._stunned_actor()
+        target, _ = make_combatant("Ally", CombatSide.PLAYER)
+        actor.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.WIS,
+            spells_known=["Cure Wounds"],
+            spell_slots_max={1: 2},
+            spell_slots_remaining={1: 2},
+        )
+        state = CombatState(combatants=[actor, target], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state, current_location=None)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ):
+            with self.assertRaisesRegex(ValueError, "недееспособен"):
+                vk_combat.cast_combat_spell(1, 2, "Cure Wounds", "Ally")
+        self.assertEqual(actor.spellcaster.spell_slots_remaining[1], 2)
+        self.assertFalse(actor.action_budget.action_used)
