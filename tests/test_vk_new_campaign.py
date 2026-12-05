@@ -49,3 +49,30 @@ def test_new_adventure_intent_requires_explicit_new_campaign_phrase():
     assert main.is_new_adventure_request("Начинаем новую кампанию по D&D 2024")
     assert not main.is_new_adventure_request("Осматриваю таверну")
     assert not main.is_new_adventure_request("Продолжаем наше приключение")
+
+
+def test_free_text_attack_resolves_only_a_unique_enemy():
+    from main import resolve_free_text_attack_target
+
+    assert resolve_free_text_attack_target("Я атакую гоблина", ["Гоблин"]) == (
+        "resolved", "Гоблин"
+    )
+    assert resolve_free_text_attack_target(
+        "Я атакую гоблина", ["Гоблин-разведчик", "Гоблин-лучник"]
+    )[0] == "ambiguous"
+
+
+def test_free_text_attack_does_not_infer_target_when_multiple_enemies():
+    from main import resolve_free_text_attack_target
+
+    assert resolve_free_text_attack_target(
+        "Я атакую его", ["Гоблин", "Орк"]
+    ) == ("ambiguous", None)
+
+
+def test_negated_attack_is_not_treated_as_combat_action():
+    from main import resolve_free_text_attack_target
+
+    assert resolve_free_text_attack_target(
+        "Я не атакую гоблина", ["Гоблин"]
+    ) == ("not_attack", None)
