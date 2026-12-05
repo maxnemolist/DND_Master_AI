@@ -519,5 +519,38 @@ class NPCDamageDefenseTests(unittest.TestCase):
             0,
         )
 
+class ReactionRefreshTests(unittest.TestCase):
+    def test_reaction_refreshes_at_start_of_each_combatants_own_turn(self) -> None:
+        from engine.combat import CombatState, advance_turn
+
+        first, _ = make_combatant("First Hero", CombatSide.PLAYER)
+        second, _ = make_combatant("Second Hero", CombatSide.PLAYER)
+        enemy, _ = make_combatant("Enemy", CombatSide.ENEMY)
+
+        for combatant in (first, second, enemy):
+            combatant.action_budget.reaction_used_this_round = True
+
+        # The enemy is last in initiative. Wrapping to round 2 starts the
+        # first hero's turn, but must not refresh anyone else's reaction.
+        state = CombatState(
+            combatants=[first, second, enemy],
+            current_turn_index=2,
+            round_number=1,
+        )
+        advance_turn(state)
+
+        self.assertEqual(state.current_turn_index, 0)
+        self.assertFalse(first.action_budget.reaction_used_this_round)
+        self.assertTrue(second.action_budget.reaction_used_this_round)
+        self.assertTrue(enemy.action_budget.reaction_used_this_round)
+
+        # The second hero's reaction refreshes only when their own turn begins.
+        advance_turn(state)
+
+        self.assertEqual(state.current_turn_index, 1)
+        self.assertFalse(second.action_budget.reaction_used_this_round)
+        self.assertTrue(enemy.action_budget.reaction_used_this_round)
+
+
 if __name__ == "__main__":
     unittest.main()
