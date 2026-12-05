@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field, PrivateAttr
 
 from engine.character import Ability, Character, compute_modifier
+from engine.character.features import get_damage_defense
 from engine.combat_trigger import CombatTrigger, InitiativeSide
 from engine.conditions import (
     ActiveCondition,
@@ -779,7 +780,7 @@ def resolve_attack(
 
     # Apply damage
     if damage > 0:
-        apply_damage(defender, damage, critical=critical)
+        apply_damage(defender, damage, critical=critical, damage_type=weapon.damage_type)
 
     return AttackResult(
         attacker=attacker.name,
@@ -902,7 +903,7 @@ def resolve_attack_with_rolls(
             damage_roll_total + compute_damage_modifier(attacker, weapon),
         )
         if damage > 0:
-            apply_damage(defender, damage, state=state, critical=critical)
+            apply_damage(defender, damage, state=state, critical=critical, damage_type=weapon.damage_type)
 
     return AttackResult(
         attacker=attacker.name,
@@ -1018,7 +1019,7 @@ def resolve_spell(
                 target_failed_save = False
 
         if target is not None and damage > 0:
-            apply_damage(target, damage)
+            apply_damage(target, damage, damage_type=spell.damage_type)
 
     # Healing
     if spell.healing_dice is not None:
@@ -1140,6 +1141,7 @@ def apply_damage(
     damage: int,
     state: "CombatState | None" = None,
     critical: bool = False,
+    damage_type: DamageType | str | None = None,
 ) -> Combatant:
     """Subtract damage from HP, clamped at 0.
 
@@ -1164,6 +1166,17 @@ def apply_damage(
     if damage <= 0:
         return combatant
 
+    if damage_type is not None:
+        immune, resistant, vulnerable = get_damage_defense(
+            combatant.character, str(getattr(damage_type, "value", damage_type))
+        )
+        if immune:
+            return combatant
+        if resistant != vulnerable:
+            damage = max(0, damage // 2) if resistant else damage * 2
+        if damage <= 0:
+            return combatant
+
     was_downed = (
         combatant.side == CombatSide.PLAYER
         and combatant.character.hp <= 0
@@ -1185,14 +1198,22 @@ def apply_damage(
     # character to 0 HP and the excess damage is at least their max HP.
     if (
         combatant.side == CombatSide.PLAYER
-        and damage >= combatant.character.hp + combatant.character.max_hp
+        and hp_damage >= combatant.character.hp + combatant.character.max_hp
     ):
         combatant.character.hp = 0
         combatant.is_alive = False
         combatant.death_saves.failures = 3
         return combatant
 
-    combatant.character.hp = max(0, combatant.character.hp - damage)
+    # Temporary hit points absorb damage before ordinary HP. They never stack.
+    absorbed = min(combatant.character.temporary_hp, damage)
+    combatant.character.temporary_hp -= absorbed
+    hp_damage = damage - absorbed
+    if hp_damage <= 0:
+        _on_damage_taken(combatant, damage)
+        return combatant
+
+    combatant.character.hp = max(0, combatant.character.hp - hp_damage)
 
     # Concentration save hook — runs BEFORE death transitions so that a
     # caster who drops to 0 HP still loses concentration the same way a
@@ -1423,7 +1444,7 @@ def resolve_npc_attack(
         damage = max(0, damage_roll.total)
 
     if damage > 0:
-        apply_damage(defender, damage, critical=critical)
+        apply_damage(defender, damage, critical=critical, damage_type=npc_attack.damage_type)
 
     return AttackResult(
         attacker=attacker.name,
