@@ -706,7 +706,7 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
     def number(value: object, fallback: int | None = None) -> int | None:
         if value in (None, ""):
             return fallback
-        match = re.search(r"[+-]?\\d+", str(value))
+        match = re.search(r"[+-]?\d+", str(value))
         if not match:
             return fallback
         try:
