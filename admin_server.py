@@ -200,6 +200,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
   <aside class="char-roster">
     <div class="row" style="justify-content:space-between"><strong>Герои</strong><button class="btn" id="reload-characters">↻</button></div>
     <div id="character-list" class="list"></div>
+    <div class="field" style="margin-top:14px"><label for="dice20-file">Импорт из Dice20 (JSON)</label><input id="dice20-file" type="file" accept=".json,application/json"></div>
+    <button class="btn primary" id="import-dice20" style="width:100%">Загрузить в выбранного героя</button>
+    <div class="small muted" style="margin-top:7px">Обновит данные выбранного персонажа, сохранив его VK ID и запись PDF.</div>
   </aside>
   <div id="character-editor" class="character-stage"><div class="sheet-empty"><div><div style="font-size:34px;margin-bottom:8px">⚔️</div><strong>Выбери героя</strong><div class="small" style="margin-top:5px">Здесь появится его интерактивный лист</div></div></div></div>
 </div>
@@ -320,12 +323,12 @@ function renderCharacterSheet(c){
     '<div class="sheet-metric"><span>Скорость</span><strong>'+displayValue(c.speed)+'</strong></div>'+
     '<div class="sheet-metric"><span>Бонус мастерства</span><strong>'+modText(c.proficiency_bonus)+'</strong></div>'+
    '</div>'+
-   '<div class="sheet-meta-line"><span class="sheet-chip">👁 Пассивное восприятие: '+displayValue(c.passive_perception)+'</span><span class="sheet-chip">🎲 Кости хитов: '+displayValue(c.hit_dice)+'</span>'+(c.experience!==null?'<span class="sheet-chip">Опыт: '+escapeHtml(c.experience)+'</span>':'')+'</div>'+
+   '<div class="sheet-meta-line"><span class="sheet-chip">👁 Пассивное восприятие: '+displayValue(c.passive_perception)+'</span><span class="sheet-chip">🎲 Кости хитов: '+displayValue(c.hit_dice)+'</span>'+(c.experience!==null?'<span class="sheet-chip">Опыт: '+escapeHtml(c.experience)+'</span>':'')+(c.ruleset?'<span class="sheet-chip">Правила '+escapeHtml(c.ruleset)+'</span>':'')+(c.currency&&Object.values(c.currency).some(v=>Number(v)>0)?'<span class="sheet-chip">💰 '+Object.entries(c.currency).filter(([k,v])=>Number(v)>0).map(([k,v])=>escapeHtml(v)+' '+({gold:'ЗМ',silver:'СМ',copper:'ММ',platinum:'ПМ'}[k]||k)).join(' · ')+'</span>':'')+'</div>'+
    (conditions?'<div class="sheet-states">'+conditions+'</div>':'')+
    (Number(c.exhaustion)>0?'<div class="sheet-states"><span class="sheet-state">Истощение '+c.exhaustion+'</span></div>':'')+
    '<div class="sheet-abilities">'+abilityHtml+'</div>'+
    '<div class="sheet-workspace"><nav class="sheet-tabs">'+
-    [['combat','⚔','Сражения'],['skills','✦','Навыки'],['spells','✧','Заклинания'],['abilities','★','Умения'],['equipment','▣','Снаряжение'],['stats','⌗','Характеристики'],['notes','☷','Заметки'],['bio','♙','Биография'],['settings','⚙','Настроить']].map(([id,ico,label])=>'<button class="sheet-tab '+(id===selectedCharacterTab?'active':'')+'" data-sheet-tab="'+id+'"><span class="tab-icon">'+ico+'</span>'+label+'</button>').join('')+
+    [['combat','⚔','Сражения'],['skills','✦','Навыки'],['spells','✧','Заклинания'],['abilities','★','Умения'],['equipment','▣','Снаряжение'],['companions','♧','Спутники'],['stats','⌗','Характеристики'],['notes','☷','Заметки'],['bio','♙','Биография'],['settings','⚙','Настроить']].map(([id,ico,label])=>'<button class="sheet-tab '+(id===selectedCharacterTab?'active':'')+'" data-sheet-tab="'+id+'"><span class="tab-icon">'+ico+'</span>'+label+'</button>').join('')+
    '</nav><div class="sheet-content" id="sheet-content"></div></div>'+
   '</div>';
  renderSheetSection();
@@ -360,18 +363,27 @@ function renderSheetSection(){
   const spells=(c.spells||[]).map(s=>'<div class="sheet-row"><span>'+escapeHtml(s)+'</span><strong>✧</strong></div>').join('');
   root.innerHTML='<div class="sheet-section-head"><h3>Заклинания</h3><span class="sheet-count">'+(c.spells||[]).length+' записей</span></div>'+(spells?'<div class="sheet-list">'+spells+'</div>':listEmpty('В PDF-карточке заклинания не распознаны. Здесь позже появятся ячейки, подготовленные заклинания и применение.') );
  }else if(selectedCharacterTab==='abilities'){
-  const resources=(c.resources||[]).map(r=>'<article class="sheet-card"><h4>'+escapeHtml(r.name)+'</h4><div class="sheet-card-value">'+(r.current===null?'—':escapeHtml(r.current))+(r.max===null?'':' / '+escapeHtml(r.max))+'</div>'+(r.description?'<p>'+escapeHtml(r.description)+'</p>':'')+'</article>').join('');
+  const resources=(c.resources||[]).map(r=>'<article class="sheet-card"><h4>'+escapeHtml(r.name)+'</h4><div class="sheet-card-value">'+(r.current===null?'—':escapeHtml(r.current))+(r.max===null?'':' / '+escapeHtml(r.max))+'</div>'+(r.restore_on?'<p>Восстановление: '+escapeHtml(r.restore_on==='short'?'короткий отдых':r.restore_on==='long'?'долгий отдых':r.restore_on)+'</p>':'')+(r.display_as==='attacks'?'<p>Атак за действие</p>':'')+'</article>').join('');
+  const detailed=(c.feature_details||[]).map(f=>'<article class="sheet-card"><div class="sheet-section-head"><h4>'+escapeHtml(f.name)+'</h4><span class="sheet-count">'+escapeHtml(f.source||'')+(f.level?' · ур. '+f.level:'')+'</span></div><p>'+escapeHtml(f.description||'Описание не указано.')+'</p>'+(f.activation&&f.activation.length?'<p>Активация: '+f.activation.map(escapeHtml).join(', ')+'</p>':'')+'</article>').join('');
   const blocks=[
    ['Классовые умения',c.features],
    ['Расовые особенности',c.racial_traits],
    ['Черты',c.feats]
   ];
-  const blockHtml=blocks.map(([title,items])=>'<h3 style="margin-top:17px">'+title+'</h3>'+((items||[]).length?'<div class="sheet-list">'+items.map(x=>'<div class="sheet-row"><span>'+escapeHtml(x)+'</span></div>').join('')+'</div>':listEmpty('Нет распознанных записей.'))).join('');
+  const blockHtml=(detailed?'<h3 style="margin-top:17px">Полный список особенностей</h3><div class="sheet-card-grid">'+detailed+'</div>':'')+blocks.map(([title,items])=>'<h3 style="margin-top:17px">'+title+'</h3>'+((items||[]).length?'<div class="sheet-list">'+items.map(x=>'<div class="sheet-row"><span>'+escapeHtml(x)+'</span></div>').join('')+'</div>':listEmpty('Нет распознанных записей.'))).join('');
   root.innerHTML='<div class="sheet-section-head"><h3>Умения</h3><span class="sheet-count">'+(c.features.length+c.racial_traits.length+c.feats.length)+' записей</span></div><h3>Ресурсы</h3>'+(resources?'<div class="sheet-card-grid">'+resources+'</div>':listEmpty('Счётчики ограниченных умений пока не найдены в данных персонажа.'))+blockHtml;
  }else if(selectedCharacterTab==='equipment'){
+  const inventoryItems=c.inventory_items||[];
+  const itemRows=inventoryItems.map(item=>'<article class="sheet-card"><div class="sheet-section-head"><h4>'+escapeHtml(item.name)+'</h4><span class="sheet-count">×'+escapeHtml(item.quantity||1)+'</span></div><p>'+escapeHtml(({weapon:'Оружие',armor:'Доспех',tool:'Инструмент',gear:'Снаряжение',other:'Другое'}[item.category]||item.category||'Предмет'))+(item.equipped?' · экипировано':'')+'</p>'+(item.damage?'<p>Урон: '+escapeHtml(item.damage)+(item.damage_type?' · '+escapeHtml(item.damage_type):'')+'</p>':'')+(item.ac_value!==null&&item.ac_value!==undefined?'<p>КЗ: '+escapeHtml(item.ac_value)+'</p>':'')+(item.weight!==null&&item.weight!==undefined?'<p>Вес: '+escapeHtml(item.weight)+'</p>':'')+(item.cost?'<p>Цена: '+escapeHtml(item.cost)+'</p>':'')+((item.properties||[]).length?'<p>'+item.properties.map(escapeHtml).join(' · ')+'</p>':'')+'</article>').join('');
   const equip=(c.equipment||[]).map(x=>'<div class="sheet-row"><span>'+escapeHtml(x)+'</span><strong>▣</strong></div>').join('');
   const extra=(c.extra_inventory||[]).map(x=>'<div class="sheet-row"><span>'+escapeHtml(x)+'</span><span class="sheet-chip">Подобрано</span></div>').join('');
-  root.innerHTML='<h3>Снаряжение из листа</h3>'+(equip?'<div class="sheet-list">'+equip+'</div>':listEmpty('Снаряжение не распознано.'))+'<h3 style="margin-top:18px">Дополнительный инвентарь</h3>'+(extra?'<div class="sheet-list">'+extra+'</div>':listEmpty('Пока нет дополнительных предметов.'))+'<h3 style="margin-top:18px">Языки</h3><div class="sheet-tag-list">'+(c.languages||[]).map(x=>'<span class="sheet-tag">'+escapeHtml(x)+'</span>').join('')+'</div>';
+  root.innerHTML='<h3>Инвентарь персонажа</h3>'+(itemRows?'<div class="sheet-card-grid">'+itemRows+'</div>':equip?'<div class="sheet-list">'+equip+'</div>':listEmpty('Снаряжение не распознано.'))+'<h3 style="margin-top:18px">Дополнительный инвентарь из VK</h3>'+(extra?'<div class="sheet-list">'+extra+'</div>':listEmpty('Пока нет дополнительных предметов.'))+'<h3 style="margin-top:18px">Языки</h3><div class="sheet-tag-list">'+(c.languages||[]).map(x=>'<span class="sheet-tag">'+escapeHtml(x)+'</span>').join('')+'</div>';
+ }else if(selectedCharacterTab==='companions'){
+  const companions=(c.creatures||[]).map(item=>{
+   const profile=item.profile||{};
+   return '<article class="sheet-card"><div class="sheet-section-head"><h4>'+escapeHtml(item.name)+'</h4><span class="sheet-chip">'+(item.active?'Активен':'Неактивен')+'</span></div><p>'+escapeHtml(profile.type||item.kind||'Существо')+' · '+escapeHtml(profile.size||'Размер не указан')+'</p><div class="sheet-card-value">HP '+displayValue(item.current_hp)+' · КД '+displayValue(profile.ac)+'</div><p>Скорость: '+escapeHtml(profile.speed||'—')+' · Опасность: '+escapeHtml(profile.cr||'—')+'</p>'+(profile.senses?'<p>Чувства: '+escapeHtml(profile.senses)+'</p>':'')+'</article>';
+  }).join('');
+  root.innerHTML='<div class="sheet-section-head"><h3>Спутники и существа</h3><span class="sheet-count">'+(c.creatures||[]).length+' записей</span></div>'+(companions?'<div class="sheet-card-grid">'+companions+'</div>':listEmpty('В экспорте персонажа нет спутников или призванных существ.'));
  }else if(selectedCharacterTab==='stats'){
   const cards=Object.entries(c.ability_scores||{}).map(([code,a])=>'<article class="sheet-card"><h4>'+escapeHtml(a.label)+' · '+code+'</h4><div class="sheet-card-value">'+displayValue(a.score)+'</div><p>Модификатор: '+modText(a.modifier)+'</p></article>').join('');
   root.innerHTML='<h3>Характеристики</h3><div class="sheet-card-grid">'+cards+'</div><h3 style="margin-top:18px">Производные показатели</h3><div class="sheet-card-grid">'+[
@@ -469,6 +481,20 @@ $('upload-adventure').onclick=async()=>{
  status('adventure-status','Загружаю и извлекаю текст…');
  try{const r=await api('/api/adventures',{method:'POST',body:form});status('adventure-status','Файл загружен, извлечено символов: '+r.characters_count,'ok');$('adventure-file').value='';await loadAdventures();await selectAdventure(r.id);}
  catch(e){status('adventure-status',e.message,'error');}
+};
+$('import-dice20').onclick=async()=>{
+ if(!selectedCharacter){status('character-status','Сначала выбери персонажа, в карточку которого нужно загрузить экспорт.','error');return;}
+ const file=$('dice20-file').files[0];
+ if(!file){status('character-status','Выбери JSON-файл, экспортированный из Dice20.','error');return;}
+ if(!confirm('Импортировать данные из '+file.name+' в карточку выбранного персонажа? Его VK ID и PDF-запись сохранятся, а параметры листа будут обновлены.'))return;
+ const form=new FormData();form.append('file',file);
+ status('character-status','Проверяю Dice20 JSON и обновляю карточку…');
+ try{
+  const result=await api('/api/characters/'+selectedCharacter+'/import-dice20',{method:'POST',body:form});
+  $('dice20-file').value='';
+  status('character-status','Импортировано: '+result.name+' · '+result.class+' · уровень '+result.level+'. Предметов: '+result.inventory_count+', особенностей: '+result.feature_count+', ресурсов: '+result.resources_count+'.','ok');
+  await loadCharacters();await openCharacter({id:result.id});
+ }catch(e){status('character-status',e.message,'error');}
 };
 loadConfig();loadCampaigns();loadCharacters();loadAdventures();
 </script>
@@ -2045,6 +2071,10 @@ class AdminHandler(BaseHTTPRequestHandler):
                 npc_id = _int_value(path.rsplit("/", 1)[-1], "ID NPC", 1, 2_147_483_647)
                 update_npc(npc_id, self._read_json())
                 self._json(200, {"ok": True})
+            elif re.fullmatch(r"/api/characters/\d+/import-dice20", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                result = import_dice20_character(character_id, self._read_dice20_json_upload())
+                self._json(200, result)
             elif path.startswith("/api/characters/"):
                 character_id = _int_value(path.rsplit("/", 1)[-1], "ID персонажа", 1, 2_147_483_647)
                 update_player_character(character_id, self._read_json())
@@ -2084,6 +2114,47 @@ class AdminHandler(BaseHTTPRequestHandler):
         except Exception:
             logger.exception("Admin POST failed: %s", path)
             self._json(500, {"error": "Внутренняя ошибка панели. Подробности записаны в лог."})
+
+
+    def _read_dice20_json_upload(self) -> dict[str, Any]:
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type.lower():
+            raise ValueError("Ожидался JSON-файл Dice20 в multipart/form-data.")
+        length = _int_value(
+            self.headers.get("Content-Length", "0"),
+            "Размер JSON-файла", 1, MAX_CHARACTER_JSON_BYTES + 64_000,
+        )
+        body = self.rfile.read(length)
+        envelope = (
+            f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+            + body
+        )
+        message = BytesParser(policy=default).parsebytes(envelope)
+        file_part = next(
+            (
+                part for part in message.iter_parts()
+                if part.get_content_disposition() == "form-data"
+                and part.get_param("name", header="content-disposition") == "file"
+            ),
+            None,
+        )
+        if file_part is None:
+            raise ValueError("В запросе не найден JSON-файл.")
+        filename = Path(str(file_part.get_filename() or "character.json")).name
+        if not filename.casefold().endswith(".json"):
+            raise ValueError("Для импорта нужен файл с расширением .json.")
+        raw = file_part.get_payload(decode=True) or b""
+        if not raw:
+            raise ValueError("JSON-файл пуст.")
+        if len(raw) > MAX_CHARACTER_JSON_BYTES:
+            raise ValueError("JSON-файл слишком большой (максимум 2 МБ).")
+        try:
+            payload = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ValueError("Файл не является корректным UTF-8 JSON.") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("Корень JSON должен быть объектом.")
+        return payload
 
     def _upload_adventure(self) -> None:
         content_type = self.headers.get("Content-Type", "")
