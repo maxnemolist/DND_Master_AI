@@ -87,11 +87,23 @@ def _build_vk_inventory(active_character: dict[str, Any] | None) -> Any:
     if active_character is None:
         return inventory
     state = characters.get_game_state(active_character)
-    names = state.get("extra_inventory", []) if isinstance(state, dict) else []
-    for raw_name in names if isinstance(names, list) else []:
+    names = list(state.get("extra_inventory", [])) if isinstance(state, dict) and isinstance(state.get("extra_inventory"), list) else []
+    # Dice20's equipped and carried items are part of the character's actual
+    # inventory too. Include them so a key imported from JSON can unlock a
+    # matching stateful scene door without being re-added through a VK command.
+    data = active_character.get("data") if isinstance(active_character.get("data"), dict) else {}
+    export = data.get("dice20_export") if isinstance(data.get("dice20_export"), dict) else {}
+    exported_character = export.get("character") if isinstance(export.get("character"), dict) else {}
+    exported_items = exported_character.get("inventory") if isinstance(exported_character.get("inventory"), list) else []
+    for entry in exported_items:
+        if isinstance(entry, dict) and entry.get("name"):
+            names.append(entry["name"])
+    seen: set[str] = set()
+    for raw_name in names:
         name = str(raw_name).strip()
-        if not name:
+        if not name or name.casefold() in seen:
             continue
+        seen.add(name.casefold())
         add_item(
             inventory,
             Item(
