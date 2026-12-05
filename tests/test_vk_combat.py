@@ -552,10 +552,6 @@ class ReactionRefreshTests(unittest.TestCase):
         self.assertTrue(enemy.action_budget.reaction_used_this_round)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ConcentrationStateRegressionTests(unittest.TestCase):
     def _concentrating_hero(self):
         from engine.character import Ability
@@ -575,7 +571,7 @@ class ConcentrationStateRegressionTests(unittest.TestCase):
 
     def test_damage_failure_clears_condition_and_spellcaster_marker(self) -> None:
         from engine.combat import apply_damage
-        from engine.dice import D20CheckResult, RollOutcome
+        from engine.dice import RollOutcome
 
         hero = self._concentrating_hero()
         failed = SimpleNamespace(outcome=RollOutcome.FAILURE)
@@ -636,3 +632,7 @@ class ConcentrationStateRegressionTests(unittest.TestCase):
             condition.condition_type.value == "Concentrating"
             for condition in hero.conditions
         ))
+
+
+if __name__ == "__main__":
+    unittest.main()
