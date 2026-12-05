@@ -1014,7 +1014,7 @@ def parse_character(pdf_data):
         # Some flattened 2024 sheets expose the current HP as a standalone
         # value next to the explicit "Текущие хиты" label, not as an HP pair.
         current_match = re.search(
-            r"(?:текущ(?:ие|их)\\s+хиты|тек\\.?\\s*хп|current\\s+hp)\\s*[:=]?\\s*(\\d{1,3})",
+            r"(?:текущ(?:ие|их)\s+хиты|тек\.?\s*хп|current\s+hp)\s*[:=]?\s*(\d{1,3})",
             text, re.IGNORECASE,
         )
         if current_match:
