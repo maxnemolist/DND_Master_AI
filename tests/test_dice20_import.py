@@ -270,6 +270,15 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertEqual(stored["game_state"]["current_hp"], 72)
         self.assertEqual(stored["dice20_export"]["version"], 1)
 
+        row = characters.get_character(7654321, self.character_id)
+        formatted = characters.format_character({
+            "id": row[0],
+            "name": row[1],
+            "data": json.loads(row[2]),
+        })
+        self.assertIn("ПЕРСОНАЖ", formatted)
+        self.assertIn("Крепкий", formatted)
+
     def test_manual_character_edits_recalculate_dice20_derived_bonuses(self):
         import_dice20_character(self.character_id, dice20_payload())
         from admin_server import update_player_character
