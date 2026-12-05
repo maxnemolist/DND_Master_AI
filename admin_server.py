@@ -325,6 +325,7 @@ function renderCharacterSheet(c){
    '</div>'+
    '<div class="sheet-meta-line"><span class="sheet-chip">👁 Пассивное восприятие: '+displayValue(c.passive_perception)+'</span><span class="sheet-chip">🎲 Кости хитов: '+displayValue(c.hit_dice)+'</span>'+(c.experience!==null?'<span class="sheet-chip">Опыт: '+escapeHtml(c.experience)+'</span>':'')+(c.ruleset?'<span class="sheet-chip">Правила '+escapeHtml(c.ruleset)+'</span>':'')+(c.currency&&Object.values(c.currency).some(v=>Number(v)>0)?'<span class="sheet-chip">💰 '+Object.entries(c.currency).filter(([k,v])=>Number(v)>0).map(([k,v])=>escapeHtml(v)+' '+({gold:'ЗМ',silver:'СМ',copper:'ММ',platinum:'ПМ'}[k]||k)).join(' · ')+'</span>':'')+'</div>'+
    (conditions?'<div class="sheet-states">'+conditions+'</div>':'')+
+   (Number(c.temp_hp)>0?'<div class="sheet-states"><span class="sheet-state">Временные HP: '+c.temp_hp+'</span></div>':'')+
    (Number(c.exhaustion)>0?'<div class="sheet-states"><span class="sheet-state">Истощение '+c.exhaustion+'</span></div>':'')+
    '<div class="sheet-abilities">'+abilityHtml+'</div>'+
    '<div class="sheet-workspace"><nav class="sheet-tabs">'+
@@ -352,7 +353,7 @@ function renderSheetSection(){
    '<h3 style="margin-top:18px">Спасброски</h3>'+(saves?'<div class="sheet-list">'+saves+'</div>':listEmpty('Бонусы спасбросков в карточке не указаны.'))+
    '<div class="sheet-card-grid" style="margin-top:12px"><article class="sheet-card"><h4>Кости хитов</h4><div class="sheet-card-value">'+escapeHtml(displayValue(c.hit_dice))+'</div></article><article class="sheet-card"><h4>Класс защиты</h4><div class="sheet-card-value">'+escapeHtml(displayValue(c.ac))+'</div></article></div>';
  }else if(selectedCharacterTab==='skills'){
-  const rows=(c.skills||[]).map(s=>'<div class="sheet-row" data-skill-name="'+escapeHtml(s.name.toLowerCase())+'"><span>'+escapeHtml(s.name)+' <small class="muted">· '+escapeHtml(s.ability)+'</small></span><strong>'+modText(s.bonus)+'</strong></div>').join('');
+  const rows=(c.skills||[]).map(s=>'<div class="sheet-row" data-skill-name="'+escapeHtml(s.name.toLowerCase())+'"><span>'+escapeHtml(s.name)+' <small class="muted">· '+escapeHtml(s.ability)+'</small> '+(s.expertise?'<span class="sheet-chip">Экспертиза</span>':s.proficient?'<span class="sheet-chip">Владение</span>':'')+'</span><strong>'+modText(s.bonus)+'</strong></div>').join('');
   root.innerHTML='<div class="sheet-section-head"><h3>Навыки</h3><span class="sheet-count">18 навыков</span></div><input class="sheet-filter" id="skill-filter" placeholder="Поиск навыка…" value="'+escapeHtml(skillFilter)+'"><div class="sheet-list" id="skill-list">'+(rows||listEmpty('Бонусы навыков не распознаны.'))+'</div>';
   const filter=$('skill-filter');
   filter.addEventListener('input',()=>{
@@ -361,7 +362,9 @@ function renderSheetSection(){
   });
  }else if(selectedCharacterTab==='spells'){
   const spells=(c.spells||[]).map(s=>'<div class="sheet-row"><span>'+escapeHtml(s)+'</span><strong>✧</strong></div>').join('');
-  root.innerHTML='<div class="sheet-section-head"><h3>Заклинания</h3><span class="sheet-count">'+(c.spells||[]).length+' записей</span></div>'+(spells?'<div class="sheet-list">'+spells+'</div>':listEmpty('В PDF-карточке заклинания не распознаны. Здесь позже появятся ячейки, подготовленные заклинания и применение.') );
+  const slots=(c.spell_slots||[]).map((count,index)=>({level:index+1,total:Number(count)||0,used:Number((c.used_slots||[])[index])||0})).filter(x=>x.total>0);
+  const slotHtml=slots.map(x=>'<div class="sheet-card"><h4>Ячейки '+x.level+' уровня</h4><div class="sheet-card-value">'+Math.max(0,x.total-x.used)+' / '+x.total+'</div></div>').join('');
+  root.innerHTML='<div class="sheet-section-head"><h3>Заклинания</h3><span class="sheet-count">'+(c.spells||[]).length+' записей</span></div>'+(slotHtml?'<h3>Ячейки заклинаний</h3><div class="sheet-card-grid">'+slotHtml+'</div>':'')+(spells?'<h3 style="margin-top:16px">Известные и подготовленные</h3><div class="sheet-list">'+spells+'</div>':listEmpty('В экспорте Dice20 заклинания не указаны.'));
  }else if(selectedCharacterTab==='abilities'){
   const resources=(c.resources||[]).map(r=>'<article class="sheet-card"><h4>'+escapeHtml(r.name)+'</h4><div class="sheet-card-value">'+(r.current===null?'—':escapeHtml(r.current))+(r.max===null?'':' / '+escapeHtml(r.max))+'</div>'+(r.restore_on?'<p>Восстановление: '+escapeHtml(r.restore_on==='short'?'короткий отдых':r.restore_on==='long'?'долгий отдых':r.restore_on)+'</p>':'')+(r.display_as==='attacks'?'<p>Атак за действие</p>':'')+'</article>').join('');
   const detailed=(c.feature_details||[]).map(f=>'<article class="sheet-card"><div class="sheet-section-head"><h4>'+escapeHtml(f.name)+'</h4><span class="sheet-count">'+escapeHtml(f.source||'')+(f.level?' · ур. '+f.level:'')+'</span></div><p>'+escapeHtml(f.description||'Описание не указано.')+'</p>'+(f.activation&&f.activation.length?'<p>Активация: '+f.activation.map(escapeHtml).join(', ')+'</p>':'')+'</article>').join('');
