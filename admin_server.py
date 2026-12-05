@@ -324,6 +324,7 @@ function renderCharacterSheet(c){
     '<div class="sheet-metric"><span>Бонус мастерства</span><strong>'+modText(c.proficiency_bonus)+'</strong></div>'+
    '</div>'+
    '<div class="sheet-meta-line"><span class="sheet-chip">👁 Пассивное восприятие: '+displayValue(c.passive_perception)+'</span><span class="sheet-chip">🎲 Кости хитов: '+displayValue(c.hit_dice)+'</span>'+(c.experience!==null?'<span class="sheet-chip">Опыт: '+escapeHtml(c.experience)+'</span>':'')+(c.ruleset?'<span class="sheet-chip">Правила '+escapeHtml(c.ruleset)+'</span>':'')+(c.currency&&Object.values(c.currency).some(v=>Number(v)>0)?'<span class="sheet-chip">💰 '+Object.entries(c.currency).filter(([k,v])=>Number(v)>0).map(([k,v])=>escapeHtml(v)+' '+({gold:'ЗМ',silver:'СМ',copper:'ММ',platinum:'ПМ'}[k]||k)).join(' · ')+'</span>':'')+'</div>'+
+   (c.has_shield?'<div class="sheet-meta-line"><span class="sheet-chip">🛡 Щит</span></div>':'')+
    (conditions?'<div class="sheet-states">'+conditions+'</div>':'')+
    (Number(c.temp_hp)>0?'<div class="sheet-states"><span class="sheet-state">Временные HP: '+c.temp_hp+'</span></div>':'')+
    (Number(c.exhaustion)>0?'<div class="sheet-states"><span class="sheet-state">Истощение '+c.exhaustion+'</span></div>':'')+
@@ -351,6 +352,7 @@ function renderSheetSection(){
   root.innerHTML='<div class="sheet-section-head"><h3>Сражения</h3><span class="sheet-count">'+(c.attacks||[]).length+' атак</span></div>'+
    (attackCards.length?'<div class="sheet-card-grid">'+attackCards.join('')+'</div>':listEmpty('Атаки не распознаны в PDF-карточке.'))+
    '<h3 style="margin-top:18px">Спасброски</h3>'+(saves?'<div class="sheet-list">'+saves+'</div>':listEmpty('Бонусы спасбросков в карточке не указаны.'))+
+   ((c.weapon_masteries||[]).length?'<h3 style="margin-top:18px">Мастерство оружия</h3><div class="sheet-tag-list">'+c.weapon_masteries.map(x=>'<span class="sheet-tag">'+escapeHtml(x)+'</span>').join('')+'</div>':'')+
    '<div class="sheet-card-grid" style="margin-top:12px"><article class="sheet-card"><h4>Кости хитов</h4><div class="sheet-card-value">'+escapeHtml(displayValue(c.hit_dice))+'</div></article><article class="sheet-card"><h4>Класс защиты</h4><div class="sheet-card-value">'+escapeHtml(displayValue(c.ac))+'</div></article></div>';
  }else if(selectedCharacterTab==='skills'){
   const rows=(c.skills||[]).map(s=>'<div class="sheet-row" data-skill-name="'+escapeHtml(s.name.toLowerCase())+'"><span>'+escapeHtml(s.name)+' <small class="muted">· '+escapeHtml(s.ability)+'</small> '+(s.expertise?'<span class="sheet-chip">Экспертиза</span>':s.proficient?'<span class="sheet-chip">Владение</span>':'')+'</span><strong>'+modText(s.bonus)+'</strong></div>').join('');
@@ -915,6 +917,7 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "level_history": (data.get("dice20_sheet") or {}).get("level_history", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "spell_slots": (data.get("dice20_sheet") or {}).get("spell_slots", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "weapon_masteries": (data.get("dice20_sheet") or {}).get("weapon_masteries", []) if isinstance(data.get("dice20_sheet"), dict) else [],
+        "has_shield": bool((data.get("dice20_sheet") or {}).get("has_shield")) if isinstance(data.get("dice20_sheet"), dict) else False,
         "ruleset": (data.get("dice20_sheet") or {}).get("ruleset", "") if isinstance(data.get("dice20_sheet"), dict) else "",
         "has_dice20_export": isinstance(data.get("dice20_export"), dict),
         "parser_warnings": _display_lines(data.get("parser_warnings")),
