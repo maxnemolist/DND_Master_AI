@@ -295,6 +295,18 @@ class Interpreter:
                 + "; ".join(scene_context.blocked_exits)
             )
 
+        if scene_context.recent_history:
+            lines.append("")
+            lines.append("## Recent conversation history (continuity only)")
+            lines.append(
+                "These are already-played messages, NOT a description of the current room. "
+                "Use them only to understand pronouns and references such as 'that', 'again' "
+                "or 'did I succeed?'. The current location, visible NPCs, exits, objects and "
+                "combat fields above are authoritative. Never treat a past NPC, item, room, "
+                "enemy or combat event as currently present unless it is listed in the scene above."
+            )
+            lines.append(scene_context.recent_history[-6000:])
+
         lines.append("")
         lines.append("## Actor")
         lines.append(f"Character name: {actor_name}")
