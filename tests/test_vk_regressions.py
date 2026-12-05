@@ -223,6 +223,32 @@ class VKInventoryBridgeTests(unittest.TestCase):
         inventory = _build_vk_inventory(None)
         self.assertEqual(inventory.items, [])
 
+    def test_dice20_inventory_is_available_to_door_key_checks(self):
+        active = {
+            "id": 7,
+            "name": "Магнус",
+            "data": {
+                "dice20_export": {
+                    "character": {
+                        "inventory": [
+                            {"name": "Медный ключ", "quantity": 1},
+                            {"name": "Боевой молот", "quantity": 1},
+                        ]
+                    }
+                }
+            },
+        }
+        with patch(
+            "app.realm_service.characters.get_game_state",
+            return_value={"extra_inventory": ["Ключ из игры", "Боевой молот"]},
+        ):
+            inventory = _build_vk_inventory(active)
+        names = [item.name for item in inventory.items]
+        self.assertCountEqual(
+            names,
+            ["Ключ из игры", "Боевой молот", "Медный ключ"],
+        )
+
 
 class VKScenePickupTests(unittest.TestCase):
     def test_matches_visible_item_by_unique_specific_noun(self):
