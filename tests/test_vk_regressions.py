@@ -1,6 +1,7 @@
 """Regression tests for the VK adapter's D&D rules and action routing."""
 
 import asyncio
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
