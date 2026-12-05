@@ -783,10 +783,48 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "strength": "Сила", "dexterity": "Ловкость", "constitution": "Телосложение",
         "intelligence": "Интеллект", "wisdom": "Мудрость", "charisma": "Харизма",
     }
+    # Dice20 imports keep a canonical nested sheet and the original export.
+    # Older/imported rows may have those values even when legacy top-level fields
+    # are absent, so use them as fallbacks for the visible ability strip.
+    dice20_sheet_data = (
+        data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+    )
+    dice20_export_data = (
+        data.get("dice20_export") if isinstance(data.get("dice20_export"), dict) else {}
+    )
+    export_character = (
+        dice20_export_data.get("character")
+        if isinstance(dice20_export_data.get("character"), dict) else {}
+    )
+    nested_ability_sources = [
+        dice20_sheet_data.get("ability_scores"),
+        data.get("ability_scores"),
+        export_character.get("abilityScores"),
+    ]
+
+    def nested_ability_value(key: str, code: str) -> object:
+        aliases = (key, code, code.casefold(), ability_labels[key])
+        for source in nested_ability_sources:
+            if not isinstance(source, dict):
+                continue
+            for alias in aliases:
+                candidate = source.get(alias)
+                if isinstance(candidate, dict):
+                    candidate = first_value(
+                        candidate.get("score"), candidate.get("value")
+                    )
+                if candidate not in (None, ""):
+                    return candidate
+        return None
+
     ability_scores: dict[str, dict[str, Any]] = {}
     for key, code in ability_keys.items():
         aliases = getattr(characters, "_ABILITY_ALIASES", {}).get(key, (key,))
-        raw_score = first_value(data.get(key), characters._field_value(fields, *aliases))
+        raw_score = first_value(
+            data.get(key),
+            characters._field_value(fields, *aliases),
+            nested_ability_value(key, code),
+        )
         score = number(raw_score)
         ability_scores[code] = {
             "key": key,
