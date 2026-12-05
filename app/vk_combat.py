@@ -1017,6 +1017,7 @@ def cast_combat_spell(
                 "attacker": caster.name,
                 "target": target.name,
                 "spell_name": spell.name,
+                "weapon": spell.name,
                 "slot_level": slot_level,
                 "damage_expr": damage_expr,
                 "needs_two_rolls": _spell_attack_needs_two_rolls(caster, target),
