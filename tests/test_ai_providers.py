@@ -60,6 +60,28 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(payload["temperature"], 0.25)
         self.assertNotIn("think", payload)
         self.assertNotIn("keep_alive", payload)
+        self.assertEqual(payload["reasoning"], {"effort": "none"})
+
+    @patch("ai.client.get_provider_api_key", return_value="vega_test_key")
+    @patch("ai.client.load_provider_settings", return_value={
+        "provider": "vega",
+        "model": "baidu/ernie-5.5-flash-preview:free",
+        "base_url": "https://api.vega.chat/api/v1",
+    })
+    @patch("ai.client.httpx.Client")
+    def test_vega_thinking_request_does_not_force_reasoning_off(
+        self, client_class, _settings, _key
+    ):
+        client_class.return_value.post.return_value = FakeOpenAIResponse()
+        AIClient().chat_json(
+            "baidu/ernie-5.5-flash-preview:free",
+            [{"role": "user", "content": "Подумай над сложным действием"}],
+            think=True,
+            num_predict=256,
+        )
+
+        payload = client_class.return_value.post.call_args.kwargs["json"]
+        self.assertNotIn("reasoning", payload)
 
     @patch("ai.client.get_provider_api_key", return_value="")
     @patch("ai.client.load_provider_settings", return_value={
@@ -81,6 +103,7 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(args[0], "http://127.0.0.1:1234/v1/chat/completions")
         self.assertNotIn("Authorization", kwargs["headers"])
         self.assertEqual(kwargs["json"]["max_tokens"], 64)
+        self.assertNotIn("reasoning", kwargs["json"])
 
 
 class ProviderSettingsTests(unittest.TestCase):
