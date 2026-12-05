@@ -76,3 +76,24 @@ def test_negated_attack_is_not_treated_as_combat_action():
     assert resolve_free_text_attack_target(
         "Я не атакую гоблина", ["Гоблин"]
     ) == ("not_attack", None)
+
+
+def test_negated_attack_intentions_are_not_intercepted_as_combat():
+    from main import _is_negated_free_text_attack, handle_free_text_combat_action
+
+    for message in (
+        "Я не хочу атаковать гоблина",
+        "Я не буду атаковать гоблина",
+        "Я не собираюсь стрелять в орка",
+        "Я не стану наносить удар по стражнику",
+    ):
+        with __import__("unittest").TestCase().subTest(message=message):
+            assert _is_negated_free_text_attack(message)
+            assert handle_free_text_combat_action(1, 2, message) is False
+
+
+def test_positive_natural_language_attack_is_not_marked_as_negated():
+    from main import _is_negated_free_text_attack
+
+    assert not _is_negated_free_text_attack("Я хочу атаковать гоблина")
+    assert not _is_negated_free_text_attack("Я стреляю в орка")
