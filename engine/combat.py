@@ -216,11 +216,11 @@ class CombatState(BaseModel):
     of a turn they never get to play, so without this queue the player would
     never learn they had rolled."""
     recent_events: list[str] = Field(default_factory=list)
-    """Short narration-hint strings for the last few mechanical happenings.
-    The bot appends entries via :func:`record_combat_event` after each combat
-    resolution; the narrator reads the tail of the list to ground its prose.
-    Capped at :data:`RECENT_EVENTS_CAP` to bound serialization size. The engine
-    never reads this list — it is purely for downstream narration."""
+    """Short narration hints for the narrator; capped to the most recent events."""
+    mechanical_events: list[str] = Field(default_factory=list)
+    """Append-only mechanical event journal retained for campaign history."""
+    journaled_event_count: int = Field(default=0, ge=0)
+    """Number of mechanical events already copied to the durable campaign journal."""
 
     _finalized: bool = PrivateAttr(default=False)
     """Idempotence guard for :func:`bot.combat_end.finalize_combat`. Set to
@@ -287,6 +287,7 @@ def record_combat_event(state: CombatState, event_text: str) -> None:
     encounters.
     """
     state.recent_events.append(event_text)
+    state.mechanical_events.append(event_text)
     if len(state.recent_events) > RECENT_EVENTS_CAP:
         state.recent_events = state.recent_events[-RECENT_EVENTS_CAP:]
 
