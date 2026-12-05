@@ -1173,7 +1173,6 @@ def apply_damage(
     state: "CombatState | None" = None,
     critical: bool = False,
     damage_type: DamageType | str | None = None,
-    stat_block: NPCStatBlock | None = None,
 ) -> Combatant:
     """Subtract damage from HP, clamped at 0.
 
