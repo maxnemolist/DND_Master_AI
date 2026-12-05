@@ -29,6 +29,10 @@ ActionType values:
 - "Talk"        — speak to an NPC present in the scene
 - "Move"        — travel to one of the visible exits
 - "Interact"    — manipulate a visible object that stays in place (push a lever, open a door, …). For taking/grabbing/picking up an object, use "Pick Up" instead.
+  For doors, levers and mechanisms, choose the exact canonical name from
+  "Interactive objects and current state". Use Interact for opening/closing
+  a door, pulling a lever, pressing a switch or activating a mechanism.
+  Never claim that it changed state — the mechanics resolver decides that.
 - "Improvise"   — any creative action that does not fit the categories above. The narrator will arbitrate the outcome.
 - "Question"   — the player asks about the game state, requests clarification, or wants information about their environment. Examples: "What do I see?", "Are there NPCs nearby?", "Did I succeed?", "What can I interact with?", "What happened to the breach?". Do NOT classify roleplay questions directed at an NPC as Question — those are "Talk".
 
@@ -39,6 +43,7 @@ Rules:
 - **Move requires a target_name, always.** When you classify an action as "Move", target_name MUST contain the destination the player mentioned. Look at the `Exits:` line and pick the exact exit name whose wording best matches the player's phrase. If the player uses a short form ("le sentier", "dehors", "la forêt") and an exit in the list contains that word, return that exit's exact full name. If no Exits entry fits at all, return the raw destination phrase the player used — never return `null` for target_name on a Move action. Examples: player says "je vais dans la forêt des courants changeants" and Exits lists "Forêt des Courants Changeants" → target_name = "Forêt des Courants Changeants". Player says "je vais sur le sentier de l'est" and Exits lists "Sentier de l'Est" → target_name = "Sentier de l'Est".
 - Set high confidence (>= 0.85) when the intent is clear AND any referenced entity is uniquely identifiable in the scene.
 - Set low confidence (<= 0.5) when the intent is unclear or when a reference cannot be uniquely matched.
+- If "Blocked exits" lists a destination as closed or locked, do not classify moving there as a valid successful move; the player must interact with the listed door/mechanism first.
 - Only extract fields explicitly mentioned by the player. Do not invent targets, weapons, spells, or items.
 - Return valid JSON only — no explanation, no markdown, no commentary.
 
