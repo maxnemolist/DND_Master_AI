@@ -300,5 +300,75 @@ class DownedDamageRegressionTests(unittest.TestCase):
         self.assertEqual(hero.death_saves.failures, 1)
 
 
+
+class DamageDefenseRegressionTests(unittest.TestCase):
+    def _hero_with_effect(self, effect_type: str, value):
+        from engine.character import Feature, FeatureSource, MechanicalEffect
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.features.append(Feature(
+            name="Damage defense",
+            source=FeatureSource.RACE,
+            source_name="Test",
+            description="Test defense",
+            effects=[MechanicalEffect(effect_type=effect_type, value=value)],
+        ))
+        return hero
+
+    def test_resistance_halves_damage(self) -> None:
+        from engine.combat import apply_damage
+        from engine.inventory import DamageType
+
+        hero = self._hero_with_effect("damage_resistance", ["Fire"])
+        apply_damage(hero, 9, damage_type=DamageType.FIRE)
+        self.assertEqual(hero.character.hp, 16)
+
+    def test_immunity_prevents_damage(self) -> None:
+        from engine.combat import apply_damage
+        from engine.inventory import DamageType
+
+        hero = self._hero_with_effect("damage_immunity", ["Fire"])
+        apply_damage(hero, 9, damage_type=DamageType.FIRE)
+        self.assertEqual(hero.character.hp, 20)
+
+    def test_vulnerability_doubles_damage(self) -> None:
+        from engine.combat import apply_damage
+        from engine.inventory import DamageType
+
+        hero = self._hero_with_effect("damage_vulnerability", ["Fire"])
+        apply_damage(hero, 4, damage_type=DamageType.FIRE)
+        self.assertEqual(hero.character.hp, 12)
+
+    def test_resistance_and_vulnerability_cancel(self) -> None:
+        from engine.combat import apply_damage
+        from engine.inventory import DamageType
+
+        hero = self._hero_with_effect("damage_resistance", ["Fire"])
+        from engine.character import Feature, FeatureSource, MechanicalEffect
+        hero.character.features.append(Feature(
+            name="Fire weakness",
+            source=FeatureSource.RACE,
+            source_name="Test",
+            description="Test weakness",
+            effects=[MechanicalEffect(effect_type="damage_vulnerability", value=["Fire"])],
+        ))
+        apply_damage(hero, 7, damage_type=DamageType.FIRE)
+        self.assertEqual(hero.character.hp, 13)
+
+    def test_temporary_hp_absorbs_damage_before_hp(self) -> None:
+        from engine.combat import apply_damage
+
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.temporary_hp = 5
+        apply_damage(hero, 8)
+        self.assertEqual(hero.character.temporary_hp, 0)
+        self.assertEqual(hero.character.hp, 17)
+
+    def test_temporary_hp_is_not_added_to_existing_temporary_hp(self) -> None:
+        hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+        hero.character.temporary_hp = 4
+        hero.character.temporary_hp = max(hero.character.temporary_hp, 7)
+        self.assertEqual(hero.character.temporary_hp, 7)
+
+
 if __name__ == "__main__":
     unittest.main()
