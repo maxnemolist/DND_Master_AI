@@ -284,6 +284,16 @@ class Interpreter:
             lines.append("Exits: " + ", ".join(scene_context.visible_exits))
         if scene_context.visible_objects:
             lines.append("Objects: " + ", ".join(scene_context.visible_objects))
+        if scene_context.visible_interactables:
+            lines.append(
+                "Interactive objects and current state: "
+                + "; ".join(scene_context.visible_interactables)
+            )
+        if scene_context.blocked_exits:
+            lines.append(
+                "Blocked exits (must be opened/unlocked before moving): "
+                + "; ".join(scene_context.blocked_exits)
+            )
 
         lines.append("")
         lines.append("## Actor")
