@@ -611,6 +611,37 @@ class ConcentrationStateRegressionTests(unittest.TestCase):
             for condition in hero.conditions
         ))
 
+    def test_damage_absorbed_by_temporary_hp_still_checks_concentration(self) -> None:
+        from engine.combat import apply_damage
+        from engine.dice import RollOutcome
+
+        hero = self._concentrating_hero()
+        hero.character.temporary_hp = 5
+        failed = SimpleNamespace(outcome=RollOutcome.FAILURE)
+        with patch("engine.combat.check_concentration_save", return_value=failed) as save:
+            apply_damage(hero, 3)
+        save.assert_called_once()
+        self.assertEqual(hero.character.hp, 20)
+        self.assertEqual(hero.character.temporary_hp, 2)
+        self.assertIsNone(hero.spellcaster.concentration_spell)
+
+    def test_incapacitating_spell_condition_breaks_existing_concentration(self) -> None:
+        from engine.combat import resolve_spell
+        from engine.conditions import ConditionType
+        from engine.spells import CastingTime, Spell, SpellSchool, SpellRange
+
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Target", CombatSide.ENEMY)
+        caster.spellcaster = self._concentrating_hero().spellcaster
+        incapacitating = Spell(
+            name="Stunning Test", level=0, school=SpellSchool.ENCHANTMENT,
+            casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
+            condition_applied=ConditionType.STUNNED.value,
+        )
+        with patch("engine.combat.roll", return_value=SimpleNamespace(total=1)):
+            resolve_spell(caster, incapacitating, target)
+        self.assertIsNone(target.spellcaster.concentration_spell if target.spellcaster else None)
+
     def test_casting_concentration_spell_sets_combat_condition(self) -> None:
         from engine.character import Ability
         from engine.combat import resolve_spell
