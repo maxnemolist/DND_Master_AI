@@ -1053,6 +1053,8 @@ def resolve_spell(
         )
         apply_condition(target.conditions, active_cond)
         condition_name = spell.condition_applied
+        if is_incapacitated(target.conditions):
+            drop_concentration(target)
 
     return SpellCastResult(
         caster=caster.name,
@@ -1131,6 +1133,7 @@ def resolve_death_save(combatant: Combatant) -> DeathSaveResult:
     if combatant.death_saves.failures >= 3:
         died = True
         combatant.is_alive = False
+        drop_concentration(combatant)
 
     return DeathSaveResult(
         character_name=combatant.name,
