@@ -23,6 +23,7 @@ from engine.character import (
     compute_proficiency_bonus,
     RACIAL_SIZE,
     RACIAL_SPEED,
+    RACIAL_FEATURES,
 )
 from engine.character.classes import CLASS_HIT_DIE, CLASS_SAVING_THROWS
 from engine.combat import (
@@ -380,6 +381,7 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         saved_state = stored.setdefault("game_state", {})
         saved_state["current_hp"] = current_hp
         saved_state["max_hp"] = max_hp
+        saved_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
 
     characters.update_character_data(
         int(member["user_id"]), int(member["id"]), persist_hp_state
@@ -402,6 +404,8 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         ability_scores=scores,
         hp=current_hp,
         max_hp=max_hp,
+        temporary_hp=max(0, int(state.get("temporary_hp") or 0)),
+        features=[feature.model_copy(deep=True) for feature in RACIAL_FEATURES[race]],
         ac=ac,
         speed=RACIAL_SPEED[race],
         proficiency_bonus=compute_proficiency_bonus(level),
@@ -719,10 +723,12 @@ def _sync_player_hp(peer_id: int, session) -> None:
             continue
 
         def mutate(data: dict[str, Any], current=combatant.character.hp,
-                   maximum=combatant.character.max_hp) -> None:
+                   maximum=combatant.character.max_hp,
+                   temporary=combatant.character.temporary_hp) -> None:
             game_state = data.setdefault("game_state", {})
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
+            game_state["temporary_hp"] = max(0, int(temporary))
 
         characters.update_character_data(
             int(member["user_id"]), int(member["id"]), mutate
