@@ -936,3 +936,95 @@ class VKSpellPersistenceTests(unittest.TestCase):
         self.assertEqual(restored.spells_known, ["Magic Missile"])
         self.assertEqual(restored.spell_slots_max, {1: 4, 2: 2})
         self.assertEqual(restored.spell_slots_remaining, {1: 2, 2: 1})
+
+
+class ConcentrationLinkedEffectTests(unittest.TestCase):
+    def _concentration_spell(self, name, condition):
+        from engine.spells import CastingTime, Spell, SpellRange, SpellSchool
+        from engine.conditions import ConditionType
+        return Spell(
+            name=name,
+            level=0,
+            school=SpellSchool.ENCHANTMENT,
+            casting_time=CastingTime.ACTION,
+            spell_range=SpellRange.FEET_30,
+            concentration=True,
+            duration_rounds=3,
+            condition_applied=ConditionType(condition).value,
+        )
+
+    def _caster(self, spell_name):
+        from engine.character import Ability
+        from engine.conditions import ActiveCondition, ConditionType
+        from engine.spells import SpellcasterState
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=[spell_name, "Old Bind"],
+            concentration_spell="Old Bind",
+        )
+        caster.conditions.append(ActiveCondition(
+            condition_type=ConditionType.CONCENTRATING,
+            source="Old Bind",
+        ))
+        return caster
+
+    def test_failed_concentration_save_removes_linked_target_effect(self) -> None:
+        from engine.combat import CombatState, apply_damage, resolve_spell
+        from engine.conditions import ConditionType
+        from engine.dice import RollOutcome
+
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Target", CombatSide.ENEMY)
+        from engine.character import Ability
+        from engine.spells import SpellcasterState
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Bind"],
+        )
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        resolve_spell(
+            caster,
+            self._concentration_spell("Bind", "Restrained"),
+            target,
+            state=state,
+        )
+        self.assertTrue(any(
+            c.condition_type == ConditionType.RESTRAINED for c in target.conditions
+        ))
+        failed = SimpleNamespace(outcome=RollOutcome.FAILURE)
+        with patch("engine.combat.check_concentration_save", return_value=failed):
+            apply_damage(caster, 4, state)
+        self.assertIsNone(caster.spellcaster.concentration_spell)
+        self.assertFalse(any(
+            c.condition_type == ConditionType.RESTRAINED for c in target.conditions
+        ))
+
+    def test_casting_new_concentration_spell_removes_old_linked_effect(self) -> None:
+        from engine.combat import CombatState, resolve_spell
+        from engine.conditions import ActiveCondition, ConditionType
+        from engine.character import Ability
+        from engine.spells import SpellcasterState
+
+        caster = self._caster("New Bind")
+        target, _ = make_combatant("Target", CombatSide.ENEMY)
+        target.conditions.append(ActiveCondition(
+            condition_type=ConditionType.RESTRAINED,
+            source="Old Bind",
+            duration_rounds=2,
+            concentration_owner=caster.name,
+            concentration_spell="Old Bind",
+        ))
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        caster.spellcaster.spells_known.append("New Bind")
+        new_spell = self._concentration_spell("New Bind", "Blinded")
+        resolve_spell(caster, new_spell, target, state=state)
+        self.assertEqual(caster.spellcaster.concentration_spell, "New Bind")
+        self.assertFalse(any(
+            c.condition_type == ConditionType.RESTRAINED for c in target.conditions
+        ))
+        self.assertTrue(any(
+            c.condition_type == ConditionType.BLINDED
+            and c.concentration_spell == "New Bind"
+            for c in target.conditions
+        ))
