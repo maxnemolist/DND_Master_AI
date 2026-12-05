@@ -34,6 +34,7 @@ from engine.inventory import Inventory
 from engine.validators import ActionType
 from world.location import Location
 from world.npc import NPC
+from world.interactions import get_exit_blocker, get_interactable_names
 
 if TYPE_CHECKING:
     from ai.interpreter import Interpreter
@@ -411,20 +412,42 @@ def _resolve_exit(
             reason="MOVE action missing target_name",
         )
 
-    all_exits = list(location.connections) + list(location.unlocked_exits)
-    # Exit aliases let short player phrasings ("dehors", "remparts") match long
-    # canonical connection names. unlocked_exits have no alias support.
+    all_exits = list(dict.fromkeys(
+        list(location.connections) + list(location.unlocked_exits)
+    ))
+    blocked = {
+        name: reason
+        for name in all_exits
+        if (reason := get_exit_blocker(location, name)) is not None
+    }
+    walkable_exits = [name for name in all_exits if name not in blocked]
+    # Exit aliases let short player phrasings ("outside", "ramparts") match
+    # long canonical connection names. Locked routes remain visible in scene
+    # context but cannot be resolved as a valid MOVE target.
     matches = _match_candidates_v2(
         raw,
-        all_exits,
+        walkable_exits,
         aliases_by_candidate=location.exit_aliases,
     )
     if not matches:
+        blocked_matches = _match_candidates_v2(
+            raw,
+            list(blocked),
+            aliases_by_candidate=location.exit_aliases,
+        )
+        if len(blocked_matches) == 1:
+            name = blocked_matches[0]
+            return ResolutionResult(
+                status="unknown",
+                field_name="target_name",
+                raw_value=raw,
+                reason=f"Exit '{name}' is blocked: {blocked[name]}",
+            )
         return ResolutionResult(
             status="unknown",
             field_name="target_name",
             raw_value=raw,
-            reason=f"No exit matches '{raw}'",
+            reason=f"No currently accessible exit matches '{raw}'",
         )
     if len(matches) == 1:
         return ResolutionResult(
@@ -446,10 +469,16 @@ def _resolve_exit(
 # ---------------------------------------------------------------------------
 
 
+def _available_items(location: Location | None) -> list[str]:
+    return list(location.items_available) if location is not None else []
+
+
 def _available_objects(location: Location | None) -> list[str]:
     if location is None:
         return []
-    return list(location.items_available)
+    return list(dict.fromkeys(
+        list(location.items_available) + get_interactable_names(location)
+    ))
 
 
 def _resolve_search(
@@ -548,7 +577,7 @@ def _resolve_pickup(
             reason="PICKUP action missing target_name/item_name",
         )
 
-    matches = _match_candidates(raw, _available_objects(location))
+    matches = _match_candidates(raw, _available_items(location))
     if not matches:
         return ResolutionResult(
             status="unknown",
