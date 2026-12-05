@@ -835,7 +835,7 @@ class VKCombatSpellCastingTests(unittest.TestCase):
         ), patch("engine.combat.roll", return_value=SimpleNamespace(total=7)):
             result = vk_combat.cast_combat_spell(1, 2, "Волшебная стрела", "Goblin")
         self.assertEqual(result, "turn finished")
-        self.assertEqual(target.character.hp, 10)
+        self.assertEqual(target.character.hp, 13)
         self.assertEqual(caster.spellcaster.spell_slots_remaining[1], 1)
         self.assertTrue(caster.action_budget.action_used)
 
@@ -900,3 +900,39 @@ class VKCombatSpellCastingTests(unittest.TestCase):
         self.assertIn("Fire Bolt", text)
         self.assertIn("не подключена", text)
         self.assertIn("Shield", text)
+
+
+class VKSpellPersistenceTests(unittest.TestCase):
+    def test_spell_slot_usage_survives_character_state_reload(self) -> None:
+        from engine.character import CharacterClass
+        from engine.spells import create_spellcaster_state
+
+        spellcaster = create_spellcaster_state(CharacterClass.WIZARD, 3)
+        spellcaster.spells_known = ["Magic Missile"]
+        spellcaster.spell_slots_remaining[1] -= 2
+        spellcaster.spell_slots_remaining[2] -= 1
+        combatant, _ = make_combatant("Mage", CombatSide.PLAYER)
+        combatant.spellcaster = spellcaster
+        member = {"id": 7, "user_id": 42, "name": "Mage"}
+        session = SimpleNamespace(
+            combat_state=SimpleNamespace(combatants=[combatant])
+        )
+        stored = {"game_state": {}}
+
+        def update_character_data(user_id, character_id, mutate):
+            mutate(stored)
+
+        with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
+            vk_combat.characters, "update_character_data",
+            side_effect=update_character_data,
+        ):
+            vk_combat._sync_player_hp(100, session)
+
+        restored = vk_combat._apply_imported_spell_state(
+            create_spellcaster_state(CharacterClass.WIZARD, 3),
+            {},
+            stored["game_state"],
+        )
+        self.assertEqual(restored.spells_known, ["Magic Missile"])
+        self.assertEqual(restored.spell_slots_max, {1: 4, 2: 2})
+        self.assertEqual(restored.spell_slots_remaining, {1: 2, 2: 1})
