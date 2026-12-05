@@ -932,13 +932,18 @@ def parse_character(pdf_data):
         if match:
             armor_class = int(match.group(1) or match.group(2))
 
-    # A slash field is the most reliable representation of current/max HP
-    # on flattened sheets (for example, "0 /26" on the Aternia template).
+    # HP slash pairs are common, but flattened PDFs may also contain
+    # fractions for spell slots or other resources before the HP field.
+    # Keep the first pair only as a fallback; explicit HP labels and widgets
+    # below take precedence.
     current_hp = None
     max_hp = None
+    labelled_pair = re.search(
+        r"(?:(\d{1,3})\s*/\s*(\d{1,3})\s*(?:тек\.?\s*)?(?:хп|хитов?)\b|"
+        r"\b(?:хп|хиты|hit\s*points)\s*[:=]?\s*(\d{1,3})\s*/\s*(\d{1,3}))",
+        text, re.IGNORECASE,
+    )
     pair = re.search(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)", text)
-    if pair:
-        current_hp, max_hp = int(pair.group(1)), int(pair.group(2))
 
     current_widget = _field_value(
         fields, "currenthp", "текущий hp", "текущие хиты", "текущие hp",
@@ -975,6 +980,25 @@ def parse_character(pdf_data):
         legacy_max = _integer(_field_value(fields, "text_9efgi"), minimum=1, maximum=999)
         if legacy_max is not None:
             max_hp = legacy_max
+
+    # Prefer an explicitly labelled HP pair. A generic slash pair is
+    # accepted only when its maximum agrees with the independently parsed
+    # maximum HP (or when no other maximum was available).
+    if current_hp is None and labelled_pair:
+        if labelled_pair.group(1) is not None:
+            current_hp = int(labelled_pair.group(1))
+            if max_hp is None:
+                max_hp = int(labelled_pair.group(2))
+        else:
+            current_hp = int(labelled_pair.group(3))
+            if max_hp is None:
+                max_hp = int(labelled_pair.group(4))
+    if current_hp is None and pair:
+        pair_current, pair_max = int(pair.group(1)), int(pair.group(2))
+        if max_hp is None or pair_max == max_hp:
+            current_hp = pair_current
+            if max_hp is None:
+                max_hp = pair_max
 
     if current_hp is None:
         current_hp = max_hp
