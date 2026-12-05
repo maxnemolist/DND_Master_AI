@@ -324,6 +324,8 @@ def _apply_imported_spell_state(spellcaster, data: dict[str, Any], state: dict[s
         return None
 
     raw_spells = data.get("spells")
+    if not isinstance(raw_spells, list):
+        raw_spells = state.get("spells_known")
     if isinstance(raw_spells, list):
         spellcaster.spells_known = list(dict.fromkeys(
             _canonical_spell_name(str(name).strip()) or str(name).strip()
@@ -731,13 +733,30 @@ def _sync_player_hp(peer_id: int, session) -> None:
         if member is None:
             continue
 
+        spellcaster = getattr(combatant, "spellcaster", None)
+
         def mutate(data: dict[str, Any], current=combatant.character.hp,
                    maximum=combatant.character.max_hp,
-                   temporary=combatant.character.temporary_hp) -> None:
+                   temporary=combatant.character.temporary_hp,
+                   spell_state=spellcaster) -> None:
             game_state = data.setdefault("game_state", {})
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
+            if spell_state is not None:
+                game_state["spells_known"] = list(spell_state.spells_known)
+                game_state["spell_slots"] = [
+                    int(spell_state.spell_slots_max.get(level, 0))
+                    for level in range(1, 10)
+                ]
+                game_state["used_slots"] = [
+                    max(
+                        0,
+                        int(spell_state.spell_slots_max.get(level, 0))
+                        - int(spell_state.spell_slots_remaining.get(level, 0)),
+                    )
+                    for level in range(1, 10)
+                ]
 
         characters.update_character_data(
             int(member["user_id"]), int(member["id"]), mutate
