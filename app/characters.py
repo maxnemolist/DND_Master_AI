@@ -535,20 +535,23 @@ def _extract_skills_from_text(text):
         "убеждение": ("убеждение",),
         "уход за животными": ("уход за животными", "дрессировка"),
     }
-    source = text or ""
-    for skill, variants in aliases.items():
-        for variant in variants:
-            patterns = (
-                rf"(?<![а-яa-z]){re.escape(variant)}[^\n]{{0,42}}?([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)",
-                rf"(?<![а-яa-z])([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)[^\n]{{0,24}}?{re.escape(variant)}(?![а-яa-z])",
-            )
-            for pattern in patterns:
-                match = re.search(pattern, source, re.IGNORECASE)
-                if match:
-                    result[skill] = match.group(1).replace(" ", "")
-                    break
+    for line in (text or "").splitlines():
+        for skill, variants in aliases.items():
             if skill in result:
-                break
+                continue
+            for variant in variants:
+                escaped = re.escape(variant)
+                patterns = (
+                    rf"(?<![а-яa-z]){escaped}\s*([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)",
+                    rf"(?<![а-яa-z])([+-]\s*\d{{1,2}}|(?<!\d)0)(?!\d)\s*{escaped}(?![а-яa-z])",
+                )
+                for pattern in patterns:
+                    match = re.search(pattern, line, re.IGNORECASE)
+                    if match:
+                        result[skill] = match.group(1).replace(" ", "")
+                        break
+                if skill in result:
+                    break
     return result
 
 
