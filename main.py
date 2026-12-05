@@ -938,6 +938,9 @@ def handle_battle_command(user_id, peer_id, text):
             "/бой начать Гоблин, Орк — попросить бота начать бой\n"
             "/бой статус — посмотреть инициативу и ХП\n"
             "/бой атака Гоблин — атаковать основным оружием\n"
+            "/бой заклинания — список известных и поддерживаемых заклинаний\n"
+            "/бой заклинание Огненный снаряд|Гоблин — применить заклинание\n"
+            "/бой заклинание Волшебная стрела|Гоблин|2 — выбрать уровень ячейки\n"
             "/бросок атака 15 — физический d20 или кнопка цифрового броска\n"
             "/бросок урон 6 — физический результат или кнопка цифрового броска\n"
             "/бой защита — защита до следующего хода\n"
@@ -969,6 +972,35 @@ def handle_battle_command(user_id, peer_id, text):
             send_message(peer_id, vk_combat.combat_status(peer_id))
         except Exception as error:
             send_message(peer_id, str(error))
+        return
+    if sub in {"заклинания", "заклинание список", "магия"}:
+        try:
+            send_message(peer_id, vk_combat.list_known_combat_spells(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"заклинание", "каст", "spell"}:
+        if not argument:
+            send_message(
+                peer_id,
+                "Формат: /бой заклинание НАЗВАНИЕ|ЦЕЛЬ|УРОВЕНЬ_ЯЧЕЙКИ "
+                "(последнее поле необязательно)."
+            )
+            return
+        fields = [part.strip() for part in argument.split("|")]
+        spell_name = fields[0]
+        target_name = fields[1] if len(fields) > 1 and fields[1] else None
+        try:
+            slot_level = int(fields[2]) if len(fields) > 2 and fields[2] else None
+            answer = vk_combat.cast_combat_spell(
+                peer_id, user_id, spell_name, target_name, slot_level
+            )
+            send_message(peer_id, answer)
+        except (ValueError, TypeError) as error:
+            send_message(peer_id, str(error))
+        except Exception as error:
+            print(f"Ошибка применения заклинания: {error}")
+            send_message(peer_id, "Не удалось применить заклинание. Проверь журнал ошибок.")
         return
     if sub == "атака":
         if not argument:
