@@ -846,7 +846,7 @@ def _spell_is_supported_in_vk(spell) -> bool:
     if spell.name in {"Burning Hands", "Thunderwave", "Fireball", "Lightning Bolt"}:
         return False
     if spell.requires_attack_roll:
-        return spell.name in {"Fire Bolt", "Ray of Frost"}
+        return spell.name == "Fire Bolt"
     if spell.damage_dice and spell.saving_throw is None and spell.name != "Magic Missile":
         return False
     return bool(spell.damage_dice or spell.healing_dice or spell.condition_applied)
