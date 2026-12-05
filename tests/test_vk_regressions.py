@@ -270,6 +270,24 @@ class DigitalDiceButtonTests(unittest.TestCase):
         self.assertIn("3 + 5 = 8", send.call_args.args[1])
 
 
+class VKHistoryContextTests(unittest.TestCase):
+    def test_past_dialogue_is_not_embedded_in_verified_scene_context(self):
+        context = RealmVKService._render_vk_context(
+            "Подтверждённый факт: шахта заброшена.",
+            "Персонаж: Магнус",
+        )
+        history = RealmVKService._render_vk_history([
+            ("assistant", "Гифф давит на защитный экран."),
+            ("user", "Я пытаюсь выбраться."),
+        ])
+
+        self.assertIn("Подтверждённый факт", context)
+        self.assertIn("Магнус", context)
+        self.assertNotIn("Гифф", context)
+        self.assertIn("Гифф", history)
+        self.assertIn("НЕ ТЕКУЩЕЕ СОСТОЯНИЕ СЦЕНЫ", history)
+
+
 class VKInventoryBridgeTests(unittest.TestCase):
     def test_explicit_vk_items_are_available_to_realm_interactions(self):
         with patch(
