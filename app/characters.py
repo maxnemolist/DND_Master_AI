@@ -834,6 +834,46 @@ def _parse_saving_throws(fields, pages):
     return result
 
 
+def _spatial_hp_pair(page):
+    """Read split current/max HP widgets beside a 'Максимум хитов' label."""
+    words = _page_words_to_dict(page.get("words"))
+    maximum_label = next(
+        (word for word in words if _normalise_key(word["text"]) == "максимум"),
+        None,
+    )
+    hits_label = next(
+        (
+            word for word in words
+            if _normalise_key(word["text"]) in {"хитов", "хиты", "хп"}
+            and maximum_label is not None
+            and abs(word["y0"] - maximum_label["y0"]) <= 8
+            and 0 <= word["x0"] - maximum_label["x1"] <= 45
+        ),
+        None,
+    )
+    if maximum_label is None or hits_label is None:
+        return None, None
+
+    lx = (maximum_label["x0"] + hits_label["x1"]) / 2
+    ly = (maximum_label["y0"] + maximum_label["y1"]) / 2
+    current_candidates = []
+    maximum_candidates = []
+    for word in words:
+        token = word["text"].replace(" ", "")
+        cx = (word["x0"] + word["x1"]) / 2
+        cy = (word["y0"] + word["y1"]) / 2
+        if cx < hits_label["x1"] - 2 or abs(cx - lx) > 115:
+            continue
+        if re.fullmatch(r"\\d{1,3}", token) and abs(cy - ly) <= 9:
+            current_candidates.append((abs(cx - lx), int(token)))
+        slash_match = re.fullmatch(r"/(\\d{1,3})", token)
+        if slash_match and 0 <= cy - ly <= 32:
+            maximum_candidates.append((abs(cx - lx) + abs((cy - ly) - 16), int(slash_match.group(1))))
+    current = min(current_candidates)[1] if current_candidates else None
+    maximum = min(maximum_candidates)[1] if maximum_candidates else None
+    return current, maximum
+
+
 def _extract_raster_stat_row(text):
     """Read the ordered stat strip used by raster exports of modern sheets."""
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
@@ -911,6 +951,9 @@ def parse_character(pdf_data):
     )
     abilities = _parse_ability_values(fields, pages)
     raster_ac, raster_max_hp = _extract_raster_stat_row(text)
+    spatial_current_hp, spatial_max_hp = (
+        _spatial_hp_pair(pages[0]) if pages else (None, None)
+    )
 
     armor_class = _integer(
         _field_value(fields, "text_6agjh", "armorclass", "ac", "кз", "кд",
@@ -936,8 +979,8 @@ def parse_character(pdf_data):
     # fractions for spell slots or other resources before the HP field.
     # Keep the first pair only as a fallback; explicit HP labels and widgets
     # below take precedence.
-    current_hp = None
-    max_hp = None
+    current_hp = spatial_current_hp
+    max_hp = spatial_max_hp
     labelled_pair = re.search(
         r"(?:(\d{1,3})\s*/\s*(\d{1,3})\s*(?:тек\.?\s*)?(?:хп|хитов?)\b|"
         r"\b(?:хп|хиты|hit\s*points)\s*[:=]?\s*(\d{1,3})\s*/\s*(\d{1,3}))",
