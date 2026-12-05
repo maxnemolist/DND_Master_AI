@@ -1277,7 +1277,8 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
     )
     alignment = alignment_match.group(1).strip() if alignment_match else ""
     portrait_url = str(source.get("portraitUrl") or "").strip()
-    if not portrait_url.startswith(("https://", "http://")):
+    parsed_portrait = urlparse(portrait_url)
+    if parsed_portrait.scheme != "https" or parsed_portrait.hostname != "dice20.org":
         portrait_url = ""
 
     current_hp = _dice20_int(runtime.get("currentHP"))
