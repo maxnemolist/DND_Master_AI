@@ -87,6 +87,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 /* Dice20-inspired character sheet: original layout and styling */
 .char-browser{display:grid;grid-template-columns:230px minmax(0,1fr);gap:16px;align-items:start}
 .char-roster{position:sticky;top:14px;background:#141a20;border:1px solid #2a343e;border-radius:16px;padding:13px}
+.btn.danger{background:#713c35;color:#fff;border:1px solid #9a5849}.btn.danger:hover{background:#8c493d}
 .char-roster .list{margin-top:12px;max-height:68vh;overflow:auto}
 .char-roster .list button{display:flex;flex-direction:column;gap:3px}
 .char-roster .list button:before{content:"";display:none}
@@ -315,7 +316,7 @@ function renderCharacterSheet(c){
  const conditions=(c.conditions||[]).map(x=>'<span class="sheet-state">'+escapeHtml(x)+'</span>').join('');
  $('character-editor').innerHTML=
   '<div class="sheet-shell">'+
-   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div></div></div>'+
+   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
    '<div class="sheet-hero">'+
     '<div class="sheet-hp"><div class="sheet-hp-top"><div><div class="sheet-hp-value">'+hp+' <small>/ '+(maxHp||'—')+' HP</small></div><div class="sheet-hp-state">'+(maxHp?(hp===maxHp?'Полное здоровье':hp<=0?'Без сознания':'Текущее состояние'):'Максимум HP не распознан')+'</div></div><span class="sheet-chip">♥ Хиты</span></div><div class="sheet-hp-track"><div class="sheet-hp-fill" style="width:'+percent+'%"></div></div></div>'+
     '<div class="sheet-metric"><span>Класс защиты</span><strong>'+displayValue(c.ac)+'</strong></div>'+
@@ -341,6 +342,27 @@ function renderCharacterSheet(c){
    renderSheetSection();
   });
  });
+ $('archive-character').onclick=async()=>{
+  if(!confirm('Переместить персонажа «'+c.name+'» в архив?'))return;
+  const typed=prompt('Для подтверждения введи точное имя персонажа: '+c.name);
+  if(typed===null)return;
+  if(typed.trim()!==c.name){
+   status('character-status','Имя не совпадает. Персонаж не удалён.','error');
+   return;
+  }
+  try{
+   const result=await api('/api/characters/'+c.id+'/archive',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({confirm_name:typed.trim()})
+   });
+   selectedCharacter=null;
+   selectedCharacterData=null;
+   await loadCharacters();
+   $('character-editor').innerHTML='<div class="sheet-empty"><div><div style="font-size:34px;margin-bottom:8px">📦</div><strong>Персонаж перемещён в архив</strong><div class="small" style="margin-top:5px">Исходная карточка сохранена и больше не отображается среди активных героев.</div></div></div>';
+   status('character-status','«'+result.name+'» перемещён в архив.','ok');
+  }catch(e){status('character-status',e.message,'error');}
+ };
 }
 function renderSheetSection(){
  const c=selectedCharacterData;
@@ -923,6 +945,19 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "parser_warnings": _display_lines(data.get("parser_warnings")),
     }
 
+
+
+def archive_player_character(character_id: int, confirmation: object) -> dict[str, Any]:
+    """Archive a selected VK character only after exact-name confirmation."""
+    detail = get_player_character_detail(character_id)
+    if detail is None:
+        raise ValueError("Персонаж не найден или уже находится в архиве.")
+    if str(confirmation or "").strip() != detail["name"]:
+        raise ValueError("Имя подтверждения не совпадает. Персонаж не удалён.")
+    archived = characters.archive_character_by_id(character_id)
+    if archived is None:
+        raise ValueError("Персонаж уже был удалён или изменён другим запросом.")
+    return archived
 
 
 MAX_CHARACTER_JSON_BYTES = 2 * 1024 * 1024
@@ -2207,6 +2242,11 @@ class AdminHandler(BaseHTTPRequestHandler):
                 npc_id = _int_value(path.rsplit("/", 1)[-1], "ID NPC", 1, 2_147_483_647)
                 update_npc(npc_id, self._read_json())
                 self._json(200, {"ok": True})
+            elif re.fullmatch(r"/api/characters/\d+/archive", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                payload = self._read_json()
+                result = archive_player_character(character_id, payload.get("confirm_name"))
+                self._json(200, {"ok": True, **result})
             elif re.fullmatch(r"/api/characters/\d+/import-dice20", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 result = import_dice20_character(character_id, self._read_dice20_json_upload())
