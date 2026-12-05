@@ -441,6 +441,26 @@ class VKCharacterStateHydrationTests(unittest.TestCase):
 
 
 class NPCDamageDefenseTests(unittest.TestCase):
+    def test_player_physical_roll_attack_applies_npc_resistance(self) -> None:
+        from engine.inventory import DamageType
+        from engine.npc_stat_block import NPCStatBlock, NPCTier
+
+        attacker, weapon = make_combatant("Hero", CombatSide.PLAYER)
+        defender, _ = make_combatant("Fire-resistant Ogre", CombatSide.ENEMY)
+        defender.stat_block = NPCStatBlock(
+            tier=NPCTier.ELITE,
+            archetype="fire-resistant",
+            damage_resistances=[DamageType.FIRE],
+        )
+        fire_weapon = weapon.model_copy(update={"damage_type": DamageType.FIRE})
+
+        result = resolve_attack_with_rolls(
+            attacker, defender, fire_weapon, [20], damage_roll_total=4,
+        )
+
+        self.assertEqual(result.damage, 3)
+        self.assertEqual(defender.character.hp, 17)
+
     def test_npc_stat_block_resistance_applies_to_incoming_damage(self) -> None:
         from engine.combat import calculate_effective_damage
         from engine.inventory import DamageType

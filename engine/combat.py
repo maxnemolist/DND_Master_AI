@@ -904,7 +904,9 @@ def resolve_attack_with_rolls(
             damage_roll_total + compute_damage_modifier(attacker, weapon),
         )
         if damage > 0:
-            damage = calculate_effective_damage(defender.character, damage, weapon.damage_type)
+            damage = calculate_effective_damage(
+                defender.character, damage, weapon.damage_type, defender.stat_block
+            )
             apply_damage(defender, damage, state=state, critical=critical)
 
     return AttackResult(
