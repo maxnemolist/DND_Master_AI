@@ -936,3 +936,54 @@ class VKSpellPersistenceTests(unittest.TestCase):
         self.assertEqual(restored.spells_known, ["Magic Missile"])
         self.assertEqual(restored.spell_slots_max, {1: 4, 2: 2})
         self.assertEqual(restored.spell_slots_remaining, {1: 2, 2: 1})
+
+
+class ConditionOnlySpellSavingThrowTests(unittest.TestCase):
+    def _cast_hold_person(self, save_total):
+        from engine.character import Ability
+        from engine.combat import resolve_spell
+        from engine.dice import RollOutcome
+        from engine.spells import (
+            CastingTime, Spell, SpellRange, SpellSchool, SpellcasterState,
+        )
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Target", CombatSide.ENEMY)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Hold Person"],
+        )
+        spell = Spell(
+            name="Hold Person",
+            level=2,
+            school=SpellSchool.ENCHANTMENT,
+            casting_time=CastingTime.ACTION,
+            spell_range=SpellRange.FEET_60,
+            concentration=True,
+            duration_rounds=10,
+            saving_throw=Ability.WIS,
+            condition_applied="Paralyzed",
+        )
+        outcome = RollOutcome.SUCCESS if save_total >= 12 else RollOutcome.FAILURE
+        save = SimpleNamespace(total=save_total, outcome=outcome)
+        with patch("engine.combat.roll_check", return_value=save):
+            result = resolve_spell(caster, spell, target, slot_level=2)
+        return caster, target, result
+
+    def test_successful_save_prevents_condition_only_spell_effect(self) -> None:
+        from engine.conditions import ConditionType
+        caster, target, result = self._cast_hold_person(20)
+        self.assertFalse(any(
+            condition.condition_type == ConditionType.PARALYZED
+            for condition in target.conditions
+        ))
+        self.assertFalse(result.target_failed_save)
+        self.assertEqual(caster.spellcaster.concentration_spell, "Hold Person")
+
+    def test_failed_save_applies_condition_only_spell_effect(self) -> None:
+        from engine.conditions import ConditionType
+        _, target, result = self._cast_hold_person(5)
+        self.assertTrue(any(
+            condition.condition_type == ConditionType.PARALYZED
+            for condition in target.conditions
+        ))
+        self.assertTrue(result.target_failed_save)
