@@ -43,6 +43,137 @@ from app import characters
 logger = logging.getLogger(__name__)
 
 
+_PICKUP_INTENT_RE = re.compile(
+    r"\\b(?:забира\\w*|забрат\\w*|беру|взять|возьму|подбира\\w*|"
+    r"подбер\\w*|поднима\\w*|подним\\w*|хвата\\w*|pick\\s+up|take)\\b",
+    re.IGNORECASE,
+)
+_PICKUP_NEGATION_RE = re.compile(
+    r"\\bне\\s+(?:забира\\w*|забрат\\w*|беру|взять|возьму|"
+    r"подбира\\w*|подбер\\w*|поднима\\w*|подним\\w*|хвата\\w*)\\b",
+    re.IGNORECASE,
+)
+_ITEM_WORD_STOPLIST = {
+    "ржавый", "ржавая", "ржавое", "старый", "старая", "старое",
+    "шестигранный", "шестигранная", "кусок", "обломок", "обломки",
+    "искривленный", "искореженный", "искореженного", "маленький",
+    "большой", "этот", "эта", "это", "того", "свой", "своя",
+    "предмет", "вещь", "ключ", "кабель", "я", "мне", "его", "ее", "её",
+    "забираю", "забрать", "заберу", "беру", "взять", "возьму",
+    "подбираю", "подобрать", "подберу", "поднимаю", "поднять",
+    "подниму", "хватаю", "хватить",
+}
+
+
+def _item_words(value: str) -> set[str]:
+    normalized = re.sub(r"[^0-9a-zа-яё]+", " ", str(value).casefold().replace("ё", "е"))
+    return {
+        word for word in normalized.split()
+        if len(word) > 2 and word not in _ITEM_WORD_STOPLIST
+    }
+
+
+def _find_visible_item(location: Any, player_message: str) -> str | None:
+    """Resolve a spoken item reference only against items in the current scene."""
+    items = list(getattr(location, "items_available", []) or [])
+    if not items:
+        return None
+    message = re.sub(
+        r"[^0-9a-zа-яё]+", " ",
+        str(player_message).casefold().replace("ё", "е"),
+    ).strip()
+    exact = [
+        item for item in items
+        if re.sub(r"[^0-9a-zа-яё]+", " ", item.casefold().replace("ё", "е")).strip()
+        in message
+    ]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return None
+
+    message_words = _item_words(player_message)
+    scored = []
+    for item in items:
+        overlap = _item_words(item) & message_words
+        if overlap:
+            scored.append((len(overlap), item))
+    if not scored:
+        # "Беру это/его" is safe only when exactly one item is visible.
+        if len(items) == 1 and re.search(r"\\b(?:это|его|ее|её|этот предмет)\\b", message):
+            return items[0]
+        return None
+    highest = max(score for score, _ in scored)
+    best = [item for score, item in scored if score == highest]
+    return best[0] if len(best) == 1 else None
+
+
+def _handle_vk_scene_pickup(
+    session: Any,
+    *,
+    user_id: int,
+    active_character: dict[str, Any] | None,
+    player_message: str,
+    db_factory: Any,
+) -> str | None:
+    """Persist VK pickup in the legacy character sheet and remove the scene item.
+
+    The shared RealmAI pickup resolver targets Discord PlayerCharacter rows.
+    VK has a separate PDF-backed character store, so its pickup is committed
+    here instead of letting the narrator invent a failed grab.
+    """
+    if not _PICKUP_INTENT_RE.search(player_message) or _PICKUP_NEGATION_RE.search(player_message):
+        return None
+    if active_character is None:
+        return "Сначала выбери персонажа: /персонаж выбрать ID"
+
+    location = getattr(session, "current_location", None)
+    if location is None:
+        return "Сейчас не удалось определить локацию и доступные в ней предметы."
+    item_name = _find_visible_item(location, player_message)
+    if item_name is None:
+        visible = list(getattr(location, "items_available", []) or [])
+        if visible:
+            return (
+                "Не удалось однозначно определить предмет. Уточни, что именно забираешь: "
+                + ", ".join(visible) + "."
+            )
+        return "В этой локации сейчас нет доступных для подбора предметов."
+
+    ok, detail = characters.change_inventory(
+        user_id, active_character["id"], item_name
+    )
+    if not ok:
+        if "уже есть" in str(detail).casefold():
+            return f"У тебя уже есть «{item_name}» в инвентаре."
+        return str(detail)
+
+    from bot.scene_hydration import take_scene_item
+
+    moved = take_scene_item(
+        session,
+        item_name=item_name,
+        user_id=user_id,
+        db_factory=db_factory,
+    )
+    if moved is None:
+        rollback_ok, rollback_detail = characters.change_inventory(
+            user_id, active_character["id"], item_name, remove=True
+        )
+        if not rollback_ok:
+            logger.error(
+                "VK pickup rollback failed user=%s item=%r: %s",
+                user_id, item_name, rollback_detail,
+            )
+        return "Не удалось сохранить подбор предмета. Он остался на месте; попробуй ещё раз."
+
+    logger.info(
+        "VK pickup committed peer=%s user=%s item=%r",
+        getattr(session.campaign, "id", "unknown"), user_id, item_name,
+    )
+    return f"🎒 «{item_name}» добавлен в инвентарь персонажа «{active_character['name']}»."
+
+
 async def _run_pipeline_locked(pipeline: ActionPipeline, session: GameSession, player_message: str):
     """Run one VK turn under the same per-campaign lock used by Discord.
 
@@ -432,6 +563,17 @@ class RealmVKService:
                 if session.current_location is not None:
                     from bot.scene_hydration import hydrate_scene
                     hydrate_scene(session, db_factory=self.db_factory)
+
+            pickup_answer = _handle_vk_scene_pickup(
+                session,
+                user_id=user_id,
+                active_character=active,
+                player_message=player_message,
+                db_factory=self.db_factory,
+            )
+            if pickup_answer is not None:
+                return pickup_answer
+
             # Keep VK facts/history in the dedicated scene context. The
             # memory_context field is reserved for RealmAI's own persisted
             # summaries; appending snapshots here would duplicate history
