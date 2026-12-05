@@ -630,8 +630,14 @@ class ConcentrationStateRegressionTests(unittest.TestCase):
         from engine.conditions import ActiveCondition, ConditionType
         from engine.spells import CastingTime, Spell, SpellSchool, SpellRange
 
+        from engine.character import Ability
+        from engine.spells import SpellcasterState
+
         caster, _ = make_combatant("Mage", CombatSide.PLAYER)
         target, _ = make_combatant("Target", CombatSide.ENEMY)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT, spells_known=["Stunning Test"]
+        )
         target.spellcaster = self._concentrating_hero().spellcaster
         target.conditions.append(ActiveCondition(
             condition_type=ConditionType.CONCENTRATING, source="Old spell"
