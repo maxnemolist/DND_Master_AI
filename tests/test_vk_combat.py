@@ -552,5 +552,131 @@ class ReactionRefreshTests(unittest.TestCase):
         self.assertTrue(enemy.action_budget.reaction_used_this_round)
 
 
+class ConcentrationStateRegressionTests(unittest.TestCase):
+    def _concentrating_hero(self):
+        from engine.character import Ability
+        from engine.conditions import ActiveCondition, ConditionType
+        from engine.spells import SpellcasterState
+        hero, _ = make_combatant("Mage", CombatSide.PLAYER)
+        hero.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Guidance"],
+            concentration_spell="Guidance",
+        )
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.CONCENTRATING,
+            source="Guidance",
+        ))
+        return hero
+
+    def test_damage_failure_clears_condition_and_spellcaster_marker(self) -> None:
+        from engine.combat import apply_damage
+        from engine.dice import RollOutcome
+
+        hero = self._concentrating_hero()
+        failed = SimpleNamespace(outcome=RollOutcome.FAILURE)
+        with patch("engine.combat.check_concentration_save", return_value=failed):
+            apply_damage(hero, 4)
+
+        self.assertFalse(any(
+            condition.condition_type.value == "Concentrating"
+            for condition in hero.conditions
+        ))
+        self.assertIsNone(hero.spellcaster.concentration_spell)
+
+    def test_drop_to_zero_ends_concentration_without_save(self) -> None:
+        from engine.combat import apply_damage
+        hero = self._concentrating_hero()
+        with patch("engine.combat.check_concentration_save") as save:
+            apply_damage(hero, hero.character.hp)
+        save.assert_not_called()
+        self.assertIsNone(hero.spellcaster.concentration_spell)
+        self.assertTrue(any(
+            condition.condition_type.value == "Unconscious"
+            for condition in hero.conditions
+        ))
+
+    def test_damage_to_already_downed_caster_clears_stale_concentration(self) -> None:
+        from engine.combat import apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+        hero = self._concentrating_hero()
+        hero.character.hp = 0
+        hero.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+        apply_damage(hero, 1)
+        self.assertIsNone(hero.spellcaster.concentration_spell)
+        self.assertFalse(any(
+            condition.condition_type == ConditionType.CONCENTRATING
+            for condition in hero.conditions
+        ))
+
+    def test_damage_absorbed_by_temporary_hp_still_checks_concentration(self) -> None:
+        from engine.combat import apply_damage
+        from engine.dice import RollOutcome
+
+        hero = self._concentrating_hero()
+        hero.character.temporary_hp = 5
+        failed = SimpleNamespace(outcome=RollOutcome.FAILURE)
+        with patch("engine.combat.check_concentration_save", return_value=failed) as save:
+            apply_damage(hero, 3)
+        save.assert_called_once()
+        self.assertEqual(hero.character.hp, 20)
+        self.assertEqual(hero.character.temporary_hp, 2)
+        self.assertIsNone(hero.spellcaster.concentration_spell)
+
+    def test_incapacitating_spell_condition_breaks_existing_concentration(self) -> None:
+        from engine.combat import resolve_spell
+        from engine.conditions import ActiveCondition, ConditionType
+        from engine.spells import CastingTime, Spell, SpellSchool, SpellRange
+
+        from engine.character import Ability
+        from engine.spells import SpellcasterState
+
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Target", CombatSide.ENEMY)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT, spells_known=["Stunning Test"]
+        )
+        target.spellcaster = self._concentrating_hero().spellcaster
+        target.conditions.append(ActiveCondition(
+            condition_type=ConditionType.CONCENTRATING, source="Old spell"
+        ))
+        incapacitating = Spell(
+            name="Stunning Test", level=0, school=SpellSchool.ENCHANTMENT,
+            casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
+            condition_applied=ConditionType.STUNNED.value,
+        )
+        with patch("engine.combat.roll", return_value=SimpleNamespace(total=1)):
+            resolve_spell(caster, incapacitating, target)
+        self.assertIsNone(target.spellcaster.concentration_spell)
+        self.assertFalse(any(
+            condition.condition_type == ConditionType.CONCENTRATING
+            for condition in target.conditions
+        ))
+
+    def test_casting_concentration_spell_sets_combat_condition(self) -> None:
+        from engine.character import Ability
+        from engine.combat import resolve_spell
+        from engine.spells import CastingTime, Spell, SpellSchool, SpellRange, SpellcasterState
+
+        hero, _ = make_combatant("Mage", CombatSide.PLAYER)
+        hero.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Guidance"],
+        )
+        spell = Spell(
+            name="Guidance", level=0, school=SpellSchool.DIVINATION,
+            casting_time=CastingTime.ACTION, spell_range=SpellRange.TOUCH,
+            concentration=True,
+        )
+        resolve_spell(hero, spell)
+        self.assertEqual(hero.spellcaster.concentration_spell, "Guidance")
+        self.assertTrue(any(
+            condition.condition_type.value == "Concentrating"
+            for condition in hero.conditions
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()

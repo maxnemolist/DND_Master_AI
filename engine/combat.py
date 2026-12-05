@@ -24,6 +24,7 @@ from engine.conditions import (
     drop_concentration,
     grants_advantage_to_attackers,
     has_condition,
+    is_incapacitated,
     has_disadvantage_on_attacks,
     imposes_disadvantage_on_attackers,
     is_concentrating,
@@ -945,8 +946,17 @@ def resolve_spell(
     if caster.spellcaster is None:
         raise ValueError(f"{caster.name} is not a spellcaster")
 
-    # Consume the slot
+    # Consume the slot. Concentration is represented both in the
+    # spellcaster resource state and in the combat condition list.
     cast_spell(caster.spellcaster, spell, slot_level)
+    if spell.concentration:
+        apply_condition(
+            caster.conditions,
+            ActiveCondition(
+                condition_type=ConditionType.CONCENTRATING,
+                source=spell.name,
+            ),
+        )
 
     actual_slot = slot_level if spell.level > 0 else None
     if actual_slot is None and spell.level > 0:
@@ -1043,6 +1053,8 @@ def resolve_spell(
         )
         apply_condition(target.conditions, active_cond)
         condition_name = spell.condition_applied
+        if is_incapacitated(target.conditions):
+            drop_concentration(target)
 
     return SpellCastResult(
         caster=caster.name,
@@ -1121,6 +1133,7 @@ def resolve_death_save(combatant: Combatant) -> DeathSaveResult:
     if combatant.death_saves.failures >= 3:
         died = True
         combatant.is_alive = False
+        drop_concentration(combatant)
 
     return DeathSaveResult(
         character_name=combatant.name,
@@ -1214,6 +1227,8 @@ def apply_damage(
     # If the damage equals or exceeds the character's HP maximum, it kills
     # them outright. Otherwise, a critical hit causes two failures.
     if was_downed:
+        # A creature at 0 HP is unconscious and cannot maintain concentration.
+        drop_concentration(combatant)
         if damage >= combatant.character.max_hp:
             combatant.death_saves.failures = 3
             combatant.is_alive = False
@@ -1240,7 +1255,8 @@ def apply_damage(
         combatant.side == CombatSide.PLAYER
         and hp_damage >= combatant.character.hp + combatant.character.max_hp
     ):
-        _on_damage_taken(combatant, damage)
+        # Massive damage kills outright; concentration ends without a save.
+        drop_concentration(combatant)
         combatant.character.hp = 0
         combatant.is_alive = False
         combatant.death_saves.failures = 3
@@ -1298,6 +1314,11 @@ def _on_damage_taken(combatant: Combatant, damage: int) -> None:
     Idempotent when the combatant is not concentrating — exits early.
     """
     if damage <= 0:
+        return
+    # Incapacitation or dropping to 0 HP ends concentration immediately;
+    # no Constitution save can preserve it.
+    if combatant.character.hp <= 0 or is_incapacitated(combatant.conditions):
+        drop_concentration(combatant)
         return
     if not is_concentrating(combatant.conditions):
         return

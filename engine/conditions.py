@@ -341,17 +341,18 @@ def check_concentration_save(
 
 
 def drop_concentration(combatant: Combatant) -> None:
-    """Remove CONCENTRATING from a combatant. Idempotent: no-op if absent.
+    """Clear the concentrating condition and the linked spellcaster state.
 
-    Callers are responsible for clearing any spell effects (ongoing damage,
-    auras, buffs) that depended on the concentration — this function only
-    touches the condition itself.
+    Callers are responsible for clearing spell effects that depended on
+    concentration; this helper keeps the two canonical state markers in sync.
+    It is safe to call when either marker is already absent.
     """
-    if not is_concentrating(combatant.conditions):
-        return
     indices = [
         i for i, c in enumerate(combatant.conditions)
         if c.condition_type == ConditionType.CONCENTRATING
     ]
     for i in reversed(indices):
         combatant.conditions.pop(i)
+    spellcaster = getattr(combatant, "spellcaster", None)
+    if spellcaster is not None:
+        spellcaster.concentration_spell = None
