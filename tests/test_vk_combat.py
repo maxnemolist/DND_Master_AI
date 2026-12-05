@@ -680,3 +680,125 @@ class ConcentrationStateRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class SpellDurationTurnTimingTests(unittest.TestCase):
+    def test_existing_conditions_keep_end_of_affected_turn_behavior(self) -> None:
+        from engine.conditions import (
+            ActiveCondition, ConditionType, DurationTickTiming, tick_durations,
+        )
+        condition = ActiveCondition(
+            condition_type=ConditionType.POISONED,
+            duration_rounds=2,
+        )
+        conditions = [condition]
+        tick_durations(conditions)
+        self.assertEqual(conditions[0].duration_rounds, 1)
+        self.assertEqual(
+            conditions[0].duration_timing, DurationTickTiming.END_OF_TURN
+        )
+
+    def test_owner_turn_tick_only_affects_conditions_owned_by_that_caster(self) -> None:
+        from engine.conditions import (
+            ActiveCondition, ConditionType, DurationTickTiming, tick_durations,
+        )
+        first = ActiveCondition(
+            condition_type=ConditionType.POISONED,
+            source="Hold Person",
+            duration_rounds=2,
+            duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+            duration_owner="Mage",
+        )
+        second = ActiveCondition(
+            condition_type=ConditionType.BLINDED,
+            source="Darkness",
+            duration_rounds=3,
+            duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+            duration_owner="Other Mage",
+        )
+        conditions = [first, second]
+        tick_durations(
+            conditions,
+            timing=DurationTickTiming.START_OF_OWNER_TURN,
+            owner_name="Mage",
+        )
+        self.assertEqual(conditions[0].duration_rounds, 1)
+        self.assertEqual(conditions[1].duration_rounds, 3)
+
+    def test_spell_condition_duration_expires_at_casters_next_turn(self) -> None:
+        from engine.character import Ability
+        from engine.combat import CombatState, advance_turn, resolve_spell
+        from engine.conditions import ConditionType, DurationTickTiming
+        from engine.spells import (
+            CastingTime, Spell, SpellRange, SpellSchool, SpellcasterState,
+        )
+
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Target", CombatSide.ENEMY)
+        bystander, _ = make_combatant("Bystander", CombatSide.ENEMY)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Test Bind"],
+        )
+        spell = Spell(
+            name="Test Bind",
+            level=0,
+            school=SpellSchool.ENCHANTMENT,
+            casting_time=CastingTime.ACTION,
+            spell_range=SpellRange.FEET_30,
+            duration_rounds=1,
+            condition_applied=ConditionType.RESTRAINED.value,
+        )
+        resolve_spell(caster, spell, target)
+        applied = next(
+            c for c in target.conditions
+            if c.condition_type == ConditionType.RESTRAINED
+        )
+        self.assertEqual(applied.duration_timing, DurationTickTiming.START_OF_OWNER_TURN)
+        self.assertEqual(applied.duration_owner, "Mage")
+
+        state = CombatState(
+            combatants=[caster, target, bystander],
+            current_turn_index=0,
+            round_number=1,
+        )
+        advance_turn(state)  # Target's turn: effect must still be active.
+        self.assertTrue(any(
+            c.condition_type == ConditionType.RESTRAINED for c in target.conditions
+        ))
+        advance_turn(state)  # Bystander's turn: still active.
+        self.assertTrue(any(
+            c.condition_type == ConditionType.RESTRAINED for c in target.conditions
+        ))
+        advance_turn(state)  # Mage's next turn: one round elapsed; effect expires.
+        self.assertFalse(any(
+            c.condition_type == ConditionType.RESTRAINED for c in target.conditions
+        ))
+
+    def test_owner_duration_ticks_even_when_owner_is_downed(self) -> None:
+        from engine.combat import CombatState, advance_turn
+        from engine.conditions import (
+            ActiveCondition, ConditionType, DurationTickTiming,
+        )
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Target", CombatSide.ENEMY)
+        caster.character.hp = 0
+        caster.conditions.append(ActiveCondition(
+            condition_type=ConditionType.UNCONSCIOUS, source="test"
+        ))
+        target.conditions.append(ActiveCondition(
+            condition_type=ConditionType.RESTRAINED,
+            duration_rounds=1,
+            duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+            duration_owner="Mage",
+        ))
+        state = CombatState(
+            combatants=[caster, target],
+            current_turn_index=1,
+            round_number=1,
+        )
+        advance_turn(state)
+        self.assertFalse(any(
+            c.condition_type == ConditionType.RESTRAINED for c in target.conditions
+        ))
