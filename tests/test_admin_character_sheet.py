@@ -92,6 +92,54 @@ class CharacterSheetApiTests(unittest.TestCase):
         self.assertEqual(detail["spells"], [])
         json.dumps(detail, ensure_ascii=False)
 
+    def test_detail_reads_abilities_from_nested_dice20_sheet_and_original_export(self):
+        character_id = self.insert_character({
+            "name": "Магнус",
+            "class": "Воин",
+            "dice20_sheet": {
+                "ability_scores": {
+                    "strength": 18,
+                    "dexterity": 12,
+                    "constitution": 16,
+                    "intelligence": 10,
+                    "wisdom": 14,
+                    "charisma": 8,
+                }
+            },
+        })
+
+        detail = get_player_character_detail(character_id)
+
+        self.assertEqual(detail["ability_scores"]["STR"]["score"], 18)
+        self.assertEqual(detail["ability_scores"]["DEX"]["score"], 12)
+        self.assertEqual(detail["ability_scores"]["CON"]["score"], 16)
+        self.assertEqual(detail["ability_scores"]["INT"]["score"], 10)
+        self.assertEqual(detail["ability_scores"]["WIS"]["score"], 14)
+        self.assertEqual(detail["ability_scores"]["CHA"]["score"], 8)
+
+    def test_detail_reads_abilities_from_original_dice20_export(self):
+        character_id = self.insert_character({
+            "name": "Магнус",
+            "dice20_export": {
+                "version": 1,
+                "character": {
+                    "abilityScores": {
+                        "strength": 18,
+                        "dexterity": 12,
+                        "constitution": 16,
+                        "intelligence": 10,
+                        "wisdom": 14,
+                        "charisma": 8,
+                    }
+                },
+            },
+        })
+
+        detail = get_player_character_detail(character_id)
+
+        self.assertEqual(detail["ability_scores"]["STR"]["score"], 18)
+        self.assertEqual(detail["ability_scores"]["CHA"]["score"], 8)
+
     def test_detail_returns_none_for_unknown_or_archived_character(self):
         self.assertIsNone(get_player_character_detail(9999))
 
