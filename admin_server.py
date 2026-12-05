@@ -856,6 +856,546 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "parser_warnings": _display_lines(data.get("parser_warnings")),
     }
 
+
+
+MAX_CHARACTER_JSON_BYTES = 2 * 1024 * 1024
+
+
+def _dice20_name(value: object, fallback: str = "") -> str:
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("label") or value.get("id")
+    return str(value or fallback).strip()
+
+
+def _dice20_int(value: object, fallback: int | None = None) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return fallback
+    match = re.search(r"[+-]?\d+", str(value))
+    if not match:
+        return fallback
+    try:
+        return int(match.group(0))
+    except ValueError:
+        return fallback
+
+
+def _dice20_names(values: object) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    result = []
+    for value in values:
+        name = _dice20_name(value)
+        if name and name not in result:
+            result.append(name)
+    return result
+
+
+_DICE20_SKILL_ABILITIES = {
+    "Атлетика": "strength",
+    "Акробатика": "dexterity",
+    "Ловкость рук": "dexterity",
+    "Скрытность": "dexterity",
+    "Восприятие": "wisdom",
+    "Выживание": "wisdom",
+    "Медицина": "wisdom",
+    "Проницательность": "wisdom",
+    "Уход за животными": "wisdom",
+    "История": "intelligence",
+    "Природа": "intelligence",
+    "Расследование": "intelligence",
+    "Религия": "intelligence",
+    "Магия": "intelligence",
+    "Выступление": "charisma",
+    "Запугивание": "charisma",
+    "Обман": "charisma",
+    "Убеждение": "charisma",
+}
+_DICE20_SAVE_PROFICIENCIES = {
+    "barbarian": {"strength", "constitution"},
+    "bard": {"dexterity", "charisma"},
+    "cleric": {"wisdom", "charisma"},
+    "druid": {"intelligence", "wisdom"},
+    "fighter": {"strength", "constitution"},
+    "monk": {"strength", "dexterity"},
+    "paladin": {"wisdom", "charisma"},
+    "ranger": {"strength", "dexterity"},
+    "rogue": {"dexterity", "intelligence"},
+    "sorcerer": {"constitution", "charisma"},
+    "warlock": {"wisdom", "charisma"},
+    "wizard": {"intelligence", "wisdom"},
+}
+
+
+def normalize_dice20_export(payload: object) -> dict[str, Any]:
+    """Normalize a Dice20 v1 character export while retaining its full source JSON."""
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        raise ValueError("Ожидается JSON-экспорт Dice20 версии 1.")
+    source = payload.get("character")
+    if not isinstance(source, dict):
+        raise ValueError("В JSON нет объекта character.")
+    name = _dice20_name(source.get("name"))
+    if not name or len(name) > 100:
+        raise ValueError("В экспорте Dice20 не найдено корректное имя персонажа.")
+    level = _dice20_int(source.get("level"))
+    if level is None or not 1 <= level <= 20:
+        raise ValueError("Уровень персонажа в Dice20 должен быть от 1 до 20.")
+
+    ability_raw = source.get("abilityScores")
+    if not isinstance(ability_raw, dict):
+        raise ValueError("В экспорте Dice20 не найдены характеристики abilityScores.")
+    ability_keys = {
+        "strength": "strength", "dexterity": "dexterity",
+        "constitution": "constitution", "intelligence": "intelligence",
+        "wisdom": "wisdom", "charisma": "charisma",
+    }
+    ability_scores: dict[str, int] = {}
+    ability_modifiers: dict[str, int] = {}
+    for key in ability_keys:
+        score = _dice20_int(ability_raw.get(key))
+        if score is None or not 1 <= score <= 30:
+            raise ValueError(f"В экспорте Dice20 отсутствует корректная характеристика {key}.")
+        ability_scores[key] = score
+        ability_modifiers[key] = (score - 10) // 2
+
+    runtime = source.get("runtimeState") if isinstance(source.get("runtimeState"), dict) else {}
+    race = _dice20_name(source.get("race"), "Раса не указана")
+    char_class = _dice20_name(source.get("class"), "Класс не указан")
+    subclass = _dice20_name(source.get("subclass"))
+    background = _dice20_name(source.get("background"), "Предыстория не указана")
+    class_id = _dice20_name(source.get("class"), "").casefold()
+    if isinstance(source.get("class"), dict):
+        class_id = str(source["class"].get("id") or "").casefold()
+
+    proficiency = _dice20_int(source.get("proficiencyBonusOverride"))
+    if proficiency is None:
+        proficiency = 2 + (level - 1) // 4
+
+    def proficiency_names(field: str) -> set[str]:
+        return {value.casefold() for value in _dice20_names(source.get(field))}
+
+    proficient_skills = (
+        proficiency_names("skills")
+        | proficiency_names("raceBonusSkills")
+        | proficiency_names("backgroundSkills")
+        | proficiency_names("extraSkills")
+        | proficiency_names("expertise")
+        | proficiency_names("runtimeState")  # harmless for missing/non-list field
+    )
+    expertise = proficiency_names("expertise")
+    extra_skills = _dice20_names(runtime.get("extraSkills"))
+    proficient_skills.update(value.casefold() for value in extra_skills)
+    skills = []
+    skill_values: dict[str, str] = {}
+    for skill, ability in _DICE20_SKILL_ABILITIES.items():
+        prof = skill.casefold() in proficient_skills
+        expert = skill.casefold() in expertise
+        bonus = ability_modifiers[ability] + (proficiency * (2 if expert else 1) if prof else 0)
+        skills.append({
+            "name": skill,
+            "ability": ability,
+            "bonus": bonus,
+            "proficient": prof,
+            "expertise": expert,
+        })
+        if prof:
+            skill_values[skill] = f"{bonus:+d}"
+
+    save_proficiencies = _DICE20_SAVE_PROFICIENCIES.get(class_id, set())
+    extra_saves = {
+        value.casefold()
+        for value in _dice20_names(runtime.get("extraSavingThrows"))
+    }
+    save_names = {
+        "strength": "СИЛ", "dexterity": "ЛОВ", "constitution": "ТЕЛ",
+        "intelligence": "ИНТ", "wisdom": "МДР", "charisma": "ХАР",
+    }
+    saving_throws = {
+        save_names[key]: f"{ability_modifiers[key] + (proficiency if key in save_proficiencies or key in extra_saves else 0):+d}"
+        for key in ability_keys
+    }
+
+    attacks = []
+    combat_weapons = source.get("combatWeapons") if isinstance(source.get("combatWeapons"), list) else []
+    for weapon in combat_weapons[:40]:
+        if not isinstance(weapon, dict):
+            continue
+        weapon_name = _dice20_name(weapon.get("name"))
+        if not weapon_name:
+            continue
+        ability = str(weapon.get("ability") or "strength").casefold()
+        if ability not in ability_modifiers:
+            ability = "strength"
+        prof = bool(weapon.get("proficient"))
+        attack_adjustment = _dice20_int(weapon.get("attackBonus"), 0) or 0
+        attack_bonus = ability_modifiers[ability] + (proficiency if prof else 0) + attack_adjustment
+        damage_dice = str(weapon.get("damageDice") or "").strip()
+        damage_adjustment = _dice20_int(weapon.get("damageBonus"), 0) or 0
+        damage = damage_dice
+        if damage_adjustment:
+            damage += f"{damage_adjustment:+d}"
+        attacks.append({
+            "name": weapon_name,
+            "attack_bonus": attack_bonus,
+            "damage": damage,
+            "damage_type": str(weapon.get("damageType") or ""),
+            "notes": str(weapon.get("properties") or ""),
+            "ability": ability,
+            "proficient": prof,
+        })
+
+    raw_features = source.get("resolvedFeatures") if isinstance(source.get("resolvedFeatures"), list) else []
+    feature_details = []
+    for item in raw_features[:160]:
+        if not isinstance(item, dict):
+            continue
+        feature_level = _dice20_int(item.get("level"), 0) or 0
+        if feature_level > level:
+            continue
+        feature_details.append({
+            "id": str(item.get("id") or ""),
+            "name": _dice20_name(item.get("name"), "Умение"),
+            "level": feature_level,
+            "source": str(item.get("source") or ""),
+            "description": str(item.get("description") or ""),
+            "resource": item.get("resource") if isinstance(item.get("resource"), dict) else None,
+            "activation": _dice20_names(item.get("activation")),
+        })
+
+    runtime_used = runtime.get("usedResources") if isinstance(runtime.get("usedResources"), dict) else {}
+    overrides = runtime.get("classResourceOverrides") if isinstance(runtime.get("classResourceOverrides"), dict) else {}
+    resource_max: dict[str, int] = {}
+    restore_on: dict[str, str] = {}
+    for resource_name, config in overrides.items():
+        if isinstance(config, dict):
+            maximum = _dice20_int(config.get("max"))
+            if maximum is not None:
+                resource_max[str(resource_name)] = maximum
+            if config.get("restoreOn"):
+                restore_on[str(resource_name)] = str(config["restoreOn"])
+
+    subclass_data = source.get("subclass") if isinstance(source.get("subclass"), dict) else {}
+    for level_item in subclass_data.get("levels", []) if isinstance(subclass_data.get("levels"), list) else []:
+        if not isinstance(level_item, dict) or (_dice20_int(level_item.get("level"), 99) or 99) > level:
+            continue
+        for effect in level_item.get("effects", []) if isinstance(level_item.get("effects"), list) else []:
+            counter = effect.get("value", {}).get("counter") if isinstance(effect, dict) and isinstance(effect.get("value"), dict) else None
+            if not isinstance(counter, dict):
+                continue
+            counter_name = str(counter.get("name") or "")
+            maximum_data = counter.get("max") if isinstance(counter.get("max"), dict) else {}
+            by_level = maximum_data.get("byLevel") if isinstance(maximum_data.get("byLevel"), dict) else {}
+            eligible = [
+                (_dice20_int(key, 0) or 0, _dice20_int(value))
+                for key, value in by_level.items()
+            ]
+            eligible = [(at_level, amount) for at_level, amount in eligible if amount is not None and at_level <= level]
+            if counter_name and eligible:
+                resource_max[counter_name] = max(eligible)[1]
+                if counter.get("restoreOn"):
+                    restore_on[counter_name] = str(counter["restoreOn"])
+
+    for feature in feature_details:
+        resource = feature.get("resource") or {}
+        resource_name = str(resource.get("name") or "")
+        if resource_name and isinstance(resource.get("numericMax"), dict):
+            by_level = resource["numericMax"]
+            eligible = [
+                (_dice20_int(k, 0) or 0, _dice20_int(v))
+                for k, v in by_level.items()
+            ]
+            eligible = [(at_level, amount) for at_level, amount in eligible if amount is not None and at_level <= level]
+            if eligible:
+                resource_max[resource_name] = max(eligible)[1]
+                if resource.get("restoreOn"):
+                    restore_on[resource_name] = str(resource["restoreOn"])
+
+    resources = []
+    resource_names = list(dict.fromkeys(
+        [str(k) for k in runtime_used]
+        + [str(k) for k in resource_max]
+    ))
+    for resource_name in resource_names:
+        used = max(0, _dice20_int(runtime_used.get(resource_name), 0) or 0)
+        maximum = resource_max.get(resource_name)
+        current = max(0, maximum - used) if maximum is not None else None
+        resources.append({
+            "name": resource_name,
+            "current": current,
+            "max": maximum,
+            "used": used,
+            "restore_on": restore_on.get(resource_name, ""),
+            "display_as": "pool" if "Кости" in resource_name else "pips",
+        })
+
+    # Extra Attack is a passive action count, not a consumable resource.
+    has_extra_attack = any(feature["name"].casefold() == "дополнительная атака" for feature in feature_details)
+    if has_extra_attack:
+        resources.append({
+            "name": "Дополнительные атаки",
+            "current": 2 if level >= 5 else 1,
+            "max": 2 if level >= 5 else 1,
+            "used": 0,
+            "restore_on": "",
+            "display_as": "attacks",
+        })
+
+    inventory = source.get("inventory") if isinstance(source.get("inventory"), list) else []
+    inventory_items = []
+    for item in inventory[:300]:
+        if not isinstance(item, dict):
+            continue
+        item_name = _dice20_name(item.get("name"))
+        if not item_name:
+            continue
+        inventory_items.append({
+            "id": str(item.get("id") or ""),
+            "name": item_name,
+            "category": str(item.get("category") or "other"),
+            "quantity": max(1, _dice20_int(item.get("quantity"), 1) or 1),
+            "equipped": bool(item.get("equipped")),
+            "weight": _dice20_int(item.get("weight")),
+            "cost": str(item.get("cost") or ""),
+            "damage": str(item.get("damage") or ""),
+            "damage_type": str(item.get("damageType") or ""),
+            "ac_value": _dice20_int(item.get("acValue")),
+            "properties": _dice20_names(item.get("properties")),
+        })
+
+    languages = [
+        _dice20_name(item)
+        for item in (source.get("languages") if isinstance(source.get("languages"), list) else [])
+        if _dice20_name(item)
+    ]
+    creatures = []
+    for item in source.get("creatures", []) if isinstance(source.get("creatures"), list) else []:
+        if not isinstance(item, dict):
+            continue
+        creatures.append({
+            "name": _dice20_name(item.get("name"), "Существо"),
+            "kind": str(item.get("kind") or ""),
+            "active": bool(item.get("active")),
+            "current_hp": _dice20_int(item.get("currentHP"), _dice20_int(item.get("tempHP"), 0)),
+            "profile": item.get("profile") if isinstance(item.get("profile"), dict) else {},
+        })
+
+    spells: list[str] = []
+    for spell_field in ("knownSpells", "preparedSpells"):
+        raw_spells = source.get(spell_field)
+        if isinstance(raw_spells, dict):
+            for key, value in raw_spells.items():
+                if isinstance(value, list):
+                    for spell in value:
+                        spell_name = _dice20_name(spell)
+                        if spell_name and spell_name not in spells:
+                            spells.append(spell_name)
+                elif isinstance(value, dict):
+                    spell_name = _dice20_name(value)
+                    if spell_name and spell_name not in spells:
+                        spells.append(spell_name)
+                elif isinstance(value, str) and value.strip() and value not in spells:
+                    spells.append(value.strip())
+        elif isinstance(raw_spells, list):
+            for spell in raw_spells:
+                spell_name = _dice20_name(spell)
+                if spell_name and spell_name not in spells:
+                    spells.append(spell_name)
+
+    currency = source.get("currency") if isinstance(source.get("currency"), dict) else {}
+    portrait_url = str(source.get("portraitUrl") or "").strip()
+    if not portrait_url.startswith(("https://", "http://")):
+        portrait_url = ""
+
+    current_hp = _dice20_int(runtime.get("currentHP"))
+    maximum_hp = _dice20_int(runtime.get("maxHP"))
+    armor_class = _dice20_int(runtime.get("ac"))
+    if armor_class is None:
+        armor_class = _dice20_int(source.get("acOverride"))
+    speed = _dice20_int(runtime.get("speed"))
+    if speed is None:
+        speed = _dice20_int(source.get("speedOverride"))
+    initiative = _dice20_int(source.get("initiativeOverride"))
+    if initiative is None:
+        initiative = ability_modifiers["dexterity"]
+
+    feat_names = [
+        item["name"] for item in feature_details
+        if item["source"].casefold() == "черта"
+    ]
+    racial_features = [
+        f"{item['name']} — {item['description']}".strip(" —")
+        for item in feature_details
+        if item["id"].startswith("custom-race") or item["source"].casefold() == race.casefold()
+    ]
+    class_features = [
+        f"{item['name']} — {item['description']}".strip(" —")
+        for item in feature_details
+        if item not in [] and item not in []
+        and item["source"].casefold() not in {"черта", race.casefold()}
+        and not item["id"].startswith("custom-race")
+    ]
+
+    return {
+        "name": name,
+        "race": race,
+        "class": char_class,
+        "class_id": class_id,
+        "subclass": subclass,
+        "background": background,
+        "level": level,
+        "ruleset": str(source.get("ruleset") or "2024"),
+        "experience": _dice20_int(source.get("experience")),
+        "ability_scores": ability_scores,
+        "ability_modifiers": ability_modifiers,
+        "proficiency_bonus": proficiency,
+        "initiative": initiative,
+        "speed": speed,
+        "current_hp": current_hp,
+        "max_hp": maximum_hp,
+        "temp_hp": _dice20_int(runtime.get("tempHP"), 0) or 0,
+        "armor_class": armor_class,
+        "skills": skills,
+        "skill_proficiencies": sorted(proficient_skills),
+        "expertise": sorted(expertise),
+        "saving_throws": saving_throws,
+        "attacks": attacks,
+        "inventory": inventory_items,
+        "equipment_lines": [
+            item["name"] + (f" ×{item['quantity']}" if item["quantity"] > 1 else "")
+            + (" · надето" if item["equipped"] else "")
+            + (f" · {item['damage']}" if item["damage"] else "")
+            for item in inventory_items
+        ],
+        "languages": languages,
+        "currency": {
+            "gold": _dice20_int(currency.get("gold"), 0) or 0,
+            "silver": _dice20_int(currency.get("silver"), 0) or 0,
+            "copper": _dice20_int(currency.get("copper"), 0) or 0,
+            "platinum": _dice20_int(currency.get("platinum"), 0) or 0,
+        },
+        "resources": resources,
+        "features": class_features,
+        "racial_traits": racial_features,
+        "feats": feat_names,
+        "feature_details": feature_details,
+        "spells": spells,
+        "creatures": creatures,
+        "portrait_url": portrait_url,
+        "portrait_crop": source.get("portraitCrop") if isinstance(source.get("portraitCrop"), dict) else None,
+        "biography": str(source.get("biography") or ""),
+        "notes": str(source.get("notes") or ""),
+        "spell_slots": runtime.get("spellSlots") if isinstance(runtime.get("spellSlots"), list) else [],
+        "used_slots": runtime.get("usedSlots") if isinstance(runtime.get("usedSlots"), list) else [],
+        "hit_dice_used": runtime.get("hitDiceUsedPerClass") if isinstance(runtime.get("hitDiceUsedPerClass"), dict) else {},
+        "death_saves": runtime.get("deathSaves") if isinstance(runtime.get("deathSaves"), dict) else {},
+        "weapon_masteries": _dice20_names(source.get("weaponMasteries")),
+        "has_shield": bool(source.get("hasShield")),
+        "level_history": payload.get("levelHistory") if isinstance(payload.get("levelHistory"), list) else [],
+    }
+
+
+def import_dice20_character(character_id: int, payload: object) -> dict[str, Any]:
+    """Merge a Dice20 JSON export into the selected existing VK character row."""
+    normalized = normalize_dice20_export(payload)
+    path = Path(characters.DB_PATH)
+    if not path.exists():
+        raise ValueError("Файл campaign.db не найден.")
+    with sqlite3.connect(path) as db:
+        row = db.execute(
+            "SELECT vk_user_id, data FROM characters WHERE id=? AND active=1",
+            (character_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Выбранная карточка персонажа не найдена или архивирована.")
+        vk_user_id, raw = row
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Существующая карточка повреждена и не может быть обновлена.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Существующая карточка имеет неверный формат.")
+
+        # Keep the original PDF fields, VK ownership and any notes unknown to Dice20.
+        data.update({
+            "name": normalized["name"],
+            "race": normalized["race"],
+            "class": normalized["class"],
+            "subclass": normalized["subclass"],
+            "background": normalized["background"],
+            "level": str(normalized["level"]),
+            "ruleset": normalized["ruleset"],
+            "experience": str(normalized["experience"]) if normalized["experience"] is not None else data.get("experience", ""),
+            "strength": str(normalized["ability_scores"]["strength"]),
+            "dexterity": str(normalized["ability_scores"]["dexterity"]),
+            "constitution": str(normalized["ability_scores"]["constitution"]),
+            "intelligence": str(normalized["ability_scores"]["intelligence"]),
+            "wisdom": str(normalized["ability_scores"]["wisdom"]),
+            "charisma": str(normalized["ability_scores"]["charisma"]),
+            "armor_class": str(normalized["armor_class"]) if normalized["armor_class"] is not None else data.get("armor_class", ""),
+            "initiative": f"{normalized['initiative']:+d}" if normalized["initiative"] is not None else "",
+            "speed": str(normalized["speed"]) if normalized["speed"] is not None else "",
+            "proficiency_bonus": f"+{normalized['proficiency_bonus']}",
+            "passive_perception": str(normalized["ability_modifiers"]["wisdom"] + normalized["proficiency_bonus"] + 10),
+            "skills": {item["name"]: f"{item['bonus']:+d}" for item in normalized["skills"]},
+            "saving_throws": normalized["saving_throws"],
+            "attacks": normalized["attacks"],
+            "features": normalized["features"],
+            "racial_traits": normalized["racial_traits"],
+            "feats": normalized["feats"],
+            "equipment": normalized["equipment_lines"],
+            "languages": normalized["languages"],
+            "spells": normalized["spells"],
+            "resources": normalized["resources"],
+            "portrait_url": normalized["portrait_url"],
+            "biography": normalized["biography"],
+            "dice20_sheet": normalized,
+            "dice20_export": payload,
+        })
+        if normalized["current_hp"] is not None:
+            data["hp"] = str(normalized["current_hp"])
+        if normalized["max_hp"] is not None:
+            data["max_hp"] = str(normalized["max_hp"])
+        state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
+        state = dict(state)
+        if normalized["current_hp"] is not None:
+            state["current_hp"] = normalized["current_hp"]
+        if normalized["max_hp"] is not None:
+            state["max_hp"] = normalized["max_hp"]
+        state["temp_hp"] = normalized["temp_hp"]
+        state["gold"] = normalized["currency"]["gold"]
+        state["currency"] = normalized["currency"]
+        state["resources"] = normalized["resources"]
+        state["spell_slots"] = normalized["spell_slots"]
+        state["used_slots"] = normalized["used_slots"]
+        state["death_saves"] = normalized["death_saves"]
+        state["hit_dice_used"] = normalized["hit_dice_used"]
+        if not isinstance(state.get("extra_inventory"), list):
+            state["extra_inventory"] = []
+        data["game_state"] = state
+        data["dice20_imported_at"] = str(payload.get("exportedAt") or "")
+        db.execute(
+            "UPDATE characters SET name=?, data=? WHERE id=? AND vk_user_id=?",
+            (
+                normalized["name"],
+                json.dumps(data, ensure_ascii=False),
+                character_id,
+                vk_user_id,
+            ),
+        )
+        db.commit()
+
+    return {
+        "id": character_id,
+        "vk_user_id": vk_user_id,
+        "name": normalized["name"],
+        "level": normalized["level"],
+        "class": normalized["class"],
+        "race": normalized["race"],
+        "inventory_count": len(normalized["inventory"]),
+        "feature_count": len(normalized["feature_details"]),
+        "resources_count": len(normalized["resources"]),
+        "preserved_pdf_fields": True,
+    }
+
 def _try_int(value: object) -> int:
     try:
         match = re.search(r"[+-]?\d+", str(value))
