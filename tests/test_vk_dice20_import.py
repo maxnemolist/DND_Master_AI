@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import patch, MagicMock
 
+from app import characters
 from main import (
     build_dice20_character,
     dice20_preview,
