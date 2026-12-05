@@ -802,3 +802,101 @@ class SpellDurationTurnTimingTests(unittest.TestCase):
         self.assertFalse(any(
             c.condition_type == ConditionType.RESTRAINED for c in target.conditions
         ))
+
+
+
+class VKCombatSpellCastingTests(unittest.TestCase):
+    def _spell_state(self):
+        from engine.character import Ability
+        from engine.spells import SpellcasterState
+        return SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Magic Missile", "Cure Wounds", "Fire Bolt"],
+            spell_slots_max={1: 2, 2: 1},
+            spell_slots_remaining={1: 2, 2: 1},
+        )
+
+    def test_russian_spell_name_aliases_resolve_to_catalog_entries(self) -> None:
+        self.assertEqual(vk_combat._canonical_spell_name("Волшебная стрела"), "Magic Missile")
+        self.assertEqual(vk_combat._canonical_spell_name("Огненный снаряд"), "Fire Bolt")
+
+    def test_vk_spell_cast_spends_slot_action_and_applies_damage(self) -> None:
+        from engine.combat import CombatState
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        caster.spellcaster = self._spell_state()
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state)
+        service = SimpleNamespace(db_factory=None)
+        with patch.object(vk_combat, "_combat_state", return_value=(service, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=caster
+        ), patch.object(vk_combat, "_get_pending", return_value=None), patch.object(
+            vk_combat, "_finish_player_turn", return_value="turn finished"
+        ), patch("engine.combat.roll", return_value=SimpleNamespace(total=7)):
+            result = vk_combat.cast_combat_spell(1, 2, "Волшебная стрела", "Goblin")
+        self.assertEqual(result, "turn finished")
+        self.assertEqual(target.character.hp, 10)
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[1], 1)
+        self.assertTrue(caster.action_budget.action_used)
+
+    def test_bonus_action_spell_spends_bonus_action_not_action(self) -> None:
+        from engine.combat import CombatState
+        from engine.character import Ability
+        from engine.spells import SpellcasterState
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Ally", CombatSide.PLAYER)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Healing Word"],
+            spell_slots_max={1: 2},
+            spell_slots_remaining={1: 2},
+        )
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state)
+        service = SimpleNamespace(db_factory=None)
+        target.character.hp = 5
+        with patch.object(vk_combat, "_combat_state", return_value=(service, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=caster
+        ), patch.object(vk_combat, "_get_pending", return_value=None), patch.object(
+            vk_combat, "_finish_player_turn", return_value="turn finished"
+        ), patch("engine.combat.roll", return_value=SimpleNamespace(total=4)):
+            vk_combat.cast_combat_spell(1, 2, "Healing Word", "Ally")
+        self.assertEqual(target.character.hp, 9)
+        self.assertFalse(caster.action_budget.action_used)
+        self.assertTrue(caster.action_budget.bonus_action_used)
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[1], 1)
+
+    def test_unsupported_attack_roll_spell_is_not_auto_hit(self) -> None:
+        from engine.combat import CombatState
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        target, _ = make_combatant("Goblin", CombatSide.ENEMY)
+        caster.spellcaster = self._spell_state()
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=caster
+        ), patch.object(vk_combat, "_get_pending", return_value=None):
+            with self.assertRaisesRegex(ValueError, "не подключено"):
+                vk_combat.cast_combat_spell(1, 2, "Fire Bolt", "Goblin")
+        self.assertEqual(target.character.hp, 20)
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[1], 2)
+        self.assertFalse(caster.action_budget.action_used)
+
+    def test_spell_list_marks_catalog_entries_without_mechanics(self) -> None:
+        from engine.combat import CombatState
+        from engine.character import Ability
+        from engine.spells import SpellcasterState
+        caster, _ = make_combatant("Mage", CombatSide.PLAYER)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Fire Bolt", "Shield"],
+            spell_slots_remaining={1: 1},
+        )
+        state = CombatState(combatants=[caster], current_turn_index=0)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=caster
+        ):
+            text = vk_combat.list_known_combat_spells(1, 2)
+        self.assertIn("Fire Bolt", text)
+        self.assertIn("не подключена", text)
+        self.assertIn("Shield", text)
