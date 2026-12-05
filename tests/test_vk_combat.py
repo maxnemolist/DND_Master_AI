@@ -285,7 +285,7 @@ class DownedDamageRegressionTests(unittest.TestCase):
         self.assertEqual(hero.character.hp, 0)
         self.assertEqual(hero.death_saves.failures, 3)
 
-    def test_large_hit_against_already_downed_player_is_one_failure(self) -> None:
+    def test_nonmassive_hit_against_already_downed_player_adds_one_failure(self) -> None:
         from engine.combat import DeathSaves, apply_damage
         from engine.conditions import ActiveCondition, ConditionType
 
@@ -296,10 +296,29 @@ class DownedDamageRegressionTests(unittest.TestCase):
             condition_type=ConditionType.UNCONSCIOUS, source="test"
         ))
 
-        apply_damage(hero, hero.character.max_hp * 10)
+        apply_damage(hero, hero.character.max_hp - 1)
 
         self.assertTrue(hero.is_alive)
         self.assertEqual(hero.death_saves.failures, 1)
+
+    def test_damage_equal_to_or_above_max_hp_kills_already_downed_player(self) -> None:
+        from engine.combat import DeathSaves, apply_damage
+        from engine.conditions import ActiveCondition, ConditionType
+
+        for extra_damage in (0, 5):
+            with self.subTest(extra_damage=extra_damage):
+                hero, _ = make_combatant("Hero", CombatSide.PLAYER)
+                hero.character.hp = 0
+                hero.death_saves = DeathSaves(successes=1, failures=0)
+                hero.conditions.append(ActiveCondition(
+                    condition_type=ConditionType.UNCONSCIOUS, source="test"
+                ))
+
+                apply_damage(hero, hero.character.max_hp + extra_damage)
+
+                self.assertFalse(hero.is_alive)
+                self.assertEqual(hero.character.hp, 0)
+                self.assertEqual(hero.death_saves.failures, 3)
 
 
 

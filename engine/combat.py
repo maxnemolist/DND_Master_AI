@@ -1211,9 +1211,14 @@ def apply_damage(
         and combatant.is_alive
     )
 
-    # A hit against a character already at 0 HP causes a failed death save.
-    # Do not reset the accumulated death saves on every subsequent hit.
+    # Damage to a character already at 0 HP causes a failed death save.
+    # If the damage equals or exceeds the character's HP maximum, it kills
+    # them outright. Otherwise, a critical hit causes two failures.
     if was_downed:
+        if damage >= combatant.character.max_hp:
+            combatant.death_saves.failures = 3
+            combatant.is_alive = False
+            return combatant
         failures = 2 if critical else 1
         combatant.death_saves.failures = min(
             3, combatant.death_saves.failures + failures
