@@ -293,8 +293,8 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertEqual(detail["ability_scores"]["STR"]["modifier"], 4)
         self.assertEqual(skills["Атлетика"]["bonus"], 7)
         self.assertEqual(detail["attacks"][0]["attack_bonus"], 7)
-        self.assertEqual(detail["initiative"], 2)
-        self.assertEqual(detail["passive_perception"], 13)
+        self.assertEqual(detail["initiative"], "+2")
+        self.assertEqual(detail["passive_perception"], "13")
 
     def test_rejects_non_dice20_and_incomplete_character_exports(self):
         with self.assertRaises(ValueError):
