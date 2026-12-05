@@ -393,7 +393,15 @@ function renderSheetSection(){
    ['Бонус мастерства',modText(c.proficiency_bonus)],['Инициатива',modText(c.initiative)],['Скорость',displayValue(c.speed)],['Пассивное восприятие',displayValue(c.passive_perception)],['Кости хитов',displayValue(c.hit_dice)],['КД',displayValue(c.ac)]
   ].map(([k,v])=>'<article class="sheet-card"><h4>'+k+'</h4><div class="sheet-card-value">'+escapeHtml(v)+'</div></article>').join('')+'</div>';
  }else if(selectedCharacterTab==='notes'){
-  root.innerHTML='<h3>Заметки</h3>'+((c.notes||[]).length?'<div class="sheet-list">'+c.notes.map(x=>'<div class="sheet-card"><p>'+escapeHtml(x)+'</p></div>').join('')+'</div>':listEmpty('Заметок в карточке пока нет.'));
+  const history=(c.level_history||[]).map(item=>{
+   const level=displayValue(item.totalLevel||item.level||item.classLevel);
+   const className=typeof item.class==='object'?(item.class.name||item.class.id):item.class;
+   const increase=item.abilityIncreases&&Object.keys(item.abilityIncreases).length
+    ? ' · характеристики: '+Object.entries(item.abilityIncreases).map(([k,v])=>k+' '+(Number(v)>0?'+':'')+v).join(', ')
+    : '';
+   return '<div class="sheet-row"><span>Уровень '+escapeHtml(level)+(className?' · '+escapeHtml(className):'')+escapeHtml(increase)+'</span><strong>↗</strong></div>';
+  }).join('');
+  root.innerHTML='<h3>Заметки</h3>'+((c.notes||[]).length?'<div class="sheet-list">'+c.notes.map(x=>'<div class="sheet-card"><p>'+escapeHtml(x)+'</p></div>').join('')+'</div>':listEmpty('Заметок в карточке пока нет.'))+'<h3 style="margin-top:18px">История развития</h3>'+(history?'<div class="sheet-list">'+history+'</div>':listEmpty('История уровней не включена в экспорт.'));
  }else if(selectedCharacterTab==='bio'){
   const bio=(c.biography||[]).map(x=>'<div class="sheet-card"><p>'+escapeHtml(x)+'</p></div>').join('');
   root.innerHTML='<h3>Биография</h3><div class="sheet-card-grid"><article class="sheet-card"><h4>Предыстория</h4><p>'+escapeHtml(c.background)+'</p></article><article class="sheet-card"><h4>Мировоззрение</h4><p>'+escapeHtml(c.alignment||'Не указано')+'</p></article></div><h3 style="margin-top:18px">История персонажа</h3>'+(bio||listEmpty('Биография не была извлечена из листа.'));
@@ -904,6 +912,7 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "inventory_items": (data.get("dice20_sheet") or {}).get("inventory", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "feature_details": (data.get("dice20_sheet") or {}).get("feature_details", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "creatures": (data.get("dice20_sheet") or {}).get("creatures", []) if isinstance(data.get("dice20_sheet"), dict) else [],
+        "level_history": (data.get("dice20_sheet") or {}).get("level_history", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "spell_slots": (data.get("dice20_sheet") or {}).get("spell_slots", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "weapon_masteries": (data.get("dice20_sheet") or {}).get("weapon_masteries", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "ruleset": (data.get("dice20_sheet") or {}).get("ruleset", "") if isinstance(data.get("dice20_sheet"), dict) else "",
@@ -1258,6 +1267,12 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
                     spells.append(spell_name)
 
     currency = source.get("currency") if isinstance(source.get("currency"), dict) else {}
+    biography = str(source.get("biography") or "")
+    alignment_match = re.search(
+        r"(?im)^#{0,6}\\s*мировоззрение\\s*\\n+([^\\n#]+)",
+        biography,
+    )
+    alignment = alignment_match.group(1).strip() if alignment_match else ""
     portrait_url = str(source.get("portraitUrl") or "").strip()
     if not portrait_url.startswith(("https://", "http://")):
         portrait_url = ""
@@ -1342,7 +1357,8 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
         "creatures": creatures,
         "portrait_url": portrait_url,
         "portrait_crop": source.get("portraitCrop") if isinstance(source.get("portraitCrop"), dict) else None,
-        "biography": str(source.get("biography") or ""),
+        "alignment": alignment,
+        "biography": biography,
         "notes": str(source.get("notes") or ""),
         "spell_slots": runtime.get("spellSlots") if isinstance(runtime.get("spellSlots"), list) else [],
         "used_slots": runtime.get("usedSlots") if isinstance(runtime.get("usedSlots"), list) else [],
@@ -1470,6 +1486,7 @@ def import_dice20_character(character_id: int, payload: object) -> dict[str, Any
             "class": normalized["class"],
             "subclass": normalized["subclass"],
             "background": normalized["background"],
+            "alignment": normalized["alignment"],
             "level": str(normalized["level"]),
             "ruleset": normalized["ruleset"],
             "experience": str(normalized["experience"]) if normalized["experience"] is not None else data.get("experience", ""),
