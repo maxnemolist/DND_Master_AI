@@ -50,7 +50,7 @@ from engine.combat_trigger import (
     CombatTriggerKind,
     InitiativeSide,
 )
-from engine.conditions import ActiveCondition, ConditionType
+from engine.conditions import ActiveCondition, ConditionType, is_incapacitated
 from engine.dice import parse_dice
 from engine.inventory import (
     ITEM_CATALOG,
@@ -843,6 +843,7 @@ def _spell_is_supported_in_vk(spell) -> bool:
 def list_known_combat_spells(peer_id: int, user_id: int) -> str:
     _, _, state = _combat_state(peer_id)
     caster = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(caster)
     if caster.spellcaster is None:
         raise ValueError(f"{caster.name} не может накладывать заклинания.")
     known = []
@@ -1008,9 +1009,18 @@ def cast_combat_spell(
     return _finish_player_turn(peer_id, service, session, summary)
 
 
+def _require_action_capable(combatant) -> None:
+    """Reject actions that the D&D incapacitation rules prohibit."""
+    if combatant.character.hp <= 0 or is_incapacitated(combatant.conditions):
+        raise ValueError(
+            f"{combatant.name} не может совершать действия: персонаж недееспособен."
+        )
+
+
 def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: str | None = None) -> str:
     _, session, state = _combat_state(peer_id)
     attacker = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(attacker)
     pending = _get_pending(peer_id)
     if pending is not None:
         if pending[0] == int(user_id):
@@ -1070,6 +1080,7 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     service, session, state = _combat_state(peer_id)
     payload = pending[2]
     attacker = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(attacker)
     if attacker.name != payload["attacker"]:
         raise ValueError("Активный участник боя изменился. Начни действие заново.")
     defender = next(c for c in state.combatants if c.name == payload["target"])
@@ -1121,6 +1132,7 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     service, session, state = _combat_state(peer_id)
     payload = pending[2]
     attacker = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(attacker)
     defender = next(
         (c for c in state.combatants if c.name == payload["target"]),
         None,
@@ -1161,6 +1173,7 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
 def defend(peer_id: int, user_id: int) -> str:
     service, session, state = _combat_state(peer_id)
     actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
     if actor.action_budget.action_used:
         raise ValueError("Действие уже потрачено в этом ходу.")
     from engine.conditions import apply_condition
