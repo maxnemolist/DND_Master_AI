@@ -21,6 +21,7 @@ from main import (
     is_payment_intent,
     parse_bounded_int,
     resolve_skill_check,
+    handle_roll_command,
     make_digital_roll_keyboard,
     digital_roll_kind_from_message,
     handle_digital_roll_command,
@@ -145,6 +146,40 @@ class DigitalDiceButtonTests(unittest.TestCase):
         dice.assert_not_called()
         handle_roll.assert_not_called()
         self.assertIn("предыдущей проверке", send.call_args.args[1])
+
+    def test_physical_roll_resolves_pending_saving_throw_with_sheet_bonus(self):
+        active = {"id": 7, "name": "Магнус"}
+        with (
+            patch("main.characters.get_active_character", return_value=active),
+            patch("main.get_pending_check", return_value=(
+                "save:strength", 15, 7, "Спасбросок, назначенный мастером"
+            )),
+            patch("main.characters.get_saving_throw_bonus", return_value=4),
+            patch("main.resolve_skill_check", return_value=(18, True)) as resolve,
+            patch("main.clear_pending_check") as clear,
+            patch("main.ask_master", return_value="Ты удерживаешься на ногах."),
+            patch("main.save_history"),
+            patch("main.send_message") as send,
+        ):
+            handle_roll_command(100, 200, "/бросок 14")
+
+        resolve.assert_called_once_with(14, 4, 15)
+        clear.assert_called_once_with(100, 200)
+        self.assertIn("Спасбросок Силы", send.call_args_list[0].args[1])
+
+    def test_manual_saving_throw_command_is_accepted(self):
+        active = {"id": 7, "name": "Магнус"}
+        with (
+            patch("main.characters.get_active_character", return_value=active),
+            patch("main.characters.get_saving_throw_bonus", return_value=2),
+            patch("main.resolve_skill_check", return_value=(10, False)) as resolve,
+            patch("main.send_message") as send,
+        ):
+            handle_roll_command(100, 200, "/бросок спасбросок силы 8 15")
+
+        resolve.assert_called_once_with(8, 2, 15)
+        self.assertIn("Спасбросок Силы", send.call_args.args[1])
+
 
     def test_digital_saving_throw_roll_uses_the_pending_check(self):
         pending = ("save:strength", 15, 7, "Спасбросок, назначенный мастером")
