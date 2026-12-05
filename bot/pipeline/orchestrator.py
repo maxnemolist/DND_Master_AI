@@ -299,11 +299,17 @@ class PipelineRunner:
         # interpreter only as contextual data.
         vk_context = getattr(self.session, "vk_context", "") if self.session is not None else ""
         actor_context = getattr(self.session, "vk_actor_context", "") if self.session is not None else ""
+        history_context = getattr(self.session, "vk_history_context", "") if self.session is not None else ""
         extra_context = "\n\n".join(part for part in (vk_context, actor_context) if part)
         if extra_context:
             scene.location_description = "\n\n".join(
                 part for part in (scene.location_description, extra_context) if part
             )
+        # Keep the dialogue log distinct from the physical scene snapshot.
+        # The interpreter may use it for pronouns/follow-ups, but current
+        # exits, NPCs and objects above remain the authoritative live state.
+        if isinstance(history_context, str):
+            scene.recent_history = history_context
 
         await self._emit(progress_callback, PipelinePhase.INTERPRETING)
         from bot.pipeline import interpret
