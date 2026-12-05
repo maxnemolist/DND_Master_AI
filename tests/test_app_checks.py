@@ -31,6 +31,19 @@ class RussianSkillCheckTests(unittest.TestCase):
         self.assertIsNotNone(check)
         self.assertEqual(check.skill_key, "восприятие")
 
+    def test_detects_perception_when_player_says_look_what_is_there(self) -> None:
+        check = infer_skill_check("Я смотрю, что там")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.skill_key, "восприятие")
+
+    def test_explicit_roll_request_for_perception_is_a_skill_check(self) -> None:
+        check = infer_skill_check("Я кидаю на восприятие")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.skill_key, "восприятие")
+
+    def test_negated_explicit_roll_request_is_not_a_skill_check(self) -> None:
+        self.assertIsNone(infer_skill_check("Я не кидаю на восприятие"))
+
     def test_detects_athletics(self) -> None:
         check = infer_skill_check("Я перепрыгиваю через пропасть")
         self.assertIsNotNone(check)
