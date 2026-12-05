@@ -67,6 +67,31 @@ python -m unittest discover -s tests -v
 
 GitHub Actions runs the same compile and regression checks on pushes and pull requests to `main`.
 
+## Stateful exploration and world objects
+
+Newly generated locations can define persistent doors, levers and mechanisms in
+the existing `Location.state_flags` field. The VK/RealmAI pipeline now:
+
+- shows the current state of registered interactive objects and blocked routes;
+- blocks movement through a linked closed or locked door;
+- opens or closes an unlocked door through an explicit interaction;
+- requires the specifically linked key for a locked door;
+- lets a lever or mechanism activate once and unlock its linked route;
+- checkpoints the changed location through the existing RealmAI persistence path.
+
+No new database table or schema migration is required: state is stored in
+`data/realmai.db` alongside the location. Keys explicitly added through
+`/персонаж предмет добавить НАЗВАНИЕ` are made available to this interaction
+logic.
+
+This behavior is applied to locations generated with the updated world
+generator. Locations already stored in an existing campaign are not
+automatically re-written or populated with new doors; they keep their existing
+facts until a new location is generated or its state is deliberately edited.
+Free-form lockpicking, forcing/breaking doors with an ability check, and
+arbitrary puzzle-state inference are not yet automated: the engine only changes
+state when a declared mechanism has a supported interaction.
+
 ## Model configuration
 
 The default AI provider is local Ollama (`http://localhost:11434`) and the default model is `qwen3.5:4b`. The control panel supports Ollama, VEGA and a reserved generic OpenAI-compatible provider slot. VEGA uses `https://api.vega.chat/api/v1`; its catalogue is loaded from `GET /models` and chat requests use `POST /chat/completions`. Add `VEGA_API_KEY` through the local panel or directly to the local `.env`; the key is never written to Git or returned to the browser. The selected provider/model in `data/ai_provider.json` takes precedence over legacy per-role model environment variables. Ollama remains available as a local option.
