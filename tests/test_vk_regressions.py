@@ -68,6 +68,7 @@ class DigitalDiceButtonTests(unittest.TestCase):
         self.assertIn("❤️ Состояние", labels)
         self.assertIn("⚔️ Бой", labels)
         self.assertIn("❔ Помощь", labels)
+        self.assertIn("🗑 Удалить персонажа", labels)
         self.assertFalse(any(label.startswith("🎲 Автобросок") for label in labels))
 
     def test_navigation_button_payload_and_label_fallback(self):
@@ -82,6 +83,10 @@ class DigitalDiceButtonTests(unittest.TestCase):
         self.assertEqual(
             menu_command_from_message({"text": "📋 Карточка"}),
             "/персонаж карточка",
+        )
+        self.assertEqual(
+            menu_command_from_message({"text": "🗑 Удалить персонажа"}),
+            "/персонаж удалить",
         )
         self.assertIsNone(
             menu_command_from_message({
@@ -401,6 +406,29 @@ class CommandParsingTests(unittest.TestCase):
         adjust.assert_not_called()
         self.assertIn("бот-мастер", send.call_args.args[1])
 
+
+class CharacterDeleteCommandTests(unittest.TestCase):
+    def test_delete_menu_lists_owned_characters_before_selecting_id(self):
+        with (
+            patch("main.characters.list_characters", return_value=[
+                (3, "Магнус"),
+                (8, "Никиква"),
+            ]),
+            patch("main.send_message") as send,
+        ):
+            handle_character_command(100, 200, "/персонаж удалить")
+        message = send.call_args.args[1]
+        self.assertIn("ID 3 — Магнус", message)
+        self.assertIn("ID 8 — Никиква", message)
+        self.assertIn("/персонаж удалить ID", message)
+
+    def test_delete_menu_reports_when_user_has_no_characters(self):
+        with (
+            patch("main.characters.list_characters", return_value=[]),
+            patch("main.send_message") as send,
+        ):
+            handle_character_command(100, 200, "/персонаж удалить")
+        self.assertIn("нет активных персонажей", send.call_args.args[1])
 
 class PaymentIntentTests(unittest.TestCase):
     def test_passing_a_note_is_not_a_payment(self):
