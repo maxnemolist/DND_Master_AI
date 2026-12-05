@@ -97,12 +97,12 @@ class ActionBudget(BaseModel):
     """Per-turn 5e action economy budget for a combatant.
 
     Tracks the Move + Action + Bonus Action pools for the active turn and
-    the per-round Reaction slot. ``consume_*`` helpers are the canonical
-    way to spend a slot — they raise ``ValueError`` if the slot is
-    already used or if movement is insufficient. ``reset_for_new_turn``
-    refills the Move/Action/Bonus pools without touching the Reaction
-    slot (which lives across turns and is reset at round boundaries by
-    :func:`advance_turn`).
+    whether the Reaction has been used since the combatant's previous turn.
+    ``consume_*`` helpers are the canonical way to spend a slot — they raise
+    ``ValueError`` if the slot is already used or if movement is insufficient.
+    ``reset_for_new_turn`` refills the Move/Action/Bonus pools;
+    ``advance_turn`` separately refreshes the Reaction when this combatant's
+    next turn begins.
     """
 
     movement_remaining_feet: int = Field(default=30, ge=0)
@@ -422,9 +422,10 @@ def advance_turn(state: CombatState) -> CombatState:
     actions for any living boss (task 53), walks forward to the next
     alive-and-not-fled combatant, increments ``round_number`` at the
     wrap, resets the incoming combatant's action budget (refilling
-    legendary points too if the incoming combatant is a boss), refills
-    reactions on round wrap, and sets ``is_active=False`` / ``end_reason``
-    via :func:`check_combat_end` if the encounter should stop.
+    legendary points too if the incoming combatant is a boss), refreshes
+    the incoming combatant's Reaction at the start of their turn, and sets
+    ``is_active=False`` / ``end_reason`` via :func:`check_combat_end` if the
+    encounter should stop.
 
     Mutates in place and returns ``state``.
     """
@@ -496,11 +497,6 @@ def advance_turn(state: CombatState) -> CombatState:
 
     state.current_turn_index = next_index
 
-    # 3. Reset reactions for everyone on round wrap.
-    if round_incremented:
-        for c in state.combatants:
-            c.action_budget.reaction_used_this_round = False
-
     # 4a. If no eligible combatant was found, combat must end. Avoid
     #     resetting an action budget on a dead/fled combatant and let
     #     check_combat_end decide the reason. The caller (TurnManager)
@@ -516,6 +512,9 @@ def advance_turn(state: CombatState) -> CombatState:
     #    (task 53 — 5e RAW: reset at the start of the boss's own turn).
     new_current = state.combatants[next_index]
     new_current.action_budget.reset_for_new_turn(max(new_current.character.speed, 0))
+    # Reactions refresh at the start of this creature's next turn, not at
+    # the start of the initiative round for every combatant.
+    new_current.action_budget.reaction_used_this_round = False
     # Dodge (DEFEND) lasts until the start of the dodger's next turn
     # (SRD 5e) — it protected them through the enemy turns, clear it now.
     if has_condition(new_current.conditions, ConditionType.DODGING):
@@ -1547,10 +1546,10 @@ def consume_movement(combatant: Combatant, feet: int) -> None:
 
 
 def consume_reaction(combatant: Combatant) -> None:
-    """Spend the combatant's once-per-round Reaction. Raises if already used."""
+    """Spend the Reaction until the start of the combatant's next turn."""
     if combatant.action_budget.reaction_used_this_round:
         raise ValueError(
-            f"{combatant.name} has already used their Reaction this round"
+            f"{combatant.name} has already used their Reaction since their last turn began"
         )
     combatant.action_budget.reaction_used_this_round = True
 
