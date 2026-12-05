@@ -116,9 +116,9 @@ def assemble_context(
                 "не переписывай их задним числом.",
             ]
             if isinstance(vk_context, str) and vk_context.strip():
-                continuity_parts.append("Подтверждённые сведения и карточка:\\n" + vk_context[-5000:])
+                continuity_parts.append("Подтверждённые сведения и карточка:\n" + vk_context[-5000:])
             if isinstance(vk_history_context, str) and vk_history_context.strip():
-                continuity_parts.append("История уже сыгранных ходов:\\n" + vk_history_context[-9000:])
+                continuity_parts.append("История уже сыгранных ходов:\n" + vk_history_context[-9000:])
             blocks.append("\n".join(continuity_parts))
         return "\n\n".join(blocks)
 
