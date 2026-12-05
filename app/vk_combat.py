@@ -8,6 +8,7 @@ initiative, NPC turns, death saves and encounter finalisation.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from collections import deque
@@ -83,6 +84,8 @@ from engine.npc_ai.scripted import decide_action_for, execute_action_plan
 from bot.combat_end import finalize_combat
 from bot.persistence import persist_session
 from world.npc import NPCDisposition
+
+logger = logging.getLogger(__name__)
 
 _PENDING_TABLE = "vk_combat_pending"
 
@@ -725,7 +728,24 @@ def _initiative_text(state: CombatState, peer_id: int) -> str:
 
 def _persist(service, session, peer_id: int) -> None:
     _sync_player_hp(peer_id, session)
+    _journal_pending_combat_events(session)
     persist_session(service.db_factory, session)
+
+
+def _journal_pending_combat_events(session) -> None:
+    """Append new mechanical events to the campaign's durable story bible."""
+    state = getattr(session, "combat_state", None)
+    journal = getattr(session, "story_bible", None)
+    if state is None or journal is None or not hasattr(journal, "log_event"):
+        return
+    while state.journaled_event_count < len(state.mechanical_events):
+        event = state.mechanical_events[state.journaled_event_count]
+        try:
+            journal.log_event(event, turn_number=state.round_number)
+        except Exception:
+            logger.exception("Could not append combat event to campaign journal")
+            return
+        state.journaled_event_count += 1
 
 
 def _sync_player_hp(peer_id: int, session) -> None:
