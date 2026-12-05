@@ -280,9 +280,18 @@ async def resolve_mechanics(
         )
 
     if at == ActionType.INTERACT:
+        from world.interactions import interact_with_object
+        interaction = interact_with_object(
+            location,
+            target_name=action.target_name,
+            raw_input=action.raw_input,
+            inventory=inventory,
+            actor_name=action.actor_name,
+        )
         return MechanicsOutcome(
-            summary=f"{action.actor_name} interacts with {action.target_name}.",
+            summary=interaction.summary,
             player_intent=intent,
+            outcome_facts=interaction.outcome_facts,
         )
 
     if at == ActionType.PICKUP:
