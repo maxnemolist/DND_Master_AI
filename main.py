@@ -1766,31 +1766,44 @@ def main():
 
                     if pending:
                         skill_key, dc, character_id, reason = pending
-                        field_id, skill_name = SKILL_FIELDS[skill_key]
+                        skill_name, bonus = (
+                            _check_label_and_bonus(active, skill_key)
+                            if active is not None else (None, None)
+                        )
 
                         if active is None or character_id is None:
+                            check_label = skill_name or "проверка"
                             send_message(
                                 peer_id,
-                                f"🎲 Для проверки {skill_name} нужен выбранный персонаж. "
+                                f"🎲 Для проверки «{check_label}» нужен выбранный персонаж. "
                                 "Сначала отправь /персонаж и выбери карточку командой "
                                 "/персонаж выбрать ID. Я не буду засчитывать такую попытку "
-                                "без броска и бонуса персонажа."
+                                "без бонуса из карточки персонажа."
                             )
                             continue
 
+                        if skill_name is None:
+                            send_message(peer_id, "Не удалось определить тип проверки.")
+                            continue
+
+                        if bonus is None:
+                            is_save = isinstance(skill_key, str) and skill_key.startswith("save:")
+                            detail = (
+                                f"В карточке «{active['name']}» не найден бонус {skill_name.lower()}. "
+                                "Добавь или исправь бонус спасброска в листе персонажа."
+                                if is_save
+                                else f"В карточке «{active['name']}» не найден бонус навыка «{skill_name}». "
+                                     "Проверь, что импорт завершён корректно, и при необходимости уточни значение."
+                            )
+                            send_message(peer_id, detail)
+                            continue
+
+                        # Only save the pending check after its authoritative
+                        # character-sheet bonus has been found.
                         save_pending_check(
                             user_id, peer_id, skill_key, dc,
                             character_id, reason
                         )
-                        bonus = characters.get_skill_bonus(active, skill_key)
-                        if bonus is None:
-                            send_message(
-                                peer_id,
-                                f"В карточке «{active['name']}» не найден бонус навыка «{skill_name}». "
-                                "Проверь, что импорт завершён корректно, и при необходимости уточни значение."
-                            )
-                            continue
-
                         send_message(
                             peer_id,
                             f"🎲 Проверка: {skill_name} "
