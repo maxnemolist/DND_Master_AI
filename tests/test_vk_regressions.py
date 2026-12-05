@@ -12,6 +12,7 @@ from app.realm_service import (
     _handle_vk_scene_pickup,
     _build_vk_inventory,
 )
+from app.characters import get_saving_throw_bonus
 from main import (
     detect_pending_check_from_answer,
     detect_required_check,
@@ -144,6 +145,26 @@ class DigitalDiceButtonTests(unittest.TestCase):
         dice.assert_not_called()
         handle_roll.assert_not_called()
         self.assertIn("предыдущей проверке", send.call_args.args[1])
+
+    def test_digital_saving_throw_roll_uses_the_pending_check(self):
+        pending = ("save:strength", 15, 7, "Спасбросок, назначенный мастером")
+        with (
+            patch("main.get_pending_check", return_value=pending),
+            patch("main.characters.get_active_character", return_value={
+                "id": 7, "data": {"saving_throws": {"СИЛ": "+4"}}
+            }),
+            patch("main.characters.get_saving_throw_bonus", return_value=4),
+            patch("main.roll_dice", return_value=type("Dice", (), {"rolls": [13]})()),
+            patch("main.handle_roll_command") as handle_roll,
+            patch("main.send_message") as send,
+        ):
+            handle_digital_roll_command(
+                100, 200, "skill",
+                {"action": "digital_roll", "kind": "skill",
+                 "skill_key": "save:strength", "dc": 15, "character_id": 7},
+            )
+        handle_roll.assert_called_once_with(100, 200, "/бросок 13")
+        self.assertIn("Цифровой бросок d20", send.call_args.args[1])
 
     def test_digital_attack_roll_obeys_pending_player_and_roll_count(self):
         pending = (100, "attack", {"needs_two_rolls": True})
@@ -502,6 +523,55 @@ class SkillCheckTests(unittest.TestCase):
                 "Проверка, назначенная мастером",
             ),
         )
+
+    def test_dm_saving_throw_request_is_saved_as_pending_check(self):
+        result = detect_pending_check_from_answer(
+            "Магнус бросает кубик на спасбросок Силы против КС 15.",
+            {"id": 42},
+        )
+        self.assertEqual(
+            result,
+            (
+                "save:strength",
+                15,
+                42,
+                "Спасбросок, назначенный мастером",
+            ),
+        )
+
+    def test_direct_saving_throw_request_is_detected(self):
+        with patch("main.characters.get_active_character", return_value={"id": 7}):
+            result = detect_required_check(
+                100, 200, "Я бросаю спасбросок Силы."
+            )
+        self.assertEqual(
+            result,
+            (
+                "save:strength",
+                15,
+                7,
+                "Спасбросок по прямому запросу игрока",
+            ),
+        )
+
+    def test_saving_throw_bonus_comes_from_character_sheet(self):
+        character = {
+            "id": 7,
+            "data": {"saving_throws": {"СИЛ": "+5", "ЛОВ": "+2"}},
+        }
+        self.assertEqual(get_saving_throw_bonus(character, "strength"), 5)
+        self.assertEqual(get_saving_throw_bonus(character, "dexterity"), 2)
+        self.assertIsNone(get_saving_throw_bonus(character, "wisdom"))
+
+    def test_saving_throw_bonus_can_be_read_from_legacy_pdf_fields(self):
+        character = {
+            "data": {
+                "saving_throws": {},
+                "fields": {"спбрсил": "+4"},
+            }
+        }
+        self.assertEqual(get_saving_throw_bonus(character, "strength"), 4)
+
 
     def test_dm_narrative_without_roll_request_is_not_a_check(self):
         self.assertIsNone(
