@@ -1025,10 +1025,21 @@ _FREE_TEXT_ATTACK_RE = re.compile(
 )
 
 
+def _is_negated_free_text_attack(message):
+    """Do not route refusals or hypothetical non-actions into combat."""
+    normalized = re.sub(r"\\s+", " ", (message or "").strip().casefold().replace("ё", "е"))
+    return bool(re.search(
+        r"\\bне\\s+(?:(?:буду|стану|хочу|собираюсь)\\s+)?"
+        r"(?:атаковать|атакую|нападать|нападаю|бить|бью|ударить|ударяю|"
+        r"стрелять|стреляю|наносить удар|наношу удар)\\b",
+        normalized,
+    ))
+
+
 def resolve_free_text_attack_target(message, enemy_names):
     """Resolve an explicitly declared attack only when its target is unambiguous."""
     normalized = (message or "").strip().casefold().replace("ё", "е")
-    if re.search(r"\bне\s+(?:атакую|бью|ударяю|стреляю)\b", normalized):
+    if _is_negated_free_text_attack(normalized):
         return "not_attack", None
     match = _FREE_TEXT_ATTACK_RE.search(normalized)
     if not match:
@@ -1060,6 +1071,9 @@ def resolve_free_text_attack_target(message, enemy_names):
 
 def handle_free_text_combat_action(user_id, peer_id, message):
     """Route clear free-text attacks into the deterministic VK combat engine."""
+    if _is_negated_free_text_attack(message):
+        return False
+
     if not re.search(
         r"\b(?:атакую|нападаю\s+на|бью|ударяю|стреляю\s+в|"
         r"наношу\s+удар\s+по|хочу\s+(?:атаковать|ударить))\b",
