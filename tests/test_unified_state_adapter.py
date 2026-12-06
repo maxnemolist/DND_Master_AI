@@ -13,7 +13,8 @@ from app import characters
 from db.database import Base, get_engine, get_session_factory
 from db.models import CampaignRow, LocationRow, NPCRow
 from app.state_adapter import (
-    compare_character_views, from_realmai_character_row, from_realm_campaign_rows,\n    from_vk_character_data, from_vk_character_row,
+    compare_character_views, from_realmai_character_row, from_realm_campaign_rows,
+    from_vk_character_data, from_vk_character_row,
     load_vk_campaign_state, load_vk_character_state,
 )
 
