@@ -204,9 +204,12 @@ def from_vk_character_data(
     }
     metadata["has_original_pdf_fields"] = bool(_mapping(data.get("fields")))
     metadata["has_dice20_export"] = bool(dice20_export)
+    metadata["legacy_character_id"] = str(character_id)
+    if owner_id is not None:
+        metadata["legacy_owner_id"] = str(owner_id)
 
     return UnifiedCharacterState(
-        character_id=str(character_id),
+        character_id=f"vk:{owner_id if owner_id is not None else 'unknown'}:{character_id}",
         owner_id=str(owner_id) if owner_id is not None else None,
         source=source,
         name=str(data.get("name") or dice20_character.get("name") or "Без имени"),
