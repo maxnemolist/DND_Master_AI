@@ -39,6 +39,7 @@ from engine.combat import (
     consume_action,
     consume_bonus_action,
     apply_damage,
+    calculate_effective_damage,
     get_current_combatant,
     resolve_spell,
     record_combat_event,
@@ -268,8 +269,18 @@ def init_combat_storage() -> None:
         )
 
 
-def _set_pending(peer_id: int, user_id: int, stage: str, payload: dict[str, Any]) -> None:
+def _set_pending(
+    peer_id: int,
+    user_id: int,
+    stage: str,
+    payload: dict[str, Any],
+    *,
+    campaign_id: str,
+    combat_id: str,
+) -> None:
+    """Persist a physical roll only for the campaign and encounter that requested it."""
     init_combat_storage()
+    payload = {**payload, "_campaign_id": str(campaign_id), "_combat_id": str(combat_id)}
     with _db() as db:
         db.execute(
             f"""
@@ -300,6 +311,26 @@ def _get_pending(peer_id: int) -> tuple[int, str, dict[str, Any]] | None:
         _clear_pending(peer_id)
         return None
     return int(row[0]), str(row[1]), payload
+
+
+def _pending_matches(peer_id: int, pending, session, state) -> bool:
+    """Reject pending rolls created under a different campaign or encounter."""
+    if not pending:
+        return False
+    payload = pending[2]
+    matches = (
+        str(payload.get("_campaign_id") or "") == str(session.campaign.id)
+        and str(payload.get("_combat_id") or "") == str(state.combat_id)
+        and bool(state.is_active)
+    )
+    if not matches:
+        _clear_pending(peer_id)
+    return matches
+
+
+def clear_pending_for_peer(peer_id: int) -> None:
+    """Invalidate a pending physical roll when a VK peer changes campaigns."""
+    _clear_pending(peer_id)
 
 
 def _clear_pending(peer_id: int) -> None:
@@ -706,6 +737,15 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
     built = enter_combat(session, trigger)
     session.combat_state = engine_start_combat(built.combatants, trigger)
     session.combat_state.is_active = True
+    member_by_name = {member["name"].casefold(): member for member in members}
+    for combatant in session.combat_state.combatants:
+        if combatant.side != CombatSide.PLAYER:
+            continue
+        member = member_by_name.get(combatant.name.casefold())
+        if member is not None:
+            combatant.vk_user_id = int(member["user_id"])
+            combatant.character_id = int(member["id"])
+    _clear_pending(peer_id)
     zones = list(getattr(session.current_location, "combat_zones", []) or [])
     if zones:
         player_zone = zones[0].name
@@ -743,7 +783,11 @@ def _initiative_text(state: CombatState, peer_id: int) -> str:
     for index, combatant in enumerate(state.combatants):
         marker = "▶" if index == state.current_turn_index else " "
         side = "игрок" if combatant.side == CombatSide.PLAYER else "противник"
-        owner = owner_by_name.get(combatant.name.casefold())
+        owner = (
+            combatant.vk_user_id
+            if combatant.vk_user_id is not None
+            else owner_by_name.get(combatant.name.casefold())
+        )
         owner_label = f" — VK ID {owner}" if owner is not None else ""
         lines.append(
             f"{marker} {index + 1}. {combatant.name} ({side}) — "
@@ -776,33 +820,47 @@ def _journal_pending_combat_events(session) -> None:
 
 
 def _sync_player_hp(peer_id: int, session) -> None:
-    # CombatState is stored in the campaign DB. Rebuild the VK ID mapping from
-    # the active party every time so HP still syncs after a bot restart.
-    members = {
-        str(member["name"]).casefold(): member
-        for member in party.get_party(peer_id)
-    }
+    """Persist combat state by stable character identity into its owning campaign."""
     state = session.combat_state
     if state is None:
         return
+
+    # Legacy encounters can still sync when a display name maps to one member.
+    legacy_by_name: dict[str, list[dict[str, Any]]] = {}
+    for member in party.get_party(peer_id):
+        legacy_by_name.setdefault(member["name"].casefold(), []).append(member)
+
+    campaign_id = str(session.campaign.id)
     for combatant in state.combatants:
         if combatant.side != CombatSide.PLAYER:
             continue
-        member = members.get(combatant.name.casefold())
-        if member is None:
-            continue
+        user_id = getattr(combatant, "vk_user_id", None)
+        character_id = getattr(combatant, "character_id", None)
+        if user_id is None or character_id is None:
+            matches = legacy_by_name.get(combatant.name.casefold(), [])
+            if len(matches) != 1:
+                logger.warning(
+                    "Skipping ambiguous legacy combatant sync: campaign=%s name=%s matches=%s",
+                    campaign_id, combatant.name, len(matches),
+                )
+                continue
+            user_id, character_id = int(matches[0]["user_id"]), int(matches[0]["id"])
 
         spellcaster = getattr(combatant, "spellcaster", None)
 
-        def mutate(game_state: dict[str, Any], current=combatant.character.hp,
-                   maximum=combatant.character.max_hp,
-                   temporary=combatant.character.temporary_hp,
-                   spell_state=spellcaster) -> None:
+        def mutate(
+            game_state: dict[str, Any],
+            current=combatant.character.hp,
+            maximum=combatant.character.max_hp,
+            temporary=combatant.character.temporary_hp,
+            spell_state=spellcaster,
+            character=combatant.character,
+        ) -> None:
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
-            game_state["experience"] = max(0, int(getattr(combatant.character, "xp", 0) or 0))
-            game_state["level"] = int(getattr(combatant.character, "level", 1) or 1)
+            game_state["experience"] = max(0, int(getattr(character, "xp", 0) or 0))
+            game_state["level"] = int(getattr(character, "level", 1) or 1)
             if spell_state is not None:
                 game_state["spells_known"] = list(spell_state.spells_known)
                 game_state["spell_slots"] = [
@@ -820,17 +878,19 @@ def _sync_player_hp(peer_id: int, session) -> None:
 
         if characters.has_campaign_binding(peer_id):
             characters.update_campaign_character_state(
-                peer_id, int(member["user_id"]), int(member["id"]), mutate
+                peer_id,
+                int(user_id),
+                int(character_id),
+                mutate,
+                campaign_id_override=campaign_id,
             )
         else:
             def mutate_legacy(data):
                 data["game_state"] = dict(data.get("game_state") or {})
                 mutate(data["game_state"])
                 data["experience"] = max(0, int(getattr(combatant.character, "xp", 0) or 0))
-                data["level"] = int(getattr(combatant.character, "level", 1) or 1)
-            characters.update_character_data(
-                int(member["user_id"]), int(member["id"]), mutate_legacy
-            )
+                data["level"] = max(1, int(getattr(combatant.character, "level", 1) or 1))
+            characters.update_character_data(int(user_id), int(character_id), mutate_legacy)
 
 
 def _combat_state(peer_id: int):
@@ -845,10 +905,16 @@ def _current_player_id(peer_id: int, state: CombatState) -> int | None:
     current = get_current_combatant(state)
     if current.side != CombatSide.PLAYER:
         return None
-    for member in party.get_party(peer_id):
-        if member["name"].casefold() == current.name.casefold():
-            return int(member["user_id"])
-    return None
+    stable_owner = getattr(current, "vk_user_id", None)
+    if stable_owner is not None:
+        return int(stable_owner)
+
+    # Compatibility for older persisted combats without stable owner IDs.
+    matches = [
+        member for member in party.get_party(peer_id)
+        if member["name"].casefold() == current.name.casefold()
+    ]
+    return int(matches[0]["user_id"]) if len(matches) == 1 else None
 
 
 def _require_current_player(peer_id: int, user_id: int, state: CombatState):
