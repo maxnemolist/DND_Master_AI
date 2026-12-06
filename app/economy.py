@@ -324,9 +324,17 @@ def purchase(
             if balance < price:
                 return False, f"Недостаточно золота: есть {balance} зм, требуется {price} зм."
             state["gold"] = balance - price
-            items = state.setdefault("purchased_inventory", [])
+            items = state.get("purchased_inventory")
+            if not isinstance(items, list):
+                items = []
+            items = [item for item in items if isinstance(item, dict) and item.get("name")]
+            state["purchased_inventory"] = items
             existing = next(
-                (item for item in items if str(item.get("name", "")).casefold() == str(offer["item_name"]).casefold()),
+                (
+                    item for item in items
+                    if str(item.get("name", "")).casefold()
+                    == str(offer["item_name"]).casefold()
+                ),
                 None,
             )
             if existing:
