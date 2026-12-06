@@ -2589,7 +2589,10 @@ def list_adventures() -> list[dict[str, Any]]:
 
 
 def _split_adventure_text(text: str, max_chars: int = 6000) -> list[str]:
-    """Split a source document into paragraph-preserving LLM-sized chunks."""
+    """Split text into bounded chunks without dropping any non-newline characters."""
+    if max_chars < 1:
+        raise ValueError("max_chars must be positive")
+
     chunks: list[str] = []
     current: list[str] = []
     current_size = 0
@@ -2597,28 +2600,34 @@ def _split_adventure_text(text: str, max_chars: int = 6000) -> list[str]:
     def flush() -> None:
         nonlocal current, current_size
         if current:
-            chunk = "\n".join(current).strip()
+            # Do not strip: leading/trailing spaces may be meaningful source text.
+            chunk = "\n".join(current)
             if chunk:
                 chunks.append(chunk)
         current = []
         current_size = 0
 
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
+    for raw_line in text.split("\n"):
+        # Empty lines carry no non-newline content. Preserve all spaces on
+        # non-empty lines and avoid sentence splitting, which can eat whitespace.
+        if not raw_line.strip():
             continue
-        # A single unusually long paragraph is split into sentence-sized pieces.
-        pieces = re.split(r"(?<=[.!?])\s+", line)
-        if len(pieces) == 1 and len(line) > max_chars:
-            pieces = [line[i:i + max_chars] for i in range(0, len(line), max_chars)]
+
+        pieces = (
+            [raw_line[i:i + max_chars] for i in range(0, len(raw_line), max_chars)]
+            if len(raw_line) > max_chars
+            else [raw_line]
+        )
         for piece in pieces:
-            if current and current_size + len(piece) + 1 > max_chars:
+            separator_size = 1 if current else 0
+            if current and current_size + separator_size + len(piece) > max_chars:
                 flush()
+                separator_size = 0
             current.append(piece)
-            current_size += len(piece) + 1
+            current_size += separator_size + len(piece)
+
     flush()
     return chunks
-
 
 def parse_adventure(adventure_id: str) -> dict[str, Any]:
     source = _read_adventure(adventure_id)
