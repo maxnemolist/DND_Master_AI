@@ -411,7 +411,7 @@ class VKNPCDialogueOutputTests(unittest.TestCase):
 
         answer = _format_vk_pipeline_answer(result)
 
-        self.assertIn("**Староста:**", answer)
+        self.assertIn("Староста:", answer)
         self.assertIn("«У северных ворот снова видели следы чудовищ.»", answer)
         self.assertIn("Староста хмурится", answer)
         self.assertLess(answer.index("У северных ворот"), answer.index("Староста хмурится"))
@@ -425,7 +425,7 @@ class VKNPCDialogueOutputTests(unittest.TestCase):
 
         self.assertEqual(
             _format_vk_pipeline_answer(result),
-            "**Староста:** «Помоги закрыть ворота.»",
+            "Староста: «Помоги закрыть ворота.»",
         )
 
     def test_non_dialogue_pipeline_output_remains_unchanged(self):
