@@ -1666,6 +1666,13 @@ def _campaign_id_for_peer_db(db, peer_id):
     return str(row[0]) if row else None
 
 
+def has_campaign_binding(peer_id):
+    if peer_id is None:
+        return False
+    with connect() as db:
+        return _campaign_id_for_peer_db(db, peer_id) is not None
+
+
 def _campaign_state_tables(db):
     db.execute("""
         CREATE TABLE IF NOT EXISTS campaign_character_states (
@@ -1898,7 +1905,7 @@ def set_armor_class(vk_user_id, character_id, value, peer_id=None):
             data["fields"] = fields
         fields["text_6agjh"] = str(armor_class)
 
-    if peer_id is not None and _campaign_id_for_peer_db(connect(), peer_id):
+    if has_campaign_binding(peer_id):
         ok, result = update_campaign_character_state(
             peer_id, vk_user_id, character_id,
             lambda state: state.update({"armor_class": armor_class}),
@@ -1932,7 +1939,7 @@ def set_current_hp(vk_user_id, character_id, value, peer_id=None):
             raise ValueError(f"Хиты должны быть от 0 до {maximum}.")
         state["max_hp"] = maximum
         state["current_hp"] = new_value
-    if peer_id is not None:
+    if has_campaign_binding(peer_id):
         def update_state(state):
             try:
                 maximum = int(state.get("max_hp") or 0)
@@ -1975,7 +1982,7 @@ def set_max_hp(vk_user_id, character_id, value, peer_id=None):
             raise ValueError("Максимум хитов должен быть положительным числом.")
         state["max_hp"] = maximum
         state["current_hp"] = min(max(current, 0), maximum)
-    if peer_id is not None:
+    if has_campaign_binding(peer_id):
         def update_state(state):
             try:
                 maximum = int(value)
@@ -2017,7 +2024,7 @@ def change_gold(vk_user_id, character_id, amount, set_to=False, peer_id=None):
         if new_gold < 0:
             raise ValueError("Недостаточно золота.")
         state["gold"] = new_gold
-    if peer_id is not None:
+    if has_campaign_binding(peer_id):
         def update_state(state):
             if "gold" not in state and not set_to:
                 raise ValueError("Баланс золота ещё не задан.")
@@ -2073,7 +2080,7 @@ def change_inventory(vk_user_id, character_id, item, remove=False, peer_id=None)
             if any(x.casefold() == item.casefold() for x in items):
                 raise ValueError("Этот предмет уже есть в дополнительном инвентаре.")
             items.append(item)
-    if peer_id is not None:
+    if has_campaign_binding(peer_id):
         def update_state(state):
             raw_items = state.get("extra_inventory")
             if not isinstance(raw_items, list):
