@@ -36,11 +36,16 @@ def backup_databases(
     output_dir: str | Path = "backups",
     timestamp: str | None = None,
 ) -> dict[str, str]:
+    vk_source = Path(vk_db).expanduser().resolve()
+    realmai_source = Path(realmai_db).expanduser().resolve()
+    missing = [str(path) for path in (vk_source, realmai_source) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError("Database(s) not found: " + ", ".join(missing))
     stamp = timestamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     folder = Path(output_dir).expanduser().resolve() / stamp
     folder.mkdir(parents=True, exist_ok=False)
-    vk_backup = backup_database(vk_db, folder / "campaign.db")
-    realmai_backup = backup_database(realmai_db, folder / "realmai.db")
+    vk_backup = backup_database(vk_source, folder / "campaign.db")
+    realmai_backup = backup_database(realmai_source, folder / "realmai.db")
     return {
         "backup_dir": str(folder),
         "campaign_db": str(vk_backup),
