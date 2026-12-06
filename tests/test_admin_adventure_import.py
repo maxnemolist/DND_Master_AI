@@ -12,10 +12,10 @@ from admin_server import _split_adventure_text, parse_adventure
 
 class AdventureImportChunkTests(unittest.TestCase):
     def test_split_preserves_all_source_text(self):
-        source = "\\n".join(f"Paragraph {i}: " + ("lore " * 250) for i in range(8))
+        source = "\n".join(f"Paragraph {i}: " + ("lore " * 250) for i in range(8))
         chunks = _split_adventure_text(source, max_chars=1200)
         self.assertGreater(len(chunks), 1)
-        self.assertEqual("\\n".join(chunks).replace("\\n", ""), source.replace("\\n", ""))
+        self.assertEqual("\n".join(chunks).replace("\n", ""), source.replace("\n", ""))
 
     def test_parse_merges_entities_from_multiple_chunks(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -23,8 +23,8 @@ class AdventureImportChunkTests(unittest.TestCase):
             adventure_id = "a" * 32
             folder = root / adventure_id
             folder.mkdir()
-            source_text = "\\n".join(
-                f"Раздел {i}: " + ("Описание мира и истории. " * 300)
+            source_text = "\n".join(
+                f"Раздел {i}: " + ("Описание мира и истории. " * 80)
                 for i in range(5)
             )
             (folder / "source.json").write_text(
