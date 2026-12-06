@@ -8,6 +8,7 @@ import json
 import sqlite3
 from typing import Any
 
+from app import characters
 from app.characters import DB_PATH, get_character
 
 
@@ -63,15 +64,38 @@ def init_economy() -> None:
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )"""
         )
+        for table in ("trade_offers", "trade_ledger"):
+            columns = {
+                row[1] for row in db.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if "campaign_id" not in columns:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN campaign_id TEXT")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS ix_trade_offers_campaign_character "
+            "ON trade_offers(campaign_id, vk_user_id, character_id, status)"
+        )
+
+
+def _campaign_id(peer_id: int | None) -> str | None:
+    if peer_id is None:
+        return None
+    with connect() as db:
+        return characters._campaign_id_for_peer_db(db, peer_id)
 
 
 def _owned_character(vk_user_id: int, character_id: int) -> bool:
     return get_character(vk_user_id, character_id) is not None
 
 
-def get_balance(vk_user_id: int, character_id: int) -> int | None:
+def get_balance(vk_user_id: int, character_id: int, peer_id: int | None = None) -> int | None:
     if not _owned_character(vk_user_id, character_id):
         return None
+    campaign_id = _campaign_id(peer_id)
+    if campaign_id:
+        state = characters.get_campaign_character_state(peer_id, vk_user_id, character_id)
+        if state is None or state.get("gold") is None:
+            return None
+        return int(state["gold"])
     with connect() as db:
         row = db.execute(
             "SELECT balance_gp FROM character_wallets WHERE character_id=? AND vk_user_id=?",
@@ -80,7 +104,7 @@ def get_balance(vk_user_id: int, character_id: int) -> int | None:
     return int(row["balance_gp"]) if row else None
 
 
-def set_balance(vk_user_id: int, character_id: int, balance_gp: int) -> None:
+def set_balance(vk_user_id: int, character_id: int, balance_gp: int, peer_id: int | None = None) -> None:
     try:
         balance_gp = int(balance_gp)
     except (TypeError, ValueError) as exc:
@@ -89,6 +113,14 @@ def set_balance(vk_user_id: int, character_id: int, balance_gp: int) -> None:
         raise ValueError(f"Баланс должен быть от 0 до {MAX_BALANCE_GP} зм.")
     if not _owned_character(vk_user_id, character_id):
         raise ValueError("Персонаж не найден")
+    if _campaign_id(peer_id):
+        ok, result = characters.update_campaign_character_state(
+            peer_id, vk_user_id, character_id,
+            lambda state: state.update({"gold": balance_gp}),
+        )
+        if not ok:
+            raise ValueError(result)
+        return
     with connect() as db:
         db.execute(
             """INSERT INTO character_wallets(character_id, vk_user_id, balance_gp)
@@ -100,11 +132,18 @@ def set_balance(vk_user_id: int, character_id: int, balance_gp: int) -> None:
             (character_id, vk_user_id, balance_gp),
         )
 
-def get_or_migrate_balance(vk_user_id: int, character_id: int) -> int | None:
-    """Read the wallet, importing a pre-wallet gold value once when present."""
-    balance = get_balance(vk_user_id, character_id)
+def get_or_migrate_balance(
+    vk_user_id: int, character_id: int, peer_id: int | None = None
+) -> int | None:
+    """Read the campaign wallet, importing the legacy value into that campaign once."""
+    balance = get_balance(vk_user_id, character_id, peer_id=peer_id)
     if balance is not None:
         return balance
+    if _campaign_id(peer_id):
+        # The campaign-state loader imports the old wallet when it first
+        # materializes this character in a campaign.
+        state = characters.get_campaign_character_state(peer_id, vk_user_id, character_id)
+        return int(state["gold"]) if state and state.get("gold") is not None else None
 
     character = get_character(vk_user_id, character_id)
     if character is None:
@@ -140,11 +179,36 @@ def get_or_migrate_balance(vk_user_id: int, character_id: int) -> int | None:
 
 
 def adjust_balance(
-    vk_user_id: int, character_id: int, amount_gp: int
+    vk_user_id: int, character_id: int, amount_gp: int,
+    peer_id: int | None = None,
 ) -> tuple[bool, str]:
     """Atomically add or subtract gold from the single authoritative wallet."""
     if not _owned_character(vk_user_id, character_id):
         return False, "Персонаж не найден."
+
+    if _campaign_id(peer_id):
+        try:
+            amount_gp = int(amount_gp)
+        except (TypeError, ValueError):
+            return False, "Сумма должна быть целым числом."
+        def mutate(state):
+            if state.get("gold") is None:
+                raise ValueError("Баланс золота ещё не задан.")
+            new_balance = int(state["gold"]) + amount_gp
+            if new_balance < 0:
+                raise ValueError("Недостаточно золота.")
+            if new_balance > MAX_BALANCE_GP:
+                raise ValueError(f"Баланс не может превышать {MAX_BALANCE_GP} зм.")
+            state["gold"] = new_balance
+        try:
+            ok, state = characters.update_campaign_character_state(
+                peer_id, vk_user_id, character_id, mutate
+            )
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, state
+        return True, f"Золото: {state['gold']} зм."
 
     get_or_migrate_balance(vk_user_id, character_id)
     with connect() as db:
@@ -176,7 +240,7 @@ def adjust_balance(
 
 def create_offer(
     vk_user_id: int, character_id: int, npc_name: str,
-    item_name: str, price_gp: int
+    item_name: str, price_gp: int, peer_id: int | None = None
 ) -> int:
     if not _owned_character(vk_user_id, character_id):
         raise ValueError("Персонаж не найден")
@@ -192,30 +256,104 @@ def create_offer(
         raise ValueError(
             f"Нужны NPC, предмет и цена от 1 до {MAX_BALANCE_GP} зм."
         )
+    campaign_id = _campaign_id(peer_id)
     with connect() as db:
         cur = db.execute(
             """INSERT INTO trade_offers
-               (vk_user_id, character_id, npc_name, item_name, price_gp)
-               VALUES (?, ?, ?, ?, ?)""",
-            (vk_user_id, character_id, npc_name.strip(), item_name.strip(), price_gp),
+               (vk_user_id, character_id, npc_name, item_name, price_gp, campaign_id)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (vk_user_id, character_id, npc_name.strip(), item_name.strip(), price_gp, campaign_id),
         )
         return int(cur.lastrowid)
 
 
-def list_offers(vk_user_id: int, character_id: int) -> list[dict[str, Any]]:
+def list_offers(
+    vk_user_id: int, character_id: int, peer_id: int | None = None
+) -> list[dict[str, Any]]:
+    campaign_id = _campaign_id(peer_id)
     with connect() as db:
-        rows = db.execute(
-            """SELECT id, npc_name, item_name, price_gp FROM trade_offers
-               WHERE vk_user_id=? AND character_id=? AND status='pending'
-               ORDER BY id""",
-            (vk_user_id, character_id),
-        ).fetchall()
+        if campaign_id:
+            rows = db.execute(
+                """SELECT id, npc_name, item_name, price_gp FROM trade_offers
+                   WHERE vk_user_id=? AND character_id=? AND campaign_id=? AND status='pending'
+                   ORDER BY id""",
+                (vk_user_id, character_id, campaign_id),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT id, npc_name, item_name, price_gp FROM trade_offers
+                   WHERE vk_user_id=? AND character_id=? AND campaign_id IS NULL AND status='pending'
+                   ORDER BY id""",
+                (vk_user_id, character_id),
+            ).fetchall()
     return [dict(row) for row in rows]
 
 
-def purchase(vk_user_id: int, character_id: int, offer_id: int) -> tuple[bool, str]:
+def purchase(
+    vk_user_id: int, character_id: int, offer_id: int, peer_id: int | None = None
+) -> tuple[bool, str]:
     if not _owned_character(vk_user_id, character_id):
         return False, "Персонаж не найден."
+    campaign_id = _campaign_id(peer_id)
+    if campaign_id:
+        with connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            offer = db.execute(
+                """SELECT * FROM trade_offers
+                   WHERE id=? AND vk_user_id=? AND character_id=?
+                     AND campaign_id=? AND status='pending'""",
+                (offer_id, vk_user_id, character_id, campaign_id),
+            ).fetchone()
+            if offer is None:
+                return False, "Предложение не найдено или уже закрыто в этой кампании."
+            character = db.execute(
+                """SELECT data FROM characters
+                   WHERE id=? AND vk_user_id=? AND active=1""",
+                (character_id, vk_user_id),
+            ).fetchone()
+            if character is None:
+                return False, "Персонаж не найден."
+            data = json.loads(character[0])
+            state = characters._get_campaign_character_state_db(
+                db, campaign_id, vk_user_id, character_id, data
+            )
+            if state.get("gold") is None:
+                return False, "Баланс не задан. Попроси мастера назначить стартовое золото."
+            balance = int(state["gold"])
+            price = int(offer["price_gp"])
+            if balance < price:
+                return False, f"Недостаточно золота: есть {balance} зм, требуется {price} зм."
+            state["gold"] = balance - price
+            items = state.setdefault("purchased_inventory", [])
+            existing = next(
+                (item for item in items if str(item.get("name", "")).casefold() == str(offer["item_name"]).casefold()),
+                None,
+            )
+            if existing:
+                existing["quantity"] = int(existing.get("quantity", 0)) + 1
+            else:
+                items.append({"name": str(offer["item_name"]), "quantity": 1})
+            db.execute(
+                """UPDATE campaign_character_states SET state_json=?, updated_at=CURRENT_TIMESTAMP
+                   WHERE campaign_id=? AND character_id=?""",
+                (json.dumps(state, ensure_ascii=False), campaign_id, character_id),
+            )
+            db.execute(
+                "UPDATE trade_offers SET status='completed' WHERE id=?",
+                (offer_id,),
+            )
+            db.execute(
+                """INSERT INTO trade_ledger
+                   (vk_user_id, character_id, offer_id, amount_gp, item_name, campaign_id)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (vk_user_id, character_id, offer_id, price, offer["item_name"], campaign_id),
+            )
+            new_balance = balance - price
+        return True, (
+            f"Покупка подтверждена: {offer['item_name']} у {offer['npc_name']}. "
+            f"Списано {price} зм. Остаток: {new_balance} зм."
+        )
+
     # Existing characters may still carry their balance in the legacy JSON.
     get_or_migrate_balance(vk_user_id, character_id)
     with connect() as db:
@@ -263,9 +401,18 @@ def purchase(vk_user_id: int, character_id: int, offer_id: int) -> tuple[bool, s
     )
 
 
-def inventory(vk_user_id: int, character_id: int) -> list[tuple[str, int]]:
+def inventory(
+    vk_user_id: int, character_id: int, peer_id: int | None = None
+) -> list[tuple[str, int]]:
     if not _owned_character(vk_user_id, character_id):
         return []
+    if _campaign_id(peer_id):
+        state = characters.get_campaign_character_state(peer_id, vk_user_id, character_id) or {}
+        return [
+            (str(item.get("name", "")), int(item.get("quantity", 1)))
+            for item in state.get("purchased_inventory", [])
+            if isinstance(item, dict) and item.get("name")
+        ]
     with connect() as db:
         rows = db.execute(
             "SELECT item_name, quantity FROM character_inventory WHERE character_id=? ORDER BY item_name",
