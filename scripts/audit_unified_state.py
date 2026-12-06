@@ -107,6 +107,8 @@ def _optional_rows(db: sqlite3.Connection, query: str) -> list[tuple[Any, ...]]:
 def _campaign_integrity_snapshot(
     vk_db: sqlite3.Connection,
     campaign_ids: set[str],
+    *,
+    check_orphans: bool = True,
 ) -> dict[str, Any]:
     """Check campaign-owned VK rows for orphaned campaign/character references."""
     character_rows = _optional_rows(
@@ -175,9 +177,7 @@ def _campaign_integrity_snapshot(
             if str(campaign_id) in campaign_ids
         )
         for campaign_id, count in rows:
-            if str(campaign_id) not in campaign_ids:
-                continue
-            if str(campaign_id) not in campaign_ids:
+            if str(campaign_id) not in campaign_ids and check_orphans:
                 integrity.append({
                     "entity_id": f"{table}:{campaign_id}",
                     "valid": False,
@@ -196,7 +196,7 @@ def _campaign_integrity_snapshot(
             if str(campaign_id) in campaign_ids
         )
         for campaign_id, count in rows:
-            if str(campaign_id) not in campaign_ids:
+            if str(campaign_id) not in campaign_ids and check_orphans:
                 integrity.append({
                     "entity_id": f"{table}:{campaign_id}",
                     "valid": False,
@@ -318,9 +318,12 @@ def run_audit(
                 }
                 if peer_id is None:
                     scoped_campaign_ids = realm_campaign_ids
-                campaign_integrity = _campaign_integrity_snapshot(
-                    sqlite3.connect(vk_copy), scoped_campaign_ids
-                )
+                with sqlite3.connect(vk_copy) as audit_db:
+                    campaign_integrity = _campaign_integrity_snapshot(
+                        audit_db,
+                        scoped_campaign_ids,
+                        check_orphans=peer_id is None,
+                    )
             finally:
                 session.close()
         finally:
