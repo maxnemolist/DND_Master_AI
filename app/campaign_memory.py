@@ -105,64 +105,108 @@ def current_campaign_id(peer_id: int, db_path: str | None = None) -> str | None:
     return str(row[0]) if row else None
 
 
+def _migrate_peer_memory_db(
+    db: sqlite3.Connection,
+    peer_id: int,
+    campaign_id: str,
+) -> None:
+    """Copy the currently visible legacy epoch into a campaign using this DB transaction."""
+    message_epoch = db.execute(
+        "SELECT first_message_id FROM peer_history_epochs WHERE peer_id = ?",
+        (int(peer_id),),
+    ).fetchone()
+    first_message_id = int(message_epoch[0]) if message_epoch else 0
+    db.execute(
+        """
+        INSERT OR IGNORE INTO campaign_messages
+            (campaign_id, peer_id, role, content, created_at, legacy_message_id)
+        SELECT ?, peer_id, role, content, created_at, id
+        FROM messages
+        WHERE peer_id = ? AND id >= ?
+        ORDER BY id
+        """,
+        (str(campaign_id), int(peer_id), first_message_id),
+    )
+
+    has_scoped_facts = db.execute(
+        "SELECT 1 FROM world_facts WHERE peer_id = ? LIMIT 1",
+        (int(peer_id),),
+    ).fetchone()
+    has_any_owner = db.execute(
+        "SELECT 1 FROM world_facts WHERE peer_id IS NOT NULL LIMIT 1"
+    ).fetchone()
+    if not has_scoped_facts and not has_any_owner:
+        db.execute(
+            "UPDATE world_facts SET peer_id = ? WHERE peer_id IS NULL",
+            (int(peer_id),),
+        )
+    fact_epoch = db.execute(
+        "SELECT first_fact_id FROM world_fact_offsets WHERE peer_id = ?",
+        (int(peer_id),),
+    ).fetchone()
+    first_fact_id = int(fact_epoch[0]) if fact_epoch else 0
+    db.execute(
+        """
+        INSERT OR IGNORE INTO campaign_world_facts
+            (campaign_id, peer_id, category, fact, created_at, legacy_fact_id)
+        SELECT ?, peer_id, category, fact, created_at, id
+        FROM world_facts
+        WHERE peer_id = ? AND id >= ?
+        ORDER BY id
+        """,
+        (str(campaign_id), int(peer_id), first_fact_id),
+    )
+
+
 def migrate_peer_memory(
     peer_id: int,
     campaign_id: str,
     db_path: str | None = None,
 ) -> None:
-    """Copy the peer's currently visible legacy memory into one campaign.
-
-    The legacy rows remain untouched. Unique source IDs make this operation
-    idempotent and safe to run on startup, bind, or a campaign switch.
-    """
+    """Idempotently copy visible legacy memory without deleting source rows."""
     path = db_path or _db_path()
     with sqlite3.connect(path) as db:
         _ensure_campaign_tables(db)
-        message_epoch = db.execute(
-            "SELECT first_message_id FROM peer_history_epochs WHERE peer_id = ?",
-            (int(peer_id),),
-        ).fetchone()
-        first_message_id = int(message_epoch[0]) if message_epoch else 0
-        db.execute(
-            """
-            INSERT OR IGNORE INTO campaign_messages
-                (campaign_id, peer_id, role, content, created_at, legacy_message_id)
-            SELECT ?, peer_id, role, content, created_at, id
-            FROM messages
-            WHERE peer_id = ? AND id >= ?
-            ORDER BY id
-            """,
-            (str(campaign_id), int(peer_id), first_message_id),
-        )
+        _migrate_peer_memory_db(db, peer_id, campaign_id)
 
-        has_scoped_facts = db.execute(
-            "SELECT 1 FROM world_facts WHERE peer_id = ? LIMIT 1",
-            (int(peer_id),),
+
+def bind_peer_to_campaign(
+    peer_id: int,
+    campaign_id: str,
+    db_path: str | None = None,
+) -> str | None:
+    """Atomically preserve the old legacy epoch and switch a peer's campaign.
+
+    Returns the previous campaign ID (or None). The binding and legacy import
+    commit together, so a failed switch cannot leave an epoch half-migrated.
+    """
+    path = db_path or _db_path()
+    peer_id = int(peer_id)
+    campaign_id = str(campaign_id)
+    with sqlite3.connect(path, timeout=30) as db:
+        _ensure_campaign_tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        previous_row = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (peer_id,),
         ).fetchone()
-        has_any_owner = db.execute(
-            "SELECT 1 FROM world_facts WHERE peer_id IS NOT NULL LIMIT 1"
-        ).fetchone()
-        if not has_scoped_facts and not has_any_owner:
-            db.execute(
-                "UPDATE world_facts SET peer_id = ? WHERE peer_id IS NULL",
-                (int(peer_id),),
-            )
-        fact_epoch = db.execute(
-            "SELECT first_fact_id FROM world_fact_offsets WHERE peer_id = ?",
-            (int(peer_id),),
-        ).fetchone()
-        first_fact_id = int(fact_epoch[0]) if fact_epoch else 0
+        previous_id = str(previous_row[0]) if previous_row else None
+        if previous_id and previous_id != campaign_id:
+            _migrate_peer_memory_db(db, peer_id, previous_id)
+
+        # A campaign can be actively bound to only one VK peer. Moving it to
+        # another peer keeps the campaign's already-scoped history intact.
         db.execute(
-            """
-            INSERT OR IGNORE INTO campaign_world_facts
-                (campaign_id, peer_id, category, fact, created_at, legacy_fact_id)
-            SELECT ?, peer_id, category, fact, created_at, id
-            FROM world_facts
-            WHERE peer_id = ? AND id >= ?
-            ORDER BY id
-            """,
-            (str(campaign_id), int(peer_id), first_fact_id),
+            "DELETE FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
+            (campaign_id, peer_id),
         )
+        db.execute(
+            """INSERT INTO realm_vk_campaigns(peer_id, campaign_id)
+               VALUES (?, ?)
+               ON CONFLICT(peer_id) DO UPDATE SET campaign_id = excluded.campaign_id""",
+            (peer_id, campaign_id),
+        )
+        return previous_id
 
 
 def save_message(peer_id: int, role: str, content: str, db_path: str | None = None) -> None:
