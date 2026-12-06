@@ -441,7 +441,8 @@ class VKCharacterStateHydrationTests(unittest.TestCase):
             character=SimpleNamespace(hp=12, max_hp=20, temporary_hp=4),
         )
         session = SimpleNamespace(
-            combat_state=SimpleNamespace(combatants=[combatant])
+            campaign=SimpleNamespace(id="campaign-test"),
+            combat_state=SimpleNamespace(combatants=[combatant]),
         )
         stored = {"game_state": {}}
 
@@ -826,7 +827,7 @@ class VKCombatSpellCastingTests(unittest.TestCase):
         target, _ = make_combatant("Goblin", CombatSide.ENEMY)
         caster.spellcaster = self._spell_state()
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state)
+        session = SimpleNamespace(combat_state=state, campaign=SimpleNamespace(id="campaign-test"))
         service = SimpleNamespace(db_factory=None)
         with patch.object(vk_combat, "_combat_state", return_value=(service, session, state)), patch.object(
             vk_combat, "_require_current_player", return_value=caster
@@ -872,7 +873,7 @@ class VKCombatSpellCastingTests(unittest.TestCase):
         target, _ = make_combatant("Goblin", CombatSide.ENEMY)
         caster.spellcaster = self._spell_state()
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state, current_location=None)
+        session = SimpleNamespace(combat_state=state, current_location=None, campaign=SimpleNamespace(id="campaign-test"))
         with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
             vk_combat, "_require_current_player", return_value=caster
         ), patch.object(vk_combat, "_get_pending", return_value=None), patch.object(
@@ -918,7 +919,8 @@ class VKSpellPersistenceTests(unittest.TestCase):
         combatant.spellcaster = spellcaster
         member = {"id": 7, "user_id": 42, "name": "Mage"}
         session = SimpleNamespace(
-            combat_state=SimpleNamespace(combatants=[combatant])
+            campaign=SimpleNamespace(id="campaign-test"),
+            combat_state=SimpleNamespace(combatants=[combatant]),
         )
         stored = {"game_state": {}}
 
@@ -1166,7 +1168,7 @@ class VKIncapacitatedActionGuardTests(unittest.TestCase):
             spell_slots_remaining={1: 2},
         )
         state = CombatState(combatants=[actor, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state, current_location=None)
+        session = SimpleNamespace(combat_state=state, current_location=None, campaign=SimpleNamespace(id="campaign-test"))
         with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
             vk_combat, "_require_current_player", return_value=actor
         ):
@@ -1188,7 +1190,11 @@ class VKSpellAttackRollTests(unittest.TestCase):
             spells_known=["Fire Bolt"],
         )
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state, current_location=None)
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=None,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
         return caster, target, state, session
 
     def test_fire_bolt_hit_requests_physical_damage_roll(self) -> None:
@@ -1202,6 +1208,8 @@ class VKSpellAttackRollTests(unittest.TestCase):
                 "spell_name": "Fire Bolt",
                 "damage_expr": "1d10",
                 "needs_two_rolls": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
             },
         )
         with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
@@ -1226,6 +1234,8 @@ class VKSpellAttackRollTests(unittest.TestCase):
                 "spell_name": "Fire Bolt",
                 "damage_expr": "1d10",
                 "needs_two_rolls": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
             },
         )
         with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
@@ -1258,6 +1268,8 @@ class VKSpellAttackRollTests(unittest.TestCase):
                 "spell_name": "Fire Bolt",
                 "damage_expr": "1d10",
                 "critical": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
             },
         )
         with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
@@ -1280,6 +1292,8 @@ class VKSpellAttackRollTests(unittest.TestCase):
                 "spell_name": "Fire Bolt",
                 "damage_expr": "1d10",
                 "critical": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
             },
         )
         with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
