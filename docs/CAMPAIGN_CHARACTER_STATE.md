@@ -6,7 +6,7 @@ The imported `characters.data` JSON is the reusable character-sheet source: iden
 
 Mutable progression is stored in `campaign_character_states`, keyed by `(campaign_id, character_id)`. The JSON state includes current/max/temporary HP, AC overrides, level, XP, gold, additional and purchased inventory, known spells, spell slots and used slots. This lets one imported character participate in multiple campaigns without carrying damage, rewards, equipment changes or expended spell slots between them.
 
-Active character selection is stored in `campaign_active_characters`, keyed by `(campaign_id, vk_user_id)`. The legacy `active_characters` selection remains a fallback for users who have not selected a character in a particular campaign.
+Active character selection is stored in `campaign_active_characters`, keyed by `(campaign_id, vk_user_id)`. The legacy `active_characters` selection is copied into a campaign on first access as a compatibility fallback. Explicit roster removal creates a `campaign_character_exclusions` row, preventing the global fallback from silently re-adding the player. Re-assigning a character removes that exclusion.
 
 ## Legacy import
 
