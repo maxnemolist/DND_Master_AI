@@ -166,13 +166,14 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
 
                 state = load_vk_character_state(456, character_id)
                 stored = characters.get_character(456, character_id)
+                missing = load_vk_character_state(999, character_id)
 
         self.assertIsNotNone(state)
         self.assertEqual(state.current_hp, 9)
         self.assertEqual(state.max_hp, 20)
         self.assertEqual(state.armor_class, 14)
         self.assertEqual(json.loads(stored[2]), saved)
-        self.assertIsNone(load_vk_character_state(999, character_id))
+        self.assertIsNone(missing)
 
     def test_json_string_and_sqlite_row_shapes(self):
         payload = {"name": "Рин", "hp": "9/12", "armor_class": "14"}
