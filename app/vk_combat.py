@@ -455,7 +455,7 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         proficiency_bonus=compute_proficiency_bonus(level),
         initiative_bonus=(
             _number(data.get("initiative"), "бонус инициативы", -20, 20)
-            if str(data.get("initiative") or "").strip() else 0
+            if str(data.get("initiative") or "").strip() else None
         ),
         saving_throw_proficiencies=CLASS_SAVING_THROWS[char_class],
         hit_die=CLASS_HIT_DIE[char_class],
