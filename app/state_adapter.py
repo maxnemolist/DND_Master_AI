@@ -158,11 +158,14 @@ def from_vk_character_data(
         dice20_sheet.get("hp"),
         hp_current_from_field,
     )
+    fields = _mapping(data.get("fields"))
     max_hp = _first_int(
         state.get("max_hp"),
         dice20_sheet.get("max_hp"),
         data.get("max_hp"),
         hp_max_from_field,
+        fields.get("text_9efgi"),
+        fields.get("МАКС,ХП"),
     )
 
     # A missing current value may safely default to max only when max is known.
@@ -173,6 +176,9 @@ def from_vk_character_data(
     currency = _mapping(state.get("currency"))
     if not currency:
         currency = _mapping(dice20_sheet.get("currency"))
+    if not currency:
+        legacy_gold = _first_int(state.get("gold"), data.get("gold"))
+        currency = {"gold": legacy_gold} if legacy_gold is not None else {}
 
     resources = state.get("resources")
     if not isinstance(resources, list):
@@ -219,7 +225,15 @@ def from_vk_character_data(
         max_hp=max_hp,
         temporary_hp=_first_int(state.get("temp_hp"), data.get("temp_hp"), dice20_sheet.get("temp_hp")),
         # AC is sourced exclusively from AC fields, never from HP or max HP.
-        armor_class=_first_int(data.get("armor_class"), dice20_sheet.get("armor_class"), dice20_character.get("runtimeState", {}).get("ac") if isinstance(dice20_character.get("runtimeState"), dict) else None),
+        armor_class=_first_int(
+            data.get("armor_class"),
+            dice20_sheet.get("armor_class"),
+            fields.get("text_6agjh"),
+            fields.get("КД"),
+            fields.get("КЗ"),
+            dice20_character.get("runtimeState", {}).get("ac")
+            if isinstance(dice20_character.get("runtimeState"), dict) else None,
+        ),
         speed=_first_int(data.get("speed"), dice20_sheet.get("speed")),
         initiative=_first_int(data.get("initiative"), dice20_sheet.get("initiative")),
         currency={str(k): int(v) for k, v in currency.items() if _integer(v) is not None},
