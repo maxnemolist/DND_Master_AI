@@ -2,10 +2,15 @@
 
 import copy
 import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
+from app import characters
 from app.state_adapter import (
     from_realmai_character_row, from_vk_character_data, from_vk_character_row,
+    load_vk_character_state,
 )
 
 
@@ -144,6 +149,30 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
         self.assertEqual(result.currency["gold"], 42)
         self.assertEqual(len(result.inventory), 2)
         self.assertEqual(result.used_spell_slots, [2, 2])
+
+    def test_load_vk_character_state_reads_owned_character_without_mutating_save(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "campaign.db"
+            with patch.object(characters, "DB_PATH", str(db_path)):
+                characters.init_characters()
+                saved = {
+                    "name": "Илара",
+                    "pdf_hash": "test-hash",
+                    "hp": "11/20",
+                    "armor_class": "14",
+                    "game_state": {"current_hp": 9, "max_hp": 20},
+                }
+                character_id, _ = characters.save_character(456, saved)
+
+                state = load_vk_character_state(456, character_id)
+                stored = characters.get_character(456, character_id)
+
+        self.assertIsNotNone(state)
+        self.assertEqual(state.current_hp, 9)
+        self.assertEqual(state.max_hp, 20)
+        self.assertEqual(state.armor_class, 14)
+        self.assertEqual(json.loads(stored[2]), saved)
+        self.assertIsNone(load_vk_character_state(999, character_id))
 
     def test_json_string_and_sqlite_row_shapes(self):
         payload = {"name": "Рин", "hp": "9/12", "armor_class": "14"}
