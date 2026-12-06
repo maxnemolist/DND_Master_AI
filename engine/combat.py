@@ -300,10 +300,13 @@ def record_combat_event(state: CombatState, event_text: str) -> None:
 def roll_initiative(combatant: Combatant) -> Combatant:
     """Roll d20 + DEX modifier. Mutates combatant.initiative in place."""
     dex_mod = compute_modifier(combatant.character.ability_scores.get(Ability.DEX))
-    result = roll("1d20")
-    combatant.initiative = (
-        result.total + dex_mod + int(combatant.character.initiative_bonus or 0)
+    initiative_modifier = (
+        int(combatant.character.initiative_bonus)
+        if combatant.character.initiative_bonus is not None
+        else dex_mod
     )
+    result = roll("1d20")
+    combatant.initiative = result.total + initiative_modifier
     return combatant
 
 
