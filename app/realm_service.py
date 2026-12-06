@@ -328,6 +328,12 @@ class RealmVKService:
         """Create a fresh campaign while retaining the previous campaign in storage."""
         with self._lock:
             self._sessions.pop(peer_id, None)
+            previous_campaign_id = self._campaign_id_for_peer(peer_id)
+            if previous_campaign_id:
+                # Preserve the currently active legacy peer memory under its
+                # old campaign before changing the binding.
+                from app.campaign_memory import migrate_peer_memory
+                migrate_peer_memory(peer_id, previous_campaign_id)
             db = self.db_factory()
             try:
                 campaign = Campaign(name=f"VK campaign {peer_id}")
@@ -496,7 +502,14 @@ class RealmVKService:
                     campaign = Campaign(name=f"VK campaign {peer_id}")
                     campaign_repo.save(campaign)
                     db.commit()
+                    # Import only the currently visible legacy peer history;
+                    # once bound, future reads/writes are campaign-scoped.
+                    from app.campaign_memory import migrate_peer_memory
+                    migrate_peer_memory(peer_id, campaign.id)
                     self._bind_peer(peer_id, campaign.id)
+                else:
+                    from app.campaign_memory import migrate_peer_memory
+                    migrate_peer_memory(peer_id, campaign.id)
 
                 location_repo = LocationRepository(db)
                 location = (
