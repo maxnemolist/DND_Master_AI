@@ -2254,6 +2254,8 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
         if campaign is None:
             raise ValueError("Кампания не найдена.")
 
+    # Migrate the active legacy epoch to its current campaign BEFORE the
+    # peer binding changes. The source rows remain untouched.
     with sqlite3.connect(characters.DB_PATH) as db:
         db.execute(
             """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
@@ -2266,6 +2268,13 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
             "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
             (peer,),
         ).fetchone()
+        changed = not previous or str(previous[0]) != str(campaign_id)
+
+    if changed and previous:
+        from app.campaign_memory import migrate_peer_memory
+        migrate_peer_memory(peer, str(previous[0]))
+
+    with sqlite3.connect(characters.DB_PATH) as db:
         db.execute(
             "DELETE FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
             (str(campaign_id), peer),
@@ -2274,32 +2283,8 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
             "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
             (peer, str(campaign_id)),
         )
-        changed = not previous or str(previous[0]) != str(campaign_id)
-        if changed:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    peer_id INTEGER NOT NULL,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS peer_history_epochs (
-                    peer_id INTEGER PRIMARY KEY,
-                    first_message_id INTEGER NOT NULL
-                )
-            """)
-            db.execute(
-                "INSERT OR REPLACE INTO peer_history_epochs(peer_id, first_message_id) "
-                "SELECT ?, COALESCE(MAX(id), 0) + 1 FROM messages WHERE peer_id = ?",
-                (peer, peer),
-            )
 
     if changed:
-        from app.world import start_new_campaign_facts
-        start_new_campaign_facts(peer)
         from app import realm_service
         running_service = getattr(realm_service, "_service", None)
         if running_service is not None:
