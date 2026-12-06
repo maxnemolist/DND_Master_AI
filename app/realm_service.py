@@ -120,6 +120,26 @@ def _build_vk_inventory(active_character: dict[str, Any] | None) -> Any:
     return inventory
 
 
+def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
+    """Render both sides of an NPC conversation in the VK text channel.
+
+    The narrator intentionally describes only the framing around an NPC's
+    speech; the actual in-character line is carried separately on the
+    ActionPipelineResult.npc_dialogue field. Discord renders that field in
+    its own embed, but VK must combine both fields into one message.
+    """
+    narrative = str(getattr(result, "narrative", "") or "").strip()
+    dialogue = str(getattr(result, "npc_dialogue", "") or "").strip()
+    npc_name = str(getattr(result, "npc_name", "") or "").strip()
+
+    if dialogue:
+        speaker = npc_name or "NPC"
+        dialogue_line = f"{speaker}: «{dialogue}»"
+        return f"{dialogue_line}\n\n{narrative}" if narrative else dialogue_line
+
+    return narrative or None
+
+
 def _find_visible_item(location: Any, player_message: str) -> str | None:
     """Resolve a spoken item reference only against items in the current scene."""
     items = list(getattr(location, "items_available", []) or [])
@@ -790,7 +810,7 @@ class RealmVKService:
                         "Пока не удалось создать стартовую сцену: модель не вернула корректное описание. "
                         "Проверь, что локальный Ollama запущен и модель из OLLAMA_MODEL загружена, затем повтори вопрос."
                     )
-                return result.narrative.strip() or None
+                return _format_vk_pipeline_answer(result)
             if isinstance(result, UnknownEntityResult):
                 # Existing VK world facts can contain entities that are not
                 # yet promoted to RealmAI domain records; let legacy path
