@@ -180,11 +180,32 @@ class CharacterSheetApiTests(unittest.TestCase):
         self.assertEqual(rows[0]["max_hp"], 22)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class CharacterPortraitTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "campaign.db"
+        self.path_patch = patch.object(characters, "DB_PATH", str(self.db_path))
+        self.path_patch.start()
+        self.portraits_dir = Path(self.temp_dir.name) / "portraits"
+        self.portrait_patch = patch("admin_server.PORTRAITS_DIR", self.portraits_dir)
+        self.portrait_patch.start()
+        characters.init_characters()
 
+    def tearDown(self):
+        self.portrait_patch.stop()
+        self.path_patch.stop()
+        self.temp_dir.cleanup()
 
-class CharacterPortraitTests(CharacterSheetApiTests):
+    def insert_character(self, payload):
+        with sqlite3.connect(self.db_path) as db:
+            cursor = db.execute(
+                """INSERT INTO characters
+                   (vk_user_id, name, data, pdf_hash, active)
+                   VALUES (?, ?, ?, ?, 1)""",
+                (123456, payload["name"], json.dumps(payload, ensure_ascii=False), "hash"),
+            )
+            return int(cursor.lastrowid)
+
     def make_png(self) -> bytes:
         image = Image.new("RGB", (1600, 900), (120, 80, 40))
         stream = BytesIO()
@@ -213,3 +234,7 @@ class CharacterPortraitTests(CharacterSheetApiTests):
         character_id = self.insert_character({"name": "Магнус"})
         with self.assertRaisesRegex(ValueError, "не распознан"):
             save_character_portrait(character_id, b"not an image")
+
+
+if __name__ == "__main__":
+    unittest.main()
