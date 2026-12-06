@@ -61,6 +61,25 @@ def init_characters():
                 character_id INTEGER NOT NULL
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS campaign_character_states (
+                campaign_id TEXT NOT NULL,
+                vk_user_id INTEGER NOT NULL,
+                character_id INTEGER NOT NULL,
+                state_json TEXT NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (campaign_id, character_id)
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS campaign_active_characters (
+                campaign_id TEXT NOT NULL,
+                vk_user_id INTEGER NOT NULL,
+                character_id INTEGER NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (campaign_id, vk_user_id)
+            )
+        """)
 
 
 _SKILL_LEGACY_FIELDS = {
