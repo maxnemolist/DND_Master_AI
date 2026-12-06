@@ -370,3 +370,164 @@ def load_vk_character_state(
         return None
     # get_character returns (id, name, data); the data JSON remains untouched.
     return from_vk_character_data(row[0], row[2], owner_id=vk_user_id)
+
+
+
+class UnifiedNPCState(BaseModel):
+    """Campaign-scoped NPC read model; secrets stay separate from public knowledge."""
+
+    entity_id: str
+    name: str
+    race: str | None = None
+    character_class: str | None = None
+    level: int | None = None
+    current_hp: int | None = None
+    max_hp: int | None = None
+    armor_class: int | None = None
+    disposition: str | None = None
+    is_alive: bool = True
+    location_name: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+    public_knowledge: list[Any] = Field(default_factory=list)
+    private_secrets: list[Any] = Field(default_factory=list)
+    dialogue_history: list[Any] = Field(default_factory=list)
+    description: str = ""
+    personality: str = ""
+
+
+class UnifiedLocationState(BaseModel):
+    """Campaign-scoped location read model."""
+
+    entity_id: str
+    name: str
+    description: str = ""
+    arrival_hook: str = ""
+    connections: list[Any] = Field(default_factory=list)
+    exit_aliases: dict[str, Any] = Field(default_factory=dict)
+    npcs_present: list[Any] = Field(default_factory=list)
+    items_available: list[Any] = Field(default_factory=list)
+    item_descriptions: dict[str, Any] = Field(default_factory=dict)
+    state_flags: dict[str, Any] = Field(default_factory=dict)
+    unlocked_exits: list[Any] = Field(default_factory=list)
+    combat_zones: list[Any] = Field(default_factory=list)
+    combat_triggers: dict[str, Any] = Field(default_factory=dict)
+    npc_roles: dict[str, Any] = Field(default_factory=dict)
+
+
+class UnifiedCampaignState(BaseModel):
+    """Read-only aggregate view over RealmAI campaign/world rows and VK binding."""
+
+    schema_version: Literal[1] = 1
+    campaign_id: str
+    name: str
+    vk_peer_id: str | None = None
+    created_at: str | None = None
+    player_names: list[str] = Field(default_factory=list)
+    current_location: UnifiedLocationState | None = None
+    locations: list[UnifiedLocationState] = Field(default_factory=list)
+    npcs: list[UnifiedNPCState] = Field(default_factory=list)
+    interaction_count: int = 0
+    combat_state: dict[str, Any] | None = None
+    raw_campaign: dict[str, Any] = Field(default_factory=dict)
+
+
+def _row_value(row: Any, key: str, default: Any = None) -> Any:
+    if isinstance(row, dict):
+        return row.get(key, default)
+    try:
+        return getattr(row, key)
+    except (AttributeError, TypeError):
+        return default
+
+
+def _as_list(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, (list, tuple)) else []
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _location_state(row: Any, campaign_id: str) -> UnifiedLocationState:
+    row_id = _row_value(row, "id", _row_value(row, "name", "unknown"))
+    return UnifiedLocationState(
+        entity_id=f"realm-location:{campaign_id}:{row_id}",
+        name=str(_row_value(row, "name", "Без названия")),
+        description=str(_row_value(row, "description", "") or ""),
+        arrival_hook=str(_row_value(row, "arrival_hook", "") or ""),
+        connections=_as_list(_row_value(row, "connections")),
+        exit_aliases=_as_dict(_row_value(row, "exit_aliases")),
+        npcs_present=_as_list(_row_value(row, "npcs_present")),
+        items_available=_as_list(_row_value(row, "items_available")),
+        item_descriptions=_as_dict(_row_value(row, "item_descriptions")),
+        state_flags=_as_dict(_row_value(row, "state_flags")),
+        unlocked_exits=_as_list(_row_value(row, "unlocked_exits")),
+        combat_zones=_as_list(_row_value(row, "combat_zones")),
+        combat_triggers=_as_dict(_row_value(row, "combat_triggers")),
+        npc_roles=_as_dict(_row_value(row, "npc_roles")),
+    )
+
+
+def _npc_state(row: Any, campaign_id: str) -> UnifiedNPCState:
+    row_id = _row_value(row, "id", _row_value(row, "name", "unknown"))
+    return UnifiedNPCState(
+        entity_id=f"realm-npc:{campaign_id}:{row_id}",
+        name=str(_row_value(row, "name", "Без имени")),
+        race=_row_value(row, "race"),
+        character_class=_row_value(row, "char_class"),
+        level=_integer(_row_value(row, "level")),
+        current_hp=_integer(_row_value(row, "hp")),
+        max_hp=_integer(_row_value(row, "max_hp")),
+        armor_class=_integer(_row_value(row, "ac")),
+        disposition=str(_row_value(row, "disposition")) if _row_value(row, "disposition") is not None else None,
+        is_alive=bool(_row_value(row, "is_alive", True)),
+        location_name=_row_value(row, "location_name"),
+        aliases=[str(item) for item in _as_list(_row_value(row, "aliases"))],
+        public_knowledge=_as_list(_row_value(row, "knowledge")),
+        private_secrets=_as_list(_row_value(row, "secrets")),
+        dialogue_history=_as_list(_row_value(row, "dialogue_history")),
+        description=str(_row_value(row, "description", "") or ""),
+        personality=str(_row_value(row, "personality", "") or ""),
+    )
+
+
+def from_realm_campaign_rows(
+    campaign_row: Any,
+    *,
+    location_rows: list[Any] | tuple[Any, ...] = (),
+    npc_rows: list[Any] | tuple[Any, ...] = (),
+    vk_peer_id: int | str | None = None,
+) -> UnifiedCampaignState:
+    """Adapt RealmAI campaign, location and NPC rows without writing to storage."""
+    campaign_id = str(_row_value(campaign_row, "id", ""))
+    if not campaign_id:
+        raise ValueError("RealmAI campaign row has no campaign ID.")
+
+    locations = [_location_state(row, campaign_id) for row in location_rows]
+    current_name = _row_value(campaign_row, "current_location")
+    current_location = next((loc for loc in locations if loc.name == current_name), None)
+    combat_raw = _row_value(campaign_row, "combat_state_json")
+    combat_state = _json_object(combat_raw) if combat_raw else None
+
+    raw_campaign = {
+        "id": campaign_id,
+        "name": _row_value(campaign_row, "name"),
+        "current_location": current_name,
+        "interaction_count": _row_value(campaign_row, "interaction_count", 0),
+        "player_names": _as_list(_row_value(campaign_row, "player_names")),
+        "combat_state_json": combat_raw,
+    }
+    created_at = _row_value(campaign_row, "created_at")
+    return UnifiedCampaignState(
+        campaign_id=f"realm-campaign:{campaign_id}",
+        name=str(_row_value(campaign_row, "name", "Без названия")),
+        vk_peer_id=str(vk_peer_id) if vk_peer_id is not None else None,
+        created_at=created_at.isoformat() if hasattr(created_at, "isoformat") else (str(created_at) if created_at else None),
+        player_names=[str(name) for name in _as_list(_row_value(campaign_row, "player_names"))],
+        current_location=current_location,
+        locations=locations,
+        npcs=[_npc_state(row, campaign_id) for row in npc_rows],
+        interaction_count=_integer(_row_value(campaign_row, "interaction_count")) or 0,
+        combat_state=combat_state,
+        raw_campaign=raw_campaign,
+    )
