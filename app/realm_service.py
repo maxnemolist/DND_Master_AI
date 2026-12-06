@@ -159,7 +159,7 @@ def _handle_vk_scene_pickup(
     session: Any,
     *,
     user_id: int,
-    peer_id: int,
+    peer_id: int | None = None,
     active_character: dict[str, Any] | None,
     player_message: str,
     db_factory: Any,
