@@ -330,10 +330,10 @@ def start_combat(
     if trigger is None or trigger.surprise_side == InitiativeSide.BOTH_READY:
         ordered = _sort_by_initiative(combatants)
     elif trigger.surprise_side == InitiativeSide.PLAYERS:
-        ordered = _order_player_surprise(combatants, trigger)
+        ordered = _sort_by_initiative(combatants)
         _apply_surprise_to_enemies(combatants, trigger)
     elif trigger.surprise_side == InitiativeSide.NPCS:
-        ordered = _order_npc_surprise(combatants, trigger)
+        ordered = _sort_by_initiative(combatants)
         _apply_surprise_to_players(combatants)
     else:  # pragma: no cover — StrEnum exhaustiveness guard
         raise ValueError(f"Unknown surprise_side: {trigger.surprise_side}")
