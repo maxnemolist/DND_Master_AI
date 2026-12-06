@@ -1,0 +1,240 @@
+"""Run a read-only unified-state shadow audit against SQLite backups.
+
+Example:
+    python scripts/audit_unified_state.py --peer-id 2000000001 \
+        --vk-db campaign.db --realmai-db data/realmai.db \
+        --output data/unified_state_audit.json
+
+The source databases are opened read-only and copied with SQLite's backup API.
+All comparisons run against temporary snapshots; no migration or write is
+performed against the supplied databases.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from app import characters
+from app.state_adapter import (
+    compare_campaign_views,
+    compare_character_views,
+    from_vk_character_data,
+    load_vk_campaign_state,
+)
+from db.database import get_engine, get_session_factory
+from db.models import CampaignRow, LocationRow, NPCRow
+from sqlalchemy import select
+
+
+def snapshot_database(source_path: str | Path, destination_path: str | Path) -> None:
+    """Create a transactionally consistent SQLite snapshot without writing source."""
+    source = Path(source_path).expanduser().resolve()
+    destination = Path(destination_path).expanduser().resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"Database not found: {source}")
+    source_uri = source.as_uri() + "?mode=ro"
+    with sqlite3.connect(source_uri, uri=True) as src:
+        with sqlite3.connect(destination) as dst:
+            src.backup(dst)
+
+
+def _legacy_campaign_view(
+    campaign: CampaignRow,
+    locations: list[LocationRow],
+    npcs: list[NPCRow],
+) -> dict[str, Any]:
+    """Build the old-format view used by the current RealmAI service."""
+    location_fields = (
+        "name", "description", "arrival_hook", "connections", "exit_aliases",
+        "npcs_present", "items_available", "item_descriptions", "state_flags",
+        "unlocked_exits", "combat_zones", "combat_triggers", "npc_roles",
+    )
+    npc_fields = (
+        "name", "race", "char_class", "level", "hp", "max_hp", "ac",
+        "disposition", "is_alive", "location_name", "aliases", "knowledge",
+        "secrets", "description", "personality",
+    )
+    return {
+        "name": campaign.name,
+        "current_location": campaign.current_location,
+        "interaction_count": campaign.interaction_count,
+        "player_names": list(campaign.player_names or []),
+        "combat_state_json": campaign.combat_state_json,
+        "locations": [
+            {key: getattr(row, key) for key in location_fields}
+            for row in locations
+        ],
+        "npcs": [
+            {key: getattr(row, key) for key in npc_fields}
+            for row in npcs
+        ],
+    }
+
+
+def _comparison_json(comparison: Any) -> dict[str, Any]:
+    return {
+        "entity_id": comparison.entity_id,
+        "matches": comparison.matches,
+        "compared_fields": comparison.compared_fields,
+        "differences": [
+            difference.model_dump(mode="json")
+            for difference in comparison.differences
+        ],
+    }
+
+
+def run_audit(
+    vk_db_path: str | Path,
+    realmai_db_path: str | Path,
+    *,
+    peer_id: int | None = None,
+) -> dict[str, Any]:
+    """Run shadow comparisons using temporary snapshots of both databases."""
+    character_reports: list[dict[str, Any]] = []
+    campaign_reports: list[dict[str, Any]] = []
+
+    with tempfile.TemporaryDirectory(prefix="dnd-state-audit-") as temp_dir:
+        temp = Path(temp_dir)
+        vk_copy = temp / "campaign.snapshot.db"
+        realmai_copy = temp / "realmai.snapshot.db"
+        snapshot_database(vk_db_path, vk_copy)
+        snapshot_database(realmai_db_path, realmai_copy)
+
+        previous_db_path = characters.DB_PATH
+        characters.DB_PATH = str(vk_copy)
+        engine = get_engine(f"sqlite:///{realmai_copy}")
+        session_factory = get_session_factory(engine)
+        try:
+            from admin_server import get_player_character_detail
+
+            with sqlite3.connect(vk_copy) as vk_db:
+                rows = vk_db.execute(
+                    """SELECT id, vk_user_id, data FROM characters
+                       WHERE active = 1 ORDER BY id"""
+                ).fetchall()
+                try:
+                    peer_rows = vk_db.execute(
+                        "SELECT peer_id, campaign_id FROM realm_vk_campaigns ORDER BY peer_id"
+                    ).fetchall()
+                except sqlite3.OperationalError as exc:
+                    if "no such table" in str(exc).lower():
+                        peer_rows = []
+                    else:
+                        raise
+
+            for character_id, owner_id, raw_data in rows:
+                unified = from_vk_character_data(
+                    character_id, raw_data, owner_id=owner_id
+                )
+                legacy = get_player_character_detail(int(character_id))
+                if legacy is None:
+                    character_reports.append({
+                        "entity_id": unified.character_id,
+                        "matches": False,
+                        "compared_fields": [],
+                        "differences": [{"field": "legacy_view", "legacy_value": None,
+                                         "unified_value": "available"}],
+                    })
+                    continue
+                character_reports.append(_comparison_json(
+                    compare_character_views(legacy, unified)
+                ))
+
+            if peer_id is not None:
+                peer_rows = [row for row in peer_rows if int(row[0]) == peer_id]
+
+            session = session_factory()
+            try:
+                for bound_peer_id, campaign_id in peer_rows:
+                    snapshot = load_vk_campaign_state(
+                        int(bound_peer_id), session_factory, vk_db_path=str(vk_copy)
+                    )
+                    if snapshot is None:
+                        campaign_reports.append({
+                            "entity_id": f"realm-campaign:{campaign_id}",
+                            "matches": False,
+                            "compared_fields": [],
+                            "differences": [{"field": "campaign_snapshot",
+                                             "legacy_value": "bound",
+                                             "unified_value": None}],
+                        })
+                        continue
+
+                    campaign = session.get(CampaignRow, str(campaign_id))
+                    if campaign is None:
+                        continue
+                    locations = session.execute(
+                        select(LocationRow).where(
+                            LocationRow.campaign_id == str(campaign_id)
+                        )
+                    ).scalars().all()
+                    npcs = session.execute(
+                        select(NPCRow).where(
+                            NPCRow.campaign_id == str(campaign_id)
+                        )
+                    ).scalars().all()
+                    legacy = _legacy_campaign_view(campaign, locations, npcs)
+                    comparison = compare_campaign_views(legacy, snapshot)
+                    report = _comparison_json(comparison)
+                    report["vk_peer_id"] = int(bound_peer_id)
+                    campaign_reports.append(report)
+            finally:
+                session.close()
+        finally:
+            engine.dispose()
+            characters.DB_PATH = previous_db_path
+
+    all_reports = character_reports + campaign_reports
+    mismatch_count = sum(not report["matches"] for report in all_reports)
+    return {
+        "schema_version": 1,
+        "mode": "read_only_snapshot",
+        "source_databases_modified": False,
+        "characters_checked": len(character_reports),
+        "campaigns_checked": len(campaign_reports),
+        "entities_with_differences": mismatch_count,
+        "characters": character_reports,
+        "campaigns": campaign_reports,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vk-db", default="campaign.db", help="Path to campaign.db")
+    parser.add_argument("--realmai-db", default="data/realmai.db", help="Path to data/realmai.db")
+    parser.add_argument("--peer-id", type=int, help="Limit campaign audit to one VK peer")
+    parser.add_argument("--output", help="Optional JSON report path")
+    args = parser.parse_args()
+
+    try:
+        report = run_audit(
+            args.vk_db, args.realmai_db, peer_id=args.peer_id
+        )
+    except Exception as exc:
+        print(f"Audit failed: {exc}", file=sys.stderr)
+        return 2
+
+    rendered = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.output:
+        output = Path(args.output).expanduser()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered + "\n", encoding="utf-8")
+        print(f"Report written: {output.resolve()}")
+    else:
+        print(rendered)
+
+    print(
+        f"Checked {report['characters_checked']} characters and "
+        f"{report['campaigns_checked']} campaigns; "
+        f"{report['entities_with_differences']} entities have differences."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
