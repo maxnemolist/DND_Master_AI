@@ -182,6 +182,29 @@ class CampaignCharacterStateTests(unittest.TestCase):
         bind_peer_to_campaign(9001, "campaign-a", self.db_path)
         self.assertEqual(characters.get_active_character(100, peer_id=9001)["id"], 2)
 
+
+    def test_legacy_pending_offer_is_attached_to_first_campaign_only(self):
+        legacy_offer = economy.create_offer(
+            100, 1, "Старый торговец", "Старый амулет", 6
+        )
+        # First campaign access materializes the state and adopts legacy offers.
+        self.assertIsNotNone(characters.get_active_character(100, peer_id=9001))
+        self.assertEqual(
+            [item["id"] for item in economy.list_offers(100, 1, peer_id=9001)],
+            [legacy_offer],
+        )
+
+        bind_peer_to_campaign(9001, "campaign-b", self.db_path)
+        self.assertTrue(characters.select_character(100, 1, peer_id=9001))
+        self.assertEqual(economy.list_offers(100, 1, peer_id=9001), [])
+
+        with sqlite3.connect(self.db_path) as db:
+            row = db.execute(
+                "SELECT campaign_id FROM trade_offers WHERE id = ?",
+                (legacy_offer,),
+            ).fetchone()
+        self.assertEqual(row, ("campaign-a",))
+
     def test_party_roster_uses_campaign_specific_character_snapshot(self):
         characters.update_campaign_character_state(
             9001, 100, 1, lambda state: state.update({"current_hp": 4})
