@@ -191,7 +191,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <section id="tab-campaigns" class="panel">
 <h2>Кампании и неигровые персонажи</h2>
 <div class="two">
-<div><div class="row"><strong>Кампании</strong><button class="btn" id="reload-campaigns">Обновить</button></div><div id="campaign-list" class="list"></div></div>
+<div>
+ <div class="row"><strong>Кампании</strong><button class="btn" id="reload-campaigns">Обновить</button></div>
+ <div class="field" style="margin-top:10px"><label for="new-campaign-name">Новая кампания</label><input id="new-campaign-name" maxlength="100" placeholder="Название приключения"></div>
+ <button class="btn primary" id="create-campaign" style="width:100%;margin-bottom:12px">Создать кампанию</button>
+ <div id="campaign-list" class="list"></div>
+</div>
 <div><div id="campaign-detail" class="muted">Выбери кампанию слева.</div><hr><div class="two">
 <div><h3>NPC / противники</h3><div id="npc-list" class="list"></div></div>
 <div><div id="npc-editor" class="muted">Выбери NPC для редактирования.</div></div>
