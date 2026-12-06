@@ -130,9 +130,18 @@ def _campaign_integrity_snapshot(
            FROM campaign_active_characters ORDER BY campaign_id, vk_user_id""",
     )
     integrity: list[dict[str, Any]] = []
+    scoped_state_count = 0
+    scoped_active_count = 0
     for campaign_id, owner_id, character_id, raw_state in state_rows:
         if str(campaign_id) not in campaign_ids:
+            if check_orphans:
+                integrity.append({
+                    "entity_id": f"character-state:{campaign_id}:{character_id}",
+                    "valid": False,
+                    "issues": ["campaign_missing"],
+                })
             continue
+        scoped_state_count += 1
         issues = []
         character = characters_by_id.get(int(character_id))
         if character is None:
@@ -153,7 +162,14 @@ def _campaign_integrity_snapshot(
 
     for campaign_id, owner_id, character_id in active_rows:
         if str(campaign_id) not in campaign_ids:
+            if check_orphans:
+                integrity.append({
+                    "entity_id": f"active-character:{campaign_id}:{owner_id}",
+                    "valid": False,
+                    "issues": ["campaign_missing"],
+                })
             continue
+        scoped_active_count += 1
         issues = []
         character = characters_by_id.get(int(character_id))
         if character is None or character[1] != 1:
@@ -204,8 +220,8 @@ def _campaign_integrity_snapshot(
                 })
 
     return {
-        "character_state_rows_checked": len(state_rows),
-        "active_character_rows_checked": len(active_rows),
+        "character_state_rows_checked": scoped_state_count,
+        "active_character_rows_checked": scoped_active_count,
         "campaign_memory_rows": memory_counts,
         "campaign_trade_rows": trade_counts,
         "integrity_checks": integrity,
