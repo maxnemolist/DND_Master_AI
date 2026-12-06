@@ -746,6 +746,7 @@ def resolve_attack(
     weapon: Weapon,
     advantage: bool = False,
     disadvantage: bool = False,
+    state: "CombatState | None" = None,
 ) -> AttackResult:
     """Resolve a full weapon attack. Mutates defender HP in place. Returns AttackResult.
 
@@ -821,7 +822,7 @@ def resolve_attack(
     # Apply damage
     if damage > 0:
         damage = calculate_effective_damage(defender.character, damage, weapon.damage_type, defender.stat_block)
-        apply_damage(defender, damage, critical=critical)
+        apply_damage(defender, damage, state=state, critical=critical)
 
     return AttackResult(
         attacker=attacker.name,
@@ -1285,6 +1286,9 @@ def apply_damage(
     if was_downed:
         # A creature at 0 HP is unconscious and cannot maintain concentration.
         drop_concentration(combatant, state)
+        # Damage breaks stabilization: the creature starts dying again.
+        if combatant.death_saves.successes >= 3:
+            combatant.death_saves.successes = 0
         if damage >= combatant.character.max_hp:
             combatant.death_saves.failures = 3
             combatant.is_alive = False
@@ -1402,6 +1406,11 @@ def apply_healing(combatant: Combatant, healing: int) -> Combatant:
     If combatant was at 0 HP (unconscious): remove unconscious, reset death saves.
     Mutates in place.
     """
+    if not combatant.is_alive:
+        # Ordinary healing cannot revive a dead creature; resurrection is a
+        # separate mechanic and must explicitly restore its alive state.
+        return combatant
+
     was_at_zero = combatant.character.hp == 0
 
     combatant.character.hp = min(
@@ -1501,6 +1510,7 @@ def resolve_npc_attack(
     npc_attack: NPCAttack,
     advantage: bool = False,
     disadvantage: bool = False,
+    state: "CombatState | None" = None,
 ) -> AttackResult:
     """Resolve a stat-block-driven NPC attack against a combatant.
 
@@ -1544,19 +1554,18 @@ def resolve_npc_attack(
     outcome = check.outcome
     critical = outcome == RollOutcome.CRITICAL_SUCCESS
 
-    if has_condition(defender.conditions, ConditionType.UNCONSCIOUS) or has_condition(
-        defender.conditions, ConditionType.PARALYZED
-    ):
-        critical = True
-        if outcome != RollOutcome.CRITICAL_FAILURE:
-            outcome = RollOutcome.CRITICAL_SUCCESS
-
     if raw_roll == 1:
         hit = False
     elif critical:
         hit = True
     else:
         hit = check.margin >= 0
+
+    # Incapacitated targets are auto-critted only on a successful melee hit.
+    if hit and _crit_eligible_helpless(defender) and _in_melee_range(attacker, defender):
+        critical = True
+        if outcome != RollOutcome.CRITICAL_FAILURE:
+            outcome = RollOutcome.CRITICAL_SUCCESS
 
     damage = 0
     if hit:
@@ -1568,7 +1577,7 @@ def resolve_npc_attack(
 
     if damage > 0:
         damage = calculate_effective_damage(defender.character, damage, npc_attack.damage_type, defender.stat_block)
-        apply_damage(defender, damage, critical=critical)
+        apply_damage(defender, damage, state=state, critical=critical)
 
     return AttackResult(
         attacker=attacker.name,
