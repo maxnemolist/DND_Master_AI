@@ -493,6 +493,8 @@ class RealmVKService:
                 campaign_id = self._campaign_id_for_peer(peer_id)
                 campaign_repo = CampaignRepository(db)
                 campaign = campaign_repo.get_by_id(campaign_id) if campaign_id else None
+                if campaign is not None and getattr(campaign, "status", "active") == "archived":
+                    campaign = None
 
                 if campaign is None:
                     campaign = Campaign(name=f"VK campaign {peer_id}")
