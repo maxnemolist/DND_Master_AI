@@ -287,3 +287,11 @@ class NPCStatBlock(BaseModel):
     constructs) that cannot be reasoned with. Blocks any TRUCE attempt
     (``bot.combat_truce.attempt_truce`` refuses automatically). Default
     ``False`` — sentient NPCs (all current archetypes) stay negotiable."""
+    armor_class: int | None = Field(default=None, ge=1, le=30)
+    hit_points: int | None = Field(default=None, ge=1)
+    ability_scores: dict[str, int] | None = None
+    speed_ft: int = Field(default=30, ge=0)
+    challenge_rating: str | None = None
+    creature_type: str = ""
+    size: str = ""
+    source: str = ""

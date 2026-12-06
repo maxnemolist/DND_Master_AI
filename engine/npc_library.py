@@ -112,6 +112,133 @@ def _build_cultist() -> NPCStatBlock:
 
 
 # ---------------------------------------------------------------------------
+# Bestiary builders (2024-style mechanics summaries; no copied prose)
+# ---------------------------------------------------------------------------
+
+
+def _monster_block(
+    *,
+    tier: NPCTier,
+    archetype: str,
+    hp: int,
+    ac: int,
+    scores: dict[str, int],
+    attacks: list[NPCAttack],
+    cr: str,
+    creature_type: str,
+    size: str,
+    speed_ft: int = 30,
+    multiattack_count: int = 1,
+    resistances: list[DamageType] | None = None,
+    immunities: list[DamageType] | None = None,
+    vulnerabilities: list[DamageType] | None = None,
+    behavior_profile: BehaviorProfile = BehaviorProfile.AGGRESSIVE,
+    aggression_threshold: int = 12,
+    mindless: bool = False,
+    signature_abilities: list[SignatureAbility] | None = None,
+    legendary_actions: list[LegendaryAction] | None = None,
+    legendary_points_per_round: int = 0,
+    phases: list[PhaseTransition] | None = None,
+) -> NPCStatBlock:
+    return NPCStatBlock(
+        tier=tier,
+        archetype=archetype,
+        multiattack_count=multiattack_count,
+        attacks=attacks,
+        damage_resistances=resistances or [],
+        damage_immunities=immunities or [],
+        damage_vulnerabilities=vulnerabilities or [],
+        signature_abilities=signature_abilities or [],
+        legendary_actions=legendary_actions or [],
+        legendary_points_per_round=legendary_points_per_round,
+        phases=phases or [],
+        behavior_profile=behavior_profile,
+        aggression_threshold=aggression_threshold,
+        mindless=mindless,
+        armor_class=ac,
+        hit_points=hp,
+        ability_scores=scores,
+        speed_ft=speed_ft,
+        challenge_rating=cr,
+        creature_type=creature_type,
+        size=size,
+        source="Bestiary (2024-style mechanics summary)",
+    )
+
+
+def _build_goblin() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.MINION, archetype="goblin", hp=7, ac=15, scores={"STR": 8, "DEX": 14, "CON": 10, "INT": 10, "WIS": 8, "CHA": 8}, attacks=[NPCAttack(name="Scimitar", damage_dice="1d6+2", damage_type=DamageType.SLASHING, to_hit_bonus=4), NPCAttack(name="Shortbow", damage_dice="1d6+2", damage_type=DamageType.PIERCING, to_hit_bonus=4, range_type="ranged", range_value=80)], cr="1/4", creature_type="humanoid", size="Small")
+
+
+def _build_kobold() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.MINION, archetype="kobold", hp=5, ac=12, scores={"STR": 7, "DEX": 15, "CON": 9, "INT": 8, "WIS": 7, "CHA": 8}, attacks=[NPCAttack(name="Sling", damage_dice="1d4+2", damage_type=DamageType.BLUDGEONING, to_hit_bonus=4, range_type="ranged", range_value=30), NPCAttack(name="Dagger", damage_dice="1d4+2", damage_type=DamageType.PIERCING, to_hit_bonus=4)], cr="1/8", creature_type="humanoid", size="Small")
+
+
+def _build_skeleton() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.MINION, archetype="skeleton", hp=13, ac=13, scores={"STR": 10, "DEX": 14, "CON": 15, "INT": 6, "WIS": 8, "CHA": 5}, attacks=[NPCAttack(name="Shortsword", damage_dice="1d6+2", damage_type=DamageType.SLASHING, to_hit_bonus=4), NPCAttack(name="Shortbow", damage_dice="1d6+2", damage_type=DamageType.PIERCING, to_hit_bonus=4, range_type="ranged", range_value=80)], cr="1/4", creature_type="undead", size="Medium", vulnerabilities=[DamageType.BLUDGEONING])
+
+
+def _build_zombie() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.MINION, archetype="zombie", hp=22, ac=11, scores={"STR": 14, "DEX": 6, "CON": 16, "INT": 3, "WIS": 6, "CHA": 5}, attacks=[NPCAttack(name="Slam", damage_dice="1d6+2", damage_type=DamageType.BLUDGEONING, to_hit_bonus=4)], cr="1/4", creature_type="undead", size="Medium", immunities=[DamageType.POISON], mindless=True)
+
+
+def _build_giant_rat() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.MINION, archetype="giant_rat", hp=7, ac=12, scores={"STR": 10, "DEX": 15, "CON": 9, "INT": 2, "WIS": 10, "CHA": 4}, attacks=[NPCAttack(name="Bite", damage_dice="1d4+1", damage_type=DamageType.PIERCING, to_hit_bonus=3)], cr="1/8", creature_type="beast", size="Small")
+
+
+def _build_wolf() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.MINION, archetype="wolf", hp=11, ac=13, scores={"STR": 12, "DEX": 15, "CON": 12, "INT": 3, "WIS": 12, "CHA": 6}, attacks=[NPCAttack(name="Bite", damage_dice="2d4+2", damage_type=DamageType.PIERCING, to_hit_bonus=4)], cr="1/4", creature_type="beast", size="Medium", speed_ft=40)
+
+
+def _build_bear() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="bear", hp=34, ac=11, scores={"STR": 19, "DEX": 10, "CON": 16, "INT": 2, "WIS": 13, "CHA": 7}, attacks=[NPCAttack(name="Bite", damage_dice="1d8+4", damage_type=DamageType.PIERCING, to_hit_bonus=6), NPCAttack(name="Claw", damage_dice="1d8+4", damage_type=DamageType.SLASHING, to_hit_bonus=6)], cr="1", creature_type="beast", size="Large", speed_ft=40, multiattack_count=2)
+
+
+def _build_giant_spider() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="giant_spider", hp=26, ac=14, scores={"STR": 14, "DEX": 16, "CON": 12, "INT": 2, "WIS": 11, "CHA": 4}, attacks=[NPCAttack(name="Bite", damage_dice="1d8+2", damage_type=DamageType.PIERCING, to_hit_bonus=4)], cr="2", creature_type="beast", size="Large", signature_abilities=[SignatureAbility(name="Venom", description="Poison damage on a successful bite (simplified: no save).", usage="per_combat", uses_remaining=1, effects=[SignatureAbilityEffect(kind="damage", dice="2d8", damage_type=DamageType.POISON, target_scope="single")])])
+
+
+def _build_orc() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.MINION, archetype="orc", hp=15, ac=13, scores={"STR": 16, "DEX": 12, "CON": 16, "INT": 7, "WIS": 11, "CHA": 10}, attacks=[NPCAttack(name="Greataxe", damage_dice="1d12+3", damage_type=DamageType.SLASHING, to_hit_bonus=5), NPCAttack(name="Javelin", damage_dice="1d6+3", damage_type=DamageType.PIERCING, to_hit_bonus=5, range_type="ranged", range_value=30)], cr="1/2", creature_type="humanoid", size="Medium")
+
+
+def _build_hobgoblin() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="hobgoblin", hp=11, ac=18, scores={"STR": 13, "DEX": 12, "CON": 12, "INT": 10, "WIS": 10, "CHA": 9}, attacks=[NPCAttack(name="Longsword", damage_dice="1d8+1", damage_type=DamageType.SLASHING, to_hit_bonus=3), NPCAttack(name="Longbow", damage_dice="1d8+1", damage_type=DamageType.PIERCING, to_hit_bonus=3, range_type="ranged", range_value=100)], cr="1/2", creature_type="humanoid", size="Medium", behavior_profile=BehaviorProfile.TACTICAL)
+
+
+def _build_bugbear() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="bugbear", hp=27, ac=16, scores={"STR": 15, "DEX": 14, "CON": 14, "INT": 8, "WIS": 11, "CHA": 9}, attacks=[NPCAttack(name="Morningstar", damage_dice="2d4+2", damage_type=DamageType.PIERCING, to_hit_bonus=4)], cr="1", creature_type="humanoid", size="Large", speed_ft=30)
+
+
+def _build_ogre() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="ogre", hp=59, ac=11, scores={"STR": 19, "DEX": 8, "CON": 16, "INT": 5, "WIS": 7, "CHA": 7}, attacks=[NPCAttack(name="Greatclub", damage_dice="2d8+4", damage_type=DamageType.BLUDGEONING, to_hit_bonus=6)], cr="1/2", creature_type="giant", size="Large")
+
+
+def _build_troll() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="troll", hp=84, ac=15, scores={"STR": 18, "DEX": 13, "CON": 20, "INT": 7, "WIS": 9, "CHA": 7}, attacks=[NPCAttack(name="Bite", damage_dice="1d6+4", damage_type=DamageType.PIERCING, to_hit_bonus=7), NPCAttack(name="Claw", damage_dice="1d6+4", damage_type=DamageType.SLASHING, to_hit_bonus=7)], cr="5", creature_type="giant", size="Large", multiattack_count=3)
+
+
+def _build_owlbear() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="owlbear", hp=59, ac=13, scores={"STR": 20, "DEX": 12, "CON": 17, "INT": 3, "WIS": 12, "CHA": 7}, attacks=[NPCAttack(name="Beak", damage_dice="1d10+5", damage_type=DamageType.PIERCING, to_hit_bonus=7), NPCAttack(name="Claws", damage_dice="2d6+5", damage_type=DamageType.SLASHING, to_hit_bonus=7)], cr="3", creature_type="monstrosity", size="Large", speed_ft=40, multiattack_count=2)
+
+
+def _build_harpy() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="harpy", hp=38, ac=11, scores={"STR": 12, "DEX": 13, "CON": 12, "INT": 7, "WIS": 10, "CHA": 13}, attacks=[NPCAttack(name="Claws", damage_dice="2d4+2", damage_type=DamageType.SLASHING, to_hit_bonus=4)], cr="1", creature_type="monstrosity", size="Medium", speed_ft=60, multiattack_count=2)
+
+
+def _build_ghoul() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="ghoul", hp=22, ac=12, scores={"STR": 13, "DEX": 15, "CON": 10, "INT": 7, "WIS": 10, "CHA": 6}, attacks=[NPCAttack(name="Bite", damage_dice="1d6+2", damage_type=DamageType.PIERCING, to_hit_bonus=4), NPCAttack(name="Claws", damage_dice="2d4+2", damage_type=DamageType.SLASHING, to_hit_bonus=4)], cr="1", creature_type="undead", size="Medium", speed_ft=30, multiattack_count=2)
+
+
+def _build_dragon_wyrmling() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.ELITE, archetype="dragon_wyrmling", hp=27, ac=17, scores={"STR": 15, "DEX": 10, "CON": 15, "INT": 10, "WIS": 11, "CHA": 13}, attacks=[NPCAttack(name="Bite", damage_dice="1d10+3", damage_type=DamageType.PIERCING, to_hit_bonus=5)], cr="2", creature_type="dragon", size="Medium", signature_abilities=[SignatureAbility(name="Fire Breath", description="Fire damage in a line/cone (simplified: no save).", usage="per_combat", uses_remaining=1, effects=[SignatureAbilityEffect(kind="damage", dice="3d6", damage_type=DamageType.FIRE, target_scope="single")])])
+
+
+def _build_young_red_dragon() -> NPCStatBlock:
+    return _monster_block(tier=NPCTier.BOSS, archetype="young_red_dragon", hp=178, ac=18, scores={"STR": 23, "DEX": 10, "CON": 21, "INT": 14, "WIS": 11, "CHA": 19}, attacks=[NPCAttack(name="Bite", damage_dice="2d10+6", damage_type=DamageType.PIERCING, to_hit_bonus=8), NPCAttack(name="Claw", damage_dice="2d6+6", damage_type=DamageType.SLASHING, to_hit_bonus=8)], cr="8", creature_type="dragon", size="Large", speed_ft=40, multiattack_count=3, signature_abilities=[SignatureAbility(name="Fire Breath", description="Heavy fire damage (simplified: no save).", usage="per_combat", uses_remaining=1, effects=[SignatureAbilityEffect(kind="damage", dice="7d6", damage_type=DamageType.FIRE, target_scope="single")])], legendary_actions=[LegendaryAction(name="Wing Attack", cost=2, description="Bludgeoning damage with wings.", effects=[SignatureAbilityEffect(kind="damage", dice="2d6+6", damage_type=DamageType.BLUDGEONING, target_scope="single")])], legendary_points_per_round=1, phases=[PhaseTransition(trigger_hp_percent=66, narrative_cue="The dragon's breath smoulders hotter.", attack_bonus=1), PhaseTransition(trigger_hp_percent=33, narrative_cue="The wounded dragon fights with desperate fury.", attack_bonus=2, save_bonus=2)], behavior_profile=BehaviorProfile.TACTICAL, aggression_threshold=8)
+
+
+# ---------------------------------------------------------------------------
 # Elite builders
 # ---------------------------------------------------------------------------
 
@@ -481,6 +608,24 @@ ARCHETYPE_BUILDERS: dict[str, Callable[[], NPCStatBlock]] = {
     "guard": _build_guard,
     "bandit": _build_bandit,
     "cultist": _build_cultist,
+    "goblin": _build_goblin,
+    "kobold": _build_kobold,
+    "skeleton": _build_skeleton,
+    "zombie": _build_zombie,
+    "giant_rat": _build_giant_rat,
+    "wolf": _build_wolf,
+    "bear": _build_bear,
+    "giant_spider": _build_giant_spider,
+    "orc": _build_orc,
+    "hobgoblin": _build_hobgoblin,
+    "bugbear": _build_bugbear,
+    "ogre": _build_ogre,
+    "troll": _build_troll,
+    "owlbear": _build_owlbear,
+    "harpy": _build_harpy,
+    "ghoul": _build_ghoul,
+    "dragon_wyrmling": _build_dragon_wyrmling,
+    "young_red_dragon": _build_young_red_dragon,
     "soldier": _build_soldier,
     "captain": _build_captain,
     "brute": _build_brute,

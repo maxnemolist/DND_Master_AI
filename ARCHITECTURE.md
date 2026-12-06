@@ -14,7 +14,7 @@ VK Long Poll (main.py)
   -> персонажи/импорт Dice20/портреты (campaign.db)
   -> настройки AI-провайдера (data/ai_provider.json, ключ только в .env)
 
-Детерминированный движок (engine/*): dice, combat, conditions, character, inventory, spells, npc_ai
+Детерминированный движок (engine/*): dice, combat, conditions, character, inventory, spells, npc_ai, npc_library (бестиарий/NPC archetypes)
 LLM-слой (ai/*): interpreter, narrator, world/NPC/story генераторы, provider client
 Память (memory/*): sliding window/summaries/context assembly; semantic/Chroma опционален
 ```
@@ -27,7 +27,7 @@ LLM-слой (ai/*): interpreter, narrator, world/NPC/story генераторы
 
 ## VK runtime
 
-`app/characters.py` хранит исходный лист персонажа и campaign overlay. `app/party.py` собирает состав по `campaign_members` и campaign-specific active character. `app/checks.py` детерминированно определяет skill checks. `app/economy.py` ведёт золото/инвентарь/торговлю: при наличии кампании — в overlay, без кампании — в legacy wallet. `app/vk_sessions.py` хранит флаг игровой сессии по `peer_id`. `app/world.py` и `app/campaign_memory.py` разделяют legacy peer-историю и campaign-owned messages/facts.
+`app/characters.py` хранит исходный лист персонажа и campaign overlay; там же long/short rest и зелья лечения. `app/party.py` собирает состав по `campaign_members` и campaign-specific active character. `app/checks.py` детерминированно определяет skill checks. `app/economy.py` ведёт золото/инвентарь/торговлю: при наличии кампании — в overlay, без кампании — в legacy wallet. `app/vk_sessions.py` хранит флаг игровой сессии по `peer_id`. `app/world.py` и `app/campaign_memory.py` разделяют legacy peer-историю и campaign-owned messages/facts.
 
 ## RealmAI pipeline
 

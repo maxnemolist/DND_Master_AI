@@ -2232,6 +2232,280 @@ def change_inventory(vk_user_id, character_id, item, remove=False, peer_id=None)
     return True, "Предмет удалён." if remove else f"Добавлено: {item}."
 
 
+def _safe_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _death_saves_state(state):
+    raw = state.get("death_saves") if isinstance(state.get("death_saves"), dict) else {}
+    return {
+        "successes": max(0, _safe_int(raw.get("successes"), 0)),
+        "failures": max(0, _safe_int(raw.get("failures"), 0)),
+    }
+
+
+def _restore_resources_for_rest(state, *, long_rest):
+    resources = state.get("resources")
+    items = []
+    if isinstance(resources, list):
+        items = [item for item in resources if isinstance(item, dict)]
+    elif isinstance(resources, dict):
+        items = [item for item in resources.values() if isinstance(item, dict)]
+    for item in items:
+        restore = str(item.get("restore_on") or "").casefold()
+        if not long_rest and restore != "short":
+            continue
+        if item.get("max") is not None:
+            try:
+                item["current"] = int(item["max"])
+            except (TypeError, ValueError):
+                pass
+
+
+def _reset_spell_slots_for_long_rest(state):
+    if isinstance(state.get("spell_slots_max"), dict) and isinstance(state.get("spell_slots_remaining"), dict):
+        state["spell_slots_remaining"] = dict(state["spell_slots_max"])
+    if isinstance(state.get("used_slots"), list):
+        state["used_slots"] = [0] * len(state["used_slots"])
+    elif isinstance(state.get("spell_slots"), list):
+        state["used_slots"] = [0] * len(state["spell_slots"])
+
+
+def _rest_character_info(vk_user_id, character_id, peer_id=None):
+    row = get_character(vk_user_id, character_id, peer_id=peer_id)
+    if not row:
+        return None
+    raw = row[2]
+    data = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    game_state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
+    level = _safe_int(data.get("level") or game_state.get("level") or 1, 1)
+    level = min(max(level, 1), 20)
+    con_raw = data.get("constitution")
+    if con_raw in (None, ""):
+        con_raw = _field_value(
+            data.get("fields") or {}, *_ABILITY_ALIASES.get("constitution", ())
+        )
+    con_mod = (_safe_int(con_raw, 10) - 10) // 2
+    hit_die_size = 8
+    match = re.search(r"d\s*(\d+)", str(data.get("hit_dice") or ""), re.IGNORECASE)
+    if match:
+        hit_die_size = int(match.group(1))
+    else:
+        sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+        hit_die_size = _safe_int(sheet.get("hit_die_size"), 8) or 8
+    hit_die_size = min(max(hit_die_size, 4), 20)
+    return {"level": level, "con_mod": con_mod, "hit_die_size": hit_die_size}
+
+
+def long_rest(vk_user_id, character_id, peer_id=None):
+    """Restore HP/spell slots/hit dice after a long rest (2024 rules)."""
+
+    def mutate_state(state):
+        maximum = _safe_positive_int(state.get("max_hp"))
+        if maximum is None:
+            raise ValueError("Максимум хитов не распознан.")
+        state["current_hp"] = maximum
+        state["temp_hp"] = 0
+        state["temporary_hp"] = 0
+        state["death_saves"] = {"successes": 0, "failures": 0}
+        exhaustion = _safe_int(state.get("exhaustion"), 0)
+        if exhaustion > 0:
+            state["exhaustion"] = exhaustion - 1
+        if isinstance(state.get("hit_dice_used"), dict):
+            state["hit_dice_used"] = {key: 0 for key in state["hit_dice_used"]}
+        _reset_spell_slots_for_long_rest(state)
+        _restore_resources_for_rest(state, long_rest=True)
+        return state
+
+    if has_campaign_binding(peer_id):
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, mutate_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, f"Длинный отдых: HP {result['current_hp']}/{result['max_hp']}, ячейки заклинаний и кости хитов восстановлены."
+
+    def mutate_legacy(data):
+        state = get_game_state({"data": data})
+        mutate_state(state)
+        data["hp"] = str(state["current_hp"])
+
+    try:
+        ok, result = update_character_data(vk_user_id, character_id, mutate_legacy)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, result
+    state = result["game_state"]
+    return True, f"Длинный отдых: HP {state['current_hp']}/{state['max_hp']}, ячейки заклинаний и кости хитов восстановлены."
+
+
+def short_rest(vk_user_id, character_id, peer_id=None, dice_count=1):
+    """Spend Hit Dice to heal during a short rest (2024 rules)."""
+    try:
+        dice_count = int(dice_count)
+    except (TypeError, ValueError):
+        return False, "Число костей хитов должно быть целым."
+    if not 1 <= dice_count <= 20:
+        return False, "Число костей хитов должно быть от 1 до 20."
+    info = _rest_character_info(vk_user_id, character_id, peer_id=peer_id)
+    if info is None:
+        return False, "Персонаж не найден."
+    outcome: dict[str, int] = {}
+
+    def mutate_state(state):
+        saves = _death_saves_state(state)
+        if saves["failures"] >= 3:
+            raise ValueError("Персонаж мёртв: короткий отдых не помогает.")
+        maximum = _safe_positive_int(state.get("max_hp"))
+        if maximum is None:
+            raise ValueError("Максимум хитов не распознан.")
+        used_map = state.get("hit_dice_used") if isinstance(state.get("hit_dice_used"), dict) else {}
+        total_used = sum(max(0, _safe_int(value, 0)) for value in used_map.values())
+        available = max(0, info["level"] - total_used)
+        if available <= 0:
+            raise ValueError("Нет доступных костей хитов. Нужен длинный отдых.")
+        spend = min(dice_count, available)
+        from engine.dice import roll as _roll
+
+        healing = 0
+        for _ in range(spend):
+            healing += max(0, _roll(f"1d{info['hit_die_size']}").total + info["con_mod"])
+        key = next(iter(used_map), "character")
+        used_map[key] = _safe_int(used_map.get(key), 0) + spend
+        state["hit_dice_used"] = used_map
+        _restore_resources_for_rest(state, long_rest=False)
+        old = _safe_int(state.get("current_hp"), 0)
+        new_value = min(maximum, old + healing)
+        state["current_hp"] = new_value
+        if old == 0 and new_value > 0:
+            state["death_saves"] = {"successes": 0, "failures": 0}
+        outcome.update({"spent": spend, "healed": new_value - old, "current": new_value, "maximum": maximum})
+        return state
+
+    def success_text():
+        return (
+            f"Короткий отдых: потрачено костей хитов {outcome.get('spent', 0)}, "
+            f"восстановлено HP +{outcome.get('healed', 0)} ({outcome.get('current')}/{outcome.get('maximum')})."
+        )
+
+    if has_campaign_binding(peer_id):
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, mutate_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, success_text()
+
+    def mutate_legacy(data):
+        state = get_game_state({"data": data})
+        mutate_state(state)
+        data["hp"] = str(state["current_hp"])
+
+    try:
+        ok, result = update_character_data(vk_user_id, character_id, mutate_legacy)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, result
+    return True, success_text()
+
+
+def _remove_one_healing_potion(state):
+    needle = "зелье лечения"
+    extra = state.get("extra_inventory")
+    if isinstance(extra, list):
+        for index, item in enumerate(extra):
+            if isinstance(item, str) and needle in item.casefold():
+                del extra[index]
+                state["extra_inventory"] = extra
+                return True
+    purchased = state.get("purchased_inventory")
+    if isinstance(purchased, list):
+        for index, item in enumerate(purchased):
+            if isinstance(item, dict):
+                if needle in str(item.get("name") or "").casefold():
+                    quantity = _safe_int(item.get("quantity"), 1)
+                    if quantity <= 1:
+                        del purchased[index]
+                    else:
+                        item["quantity"] = quantity - 1
+                    state["purchased_inventory"] = purchased
+                    return True
+            elif isinstance(item, str) and needle in item.casefold():
+                del purchased[index]
+                state["purchased_inventory"] = purchased
+                return True
+    return False
+
+
+def use_healing_potion(vk_user_id, character_id, peer_id=None, heal_total=None):
+    """Drink one regular healing potion (2d4+2) from the character inventory."""
+    if heal_total is not None:
+        try:
+            heal_total = int(heal_total)
+        except (TypeError, ValueError):
+            return False, "Сумма лечения должна быть целым числом."
+        if not 3 <= heal_total <= 10:
+            return False, "Обычное зелье лечения восстанавливает от 3 до 10 HP."
+    outcome: dict[str, int] = {}
+
+    def mutate_state(state):
+        saves = _death_saves_state(state)
+        if saves["failures"] >= 3:
+            raise ValueError("Персонаж мёртв: обычное зелье не поможет.")
+        maximum = _safe_positive_int(state.get("max_hp"))
+        if maximum is None:
+            raise ValueError("Максимум хитов не распознан.")
+        if not _remove_one_healing_potion(state):
+            raise ValueError("Нет зелья лечения в инвентаре.")
+        amount = heal_total
+        if amount is None:
+            from engine.dice import roll as _roll
+
+            amount = _roll("2d4+2").total
+        old = _safe_int(state.get("current_hp"), 0)
+        new_value = min(maximum, old + int(amount))
+        state["current_hp"] = new_value
+        if old == 0 and new_value > 0:
+            state["death_saves"] = {"successes": 0, "failures": 0}
+        outcome.update({"old": old, "new": new_value, "maximum": maximum})
+        return state
+
+    def success_text():
+        return (
+            f"Выпито зелье лечения: +{outcome.get('new', 0) - outcome.get('old', 0)} HP "
+            f"({outcome.get('old')}->{outcome.get('new')}/{outcome.get('maximum')})."
+        )
+
+    if has_campaign_binding(peer_id):
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, mutate_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, success_text()
+
+    def mutate_legacy(data):
+        state = get_game_state({"data": data})
+        mutate_state(state)
+        data["hp"] = str(state["current_hp"])
+
+    try:
+        ok, result = update_character_data(vk_user_id, character_id, mutate_legacy)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, result
+    return True, success_text()
+
+
 def format_game_state(character):
     state = get_game_state(character)
     if "current_hp" in state and "max_hp" in state:

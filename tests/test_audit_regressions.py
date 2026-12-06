@@ -1,8 +1,14 @@
 """Regression tests for the read-only audit fixes (2026-12-06)."""
 
+import json
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from app import characters
 
 from engine.character import Ability, AbilityScores, Character, CharacterClass, Race, Size
 from engine.combat import CombatSide, Combatant, CombatState, resolve_attack_with_rolls
@@ -299,6 +305,145 @@ class LocationSanitizationTests(unittest.TestCase):
         self.assertFalse(
             any("connects to missing location 'Площадь'" in issue for issue in issues)
         )
+
+
+class RestAndPotionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self.temp.name) / "campaign.db")
+        self.path_patch = patch("app.characters.DB_PATH", self.db_path)
+        self.path_patch.start()
+        characters.init_characters()
+        characters.init_active_characters()
+
+    def tearDown(self):
+        self.path_patch.stop()
+        self.temp.cleanup()
+
+    def _insert_character(self, game_state):
+        data = {
+            "name": "Герой",
+            "level": 3,
+            "hit_dice": "3d10",
+            "constitution": 14,
+            "max_hp": "20",
+            "hp": "20",
+            "armor_class": "15",
+            "game_state": game_state,
+        }
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO characters (id, vk_user_id, name, data, pdf_hash, active)
+                   VALUES (1, 100, 'Герой', ?, 'hash', 1)""",
+                (json.dumps(data, ensure_ascii=False),),
+            )
+
+    def _stored_state(self):
+        row = characters.get_character(100, 1)
+        self.assertIsNotNone(row)
+        return json.loads(row[2])["game_state"]
+
+    def test_long_rest_restores_hp_slots_hit_dice_and_resources(self):
+        self._insert_character({
+            "current_hp": 3, "max_hp": 20, "temp_hp": 5, "temporary_hp": 5,
+            "death_saves": {"successes": 2, "failures": 1}, "exhaustion": 2,
+            "spell_slots": [2, 1], "used_slots": [2, 1],
+            "hit_dice_used": {"fighter": 2},
+            "resources": [{"name": "Второе дыхание", "current": 0, "max": 1, "restore_on": "short"}],
+            "extra_inventory": [],
+        })
+        ok, message = characters.long_rest(100, 1)
+        self.assertTrue(ok, message)
+        state = self._stored_state()
+        self.assertEqual(state["current_hp"], 20)
+        self.assertEqual(state["temporary_hp"], 0)
+        self.assertEqual(state["death_saves"], {"successes": 0, "failures": 0})
+        self.assertEqual(state["exhaustion"], 1)
+        self.assertEqual(state["used_slots"], [0, 0])
+        self.assertEqual(state["hit_dice_used"], {"fighter": 0})
+        self.assertEqual(state["resources"][0]["current"], 1)
+
+    def test_short_rest_spends_hit_die_and_heals_with_con_bonus(self):
+        self._insert_character({
+            "current_hp": 5, "max_hp": 20, "hit_dice_used": {"fighter": 1},
+            "extra_inventory": [],
+        })
+        with patch("engine.dice.roll", return_value=SimpleNamespace(total=6)) as roll:
+            ok, message = characters.short_rest(100, 1, dice_count=1)
+        self.assertTrue(ok, message)
+        roll.assert_called_once_with("1d10")
+        state = self._stored_state()
+        self.assertEqual(state["current_hp"], 13)
+        self.assertEqual(state["hit_dice_used"], {"fighter": 2})
+        self.assertIn("+8", message)
+        self.assertIn("(13/20)", message)
+
+    def test_healing_potion_consumes_item_and_heals(self):
+        self._insert_character({
+            "current_hp": 5, "max_hp": 20,
+            "extra_inventory": ["зелье лечения"],
+            "death_saves": {"successes": 1, "failures": 2},
+        })
+        ok, message = characters.use_healing_potion(100, 1, heal_total=7)
+        self.assertTrue(ok, message)
+        state = self._stored_state()
+        self.assertEqual(state["current_hp"], 12)
+        self.assertEqual(state["extra_inventory"], [])
+
+    def test_healing_potion_rejects_dead_character_and_bad_total(self):
+        self._insert_character({
+            "current_hp": 0, "max_hp": 20,
+            "extra_inventory": ["зелье лечения"],
+            "death_saves": {"successes": 0, "failures": 3},
+        })
+        ok, message = characters.use_healing_potion(100, 1, heal_total=99)
+        self.assertFalse(ok)
+        ok, message = characters.use_healing_potion(100, 1, heal_total=7)
+        self.assertFalse(ok)
+        self.assertIn("мёртв", message)
+        self.assertEqual(self._stored_state()["extra_inventory"], ["зелье лечения"])
+
+
+class BestiaryTests(unittest.TestCase):
+    def test_monster_archetypes_are_registered_and_fresh(self):
+        from engine.npc_library import get_archetype, list_archetypes
+
+        names = list_archetypes()
+        for expected in ("goblin", "orc", "skeleton", "owlbear", "young_red_dragon"):
+            self.assertIn(expected, names)
+        first = get_archetype("goblin")
+        second = get_archetype("goblin")
+        self.assertIsNot(first, second)
+        self.assertEqual(first.hit_points, 7)
+        self.assertEqual(first.armor_class, 15)
+        self.assertEqual(first.ability_scores["DEX"], 14)
+        self.assertTrue(any(a.range_type == "ranged" for a in first.attacks))
+
+    def test_russian_monster_names_infer_bestiary_archetypes(self):
+        from app import vk_combat
+
+        self.assertEqual(vk_combat._infer_generic_combat_archetype("гоблин"), "goblin")
+        self.assertEqual(vk_combat._infer_generic_combat_archetype("хобгоблин"), "hobgoblin")
+        self.assertEqual(vk_combat._infer_generic_combat_archetype("совомедведь"), "owlbear")
+        self.assertEqual(
+            vk_combat._infer_generic_combat_archetype("красный дракон"),
+            "young_red_dragon",
+        )
+
+    def test_bestiary_stat_block_flows_into_npc_stats(self):
+        from bot.scene_hydration import _build_npc_by_context
+
+        npc = _build_npc_by_context(
+            name="гоблин",
+            location_name="Лес",
+            arc=None,
+            world_role_hint="goblin",
+        )
+        self.assertEqual(npc.hp, 7)
+        self.assertEqual(npc.max_hp, 7)
+        self.assertEqual(npc.ac, 15)
+        self.assertEqual(npc.ability_scores.DEX, 14)
+        self.assertEqual(npc.stat_block.archetype, "goblin")
 
 
 if __name__ == "__main__":

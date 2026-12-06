@@ -57,26 +57,53 @@ def _stats_from_stat_block(
     fixed per-tier table so combat-capable NPCs are no longer one-shot.
     """
     if sb.tier == NPCTier.MINION:
-        return (
-            8,
-            8,
-            12,
-            AbilityScores(STR=10, DEX=10, CON=10, INT=10, WIS=10, CHA=10),
+        hp = max_hp = 8
+        ac = 12
+        scores = AbilityScores(STR=10, DEX=10, CON=10, INT=10, WIS=10, CHA=10)
+    elif sb.tier == NPCTier.ELITE:
+        hp = max_hp = 25
+        ac = 14
+        scores = AbilityScores(STR=14, DEX=12, CON=13, INT=10, WIS=12, CHA=12)
+    else:  # BOSS
+        hp = max_hp = 55
+        ac = 16
+        scores = AbilityScores(STR=16, DEX=14, CON=14, INT=12, WIS=14, CHA=14)
+
+    # Bestiary stat blocks carry their own defenses; tier values remain the
+    # fallback for generic library archetypes that do not specify them.
+    if sb.hit_points:
+        hp = max_hp = int(sb.hit_points)
+    if sb.armor_class:
+        ac = int(sb.armor_class)
+    if sb.ability_scores:
+        raw = {str(key).strip().upper(): value for key, value in sb.ability_scores.items()}
+        aliases = {
+            "STR": ("STRENGTH", "СИЛ"),
+            "DEX": ("DEXTERITY", "ЛОВ"),
+            "CON": ("CONSTITUTION", "ТЕЛ"),
+            "INT": ("INTELLIGENCE", "ИНТ"),
+            "WIS": ("WISDOM", "МДР"),
+            "CHA": ("CHARISMA", "ХАР"),
+        }
+
+        def _pick(code: str, current: int) -> int:
+            for key in (code, *aliases[code]):
+                if key in raw:
+                    try:
+                        return int(raw[key])  # type: ignore[arg-type]
+                    except (TypeError, ValueError):
+                        continue
+            return current
+
+        scores = AbilityScores(
+            STR=_pick("STR", scores.STR),
+            DEX=_pick("DEX", scores.DEX),
+            CON=_pick("CON", scores.CON),
+            INT=_pick("INT", scores.INT),
+            WIS=_pick("WIS", scores.WIS),
+            CHA=_pick("CHA", scores.CHA),
         )
-    if sb.tier == NPCTier.ELITE:
-        return (
-            25,
-            25,
-            14,
-            AbilityScores(STR=14, DEX=12, CON=13, INT=10, WIS=12, CHA=12),
-        )
-    # BOSS
-    return (
-        55,
-        55,
-        16,
-        AbilityScores(STR=16, DEX=14, CON=14, INT=12, WIS=14, CHA=14),
-    )
+    return hp, max_hp, ac, scores
 
 
 def _level_from_tier(tier: NPCTier) -> int:

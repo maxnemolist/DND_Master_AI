@@ -943,6 +943,9 @@ def handle_help_command(user_id, peer_id, text):
         "/персонаж карточка — лист активного персонажа",
         "/персонаж состояние — ХП, золото и инвентарь",
         "/персонаж кз 15 — исправить класс защиты активного персонажа",
+        "/отдых короткий [число костей] — потратить кости хитов и восстановить HP",
+        "/отдых длинный — полный отдых: HP, ячейки и кости хитов",
+        "/зелье [сумма] — выпить обычное зелье лечения (2d4+2)",
         "/факт список — журнал подтверждённых фактов мира",
         "",
         "КАМПАНИИ:",
@@ -1987,6 +1990,43 @@ def import_pdf_from_url(url, vk_user_id, peer_id):
             response.close()
 
 
+def handle_rest_command(user_id, peer_id, text):
+    active = characters.get_active_character(user_id, peer_id=peer_id)
+    if not active:
+        send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID")
+        return
+    parts = text.strip().split()
+    mode = parts[1].lower() if len(parts) > 1 else ""
+    if mode in {"короткий", "коротк", "short"}:
+        dice_count = parse_bounded_int(parts[2], 1, 20) if len(parts) > 2 else 1
+        if dice_count is None:
+            send_message(peer_id, "Формат: /отдых короткий [число костей хитов от 1 до 20].")
+            return
+        ok, result = characters.short_rest(user_id, active["id"], peer_id=peer_id, dice_count=dice_count)
+    elif mode in {"длинный", "длин", "long"}:
+        ok, result = characters.long_rest(user_id, active["id"], peer_id=peer_id)
+    else:
+        send_message(peer_id, "Формат: /отдых короткий [число костей] или /отдых длинный.")
+        return
+    send_message(peer_id, result)
+
+
+def handle_potion_command(user_id, peer_id, text):
+    active = characters.get_active_character(user_id, peer_id=peer_id)
+    if not active:
+        send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID")
+        return
+    parts = text.strip().split()
+    heal_total = None
+    if len(parts) > 1:
+        heal_total = parse_bounded_int(parts[1], 3, 10)
+        if heal_total is None:
+            send_message(peer_id, "Формат: /зелье или /зелье 7 (обычное зелье лечения: 3–10 HP).")
+            return
+    ok, result = characters.use_healing_potion(user_id, active["id"], peer_id=peer_id, heal_total=heal_total)
+    send_message(peer_id, result)
+
+
 def handle_character_command(user_id, peer_id, text):
     parts = text.strip().split()
     command = parts[1].lower() if len(parts) > 1 else ""
@@ -2406,6 +2446,16 @@ def main():
 
                 if lower.startswith(("/сессия", "!сессия")):
                     handle_session_command(user_id, peer_id, text)
+                    continue
+
+                if lower.startswith(("/отдых", "!отдых")):
+                    party.register_member(peer_id, user_id)
+                    handle_rest_command(user_id, peer_id, text)
+                    continue
+
+                if lower.startswith(("/зелье", "!зелье")):
+                    party.register_member(peer_id, user_id)
+                    handle_potion_command(user_id, peer_id, text)
                     continue
 
                 if lower.startswith(("/бой", "!бой")):

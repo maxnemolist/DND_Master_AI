@@ -622,6 +622,24 @@ def _infer_generic_combat_archetype(name: str) -> str | None:
     """Infer only well-known generic NPC roles for an explicit /бой command."""
     value = _normalise_npc_reference(name)
     role_patterns = (
+        ("hobgoblin", r"\bхобгоблин\w*\b"),
+        ("goblin", r"\bгоблин\w*\b"),
+        ("kobold", r"\bкобольд\w*\b"),
+        ("orc", r"\bорк\w*\b"),
+        ("skeleton", r"\bскелет\w*\b"),
+        ("zombie", r"\bзомби\b"),
+        ("ghoul", r"\b(?:гул\w*|вурдалак\w*)\b"),
+        ("wolf", r"\bволк\w*\b"),
+        ("giant_rat", r"\bгигант\w*\s+крыс\w*|\bкрыс\w*\b"),
+        ("giant_spider", r"\b(?:паук\w*|паучих\w*)\b"),
+        ("bear", r"\bмедвед\w*\b"),
+        ("bugbear", r"\b(?:багбир\w*|бугбир\w*)\b"),
+        ("ogre", r"\bогр\w*\b"),
+        ("troll", r"\bтролл\w*\b"),
+        ("owlbear", r"\bсовомедвед\w*\b|\bсовмедвед\w*\b"),
+        ("harpy", r"\bгарпи\w*\b"),
+        ("dragon_wyrmling", r"\bдракончик\w*\b|\bдетеныш\w*\s+дракон\w*"),
+        ("young_red_dragon", r"\bкрасн\w*\s+дракон\w*|\bмолод\w*\s+дракон\w*"),
         ("guard", r"\b(?:страж\w*|охран\w*|караул\w*|дозор\w*|часов\w*)\b"),
         ("soldier", r"\b(?:солдат\w*|воин\w*)\b"),
         ("bandit", r"\b(?:бандит\w*|разбойник\w*|грабител\w*)\b"),
@@ -727,8 +745,8 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
             if npc is None:
                 raise ValueError(
                     f"В текущем мире не найден противник «{requested}». "
-                    "Для стандартного противника укажи тип (например, стражник, "
-                    "солдат или бандит); для уникального NPC сначала введи его в сцену."
+                    "Для стандартного противника укажи тип (например, стражник, гоблин, орк или скелет); "
+                    "для уникального NPC сначала введи его в сцену."
                 )
             available_npcs.append(npc)
             resolved.append(npc.name)
