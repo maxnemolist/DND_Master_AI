@@ -1952,6 +1952,93 @@ def update_player_character(character_id: int, payload: dict[str, Any]) -> None:
         db.commit()
 
 
+def _portrait_path(character_id: int) -> Path:
+    if character_id < 1:
+        raise ValueError("Неверный ID персонажа.")
+    return PORTRAITS_DIR / f"{character_id}.webp"
+
+
+def save_character_portrait(character_id: int, raw: bytes) -> dict[str, Any]:
+    """Validate, normalize and persist a character portrait as a bounded WebP."""
+    if not raw:
+        raise ValueError("Файл изображения пуст.")
+    if len(raw) > MAX_PORTRAIT_UPLOAD_BYTES:
+        raise ValueError("Изображение слишком большое (максимум 8 МБ).")
+    if get_player_character_detail(character_id) is None:
+        raise ValueError("Персонаж не найден или архивирован.")
+    try:
+        with Image.open(BytesIO(raw)) as source:
+            if source.format not in {"JPEG", "PNG", "WEBP"}:
+                raise ValueError("Поддерживаются только изображения JPG, PNG и WebP.")
+            width, height = source.size
+            if width < 1 or height < 1 or width * height > MAX_PORTRAIT_PIXELS:
+                raise ValueError("Слишком большое разрешение изображения.")
+            source.verify()
+        with Image.open(BytesIO(raw)) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+            PORTRAITS_DIR.mkdir(parents=True, exist_ok=True)
+            destination = _portrait_path(character_id)
+            temporary = destination.with_suffix(".tmp")
+            image.save(temporary, format="WEBP", quality=86, method=6)
+            temporary.replace(destination)
+    except UnidentifiedImageError as exc:
+        raise ValueError("Файл не распознан как изображение.") from exc
+    except OSError as exc:
+        raise ValueError("Не удалось прочитать изображение. Проверь файл.") from exc
+
+    with sqlite3.connect(characters.DB_PATH) as db:
+        row = db.execute(
+            "SELECT data FROM characters WHERE id=? AND active=1", (character_id,)
+        ).fetchone()
+        if row is None:
+            _portrait_path(character_id).unlink(missing_ok=True)
+            raise ValueError("Персонаж не найден или архивирован.")
+        try:
+            data = json.loads(row[0])
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Данные персонажа повреждены.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Данные персонажа имеют неверный формат.")
+        data["portrait_url"] = f"/portraits/{character_id}"
+        db.execute(
+            "UPDATE characters SET data=? WHERE id=?",
+            (json.dumps(data, ensure_ascii=False), character_id),
+        )
+        db.commit()
+    return {"ok": True, "portrait_url": f"/portraits/{character_id}"}
+
+
+def remove_character_portrait(character_id: int) -> None:
+    with sqlite3.connect(characters.DB_PATH) as db:
+        row = db.execute(
+            "SELECT data FROM characters WHERE id=? AND active=1", (character_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("Персонаж не найден или архивирован.")
+        try:
+            data = json.loads(row[0])
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Данные персонажа повреждены.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Данные персонажа имеют неверный формат.")
+        if str(data.get("portrait_url") or "").startswith("/portraits/"):
+            data.pop("portrait_url", None)
+            db.execute(
+                "UPDATE characters SET data=? WHERE id=?",
+                (json.dumps(data, ensure_ascii=False), character_id),
+            )
+            db.commit()
+    _portrait_path(character_id).unlink(missing_ok=True)
+
+
+def read_character_portrait(character_id: int) -> bytes | None:
+    path = _portrait_path(character_id)
+    if not path.is_file():
+        return None
+    return path.read_bytes()
+
+
 def _extract_docx_text(raw: bytes) -> str:
     with zipfile.ZipFile(BytesIO(raw)) as archive:
         xml = archive.read("word/document.xml")
