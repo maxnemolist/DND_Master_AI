@@ -2127,7 +2127,7 @@ def _split_adventure_text(text: str, max_chars: int = 6000) -> list[str]:
     def flush() -> None:
         nonlocal current, current_size
         if current:
-            chunk = "\\n".join(current).strip()
+            chunk = "\n".join(current).strip()
             if chunk:
                 chunks.append(chunk)
         current = []
@@ -2138,7 +2138,7 @@ def _split_adventure_text(text: str, max_chars: int = 6000) -> list[str]:
         if not line:
             continue
         # A single unusually long paragraph is split into sentence-sized pieces.
-        pieces = re.split(r"(?<=[.!?])\\s+", line)
+        pieces = re.split(r"(?<=[.!?])\s+", line)
         if len(pieces) == 1 and len(line) > max_chars:
             pieces = [line[i:i + max_chars] for i in range(0, len(line), max_chars)]
         for piece in pieces:
