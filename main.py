@@ -874,21 +874,8 @@ def send_message(peer_id, message, keyboard=None):
     vk_api("messages.send", **params)
 
 def save_history(peer_id, role, content):
-    import sqlite3
-    with sqlite3.connect(characters.DB_PATH) as db:
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                peer_id INTEGER NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        db.execute(
-            "INSERT INTO messages (peer_id, role, content) VALUES (?, ?, ?)",
-            (peer_id, role, content)
-        )
+    from app.campaign_memory import save_message
+    save_message(peer_id, role, content)
 
 
 def start_new_history_epoch(peer_id):
@@ -918,25 +905,8 @@ def start_new_history_epoch(peer_id):
 
 
 def get_history(peer_id, limit=16):
-    import sqlite3
-    with sqlite3.connect(characters.DB_PATH) as db:
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS peer_history_epochs (
-                peer_id INTEGER PRIMARY KEY,
-                first_message_id INTEGER NOT NULL
-            )
-        """)
-        epoch = db.execute(
-            "SELECT first_message_id FROM peer_history_epochs WHERE peer_id = ?",
-            (peer_id,),
-        ).fetchone()
-        first_id = int(epoch[0]) if epoch else 0
-        rows = db.execute(
-            """SELECT role, content FROM messages
-               WHERE peer_id = ? AND id >= ? ORDER BY id DESC LIMIT ?""",
-            (peer_id, first_id, limit)
-        ).fetchall()
-    return list(reversed(rows))
+    from app.campaign_memory import get_history as get_campaign_history
+    return get_campaign_history(peer_id, limit)
 
 
 def is_new_adventure_request(message):
@@ -2210,9 +2180,6 @@ def main():
                 player_message = parts[1].strip()
 
                 if is_new_adventure_request(player_message):
-                    start_new_history_epoch(peer_id)
-                    world.get_world_facts(peer_id)  # migrate legacy journal rows first
-                    world.start_new_campaign_facts(peer_id)
                     try:
                         from app.realm_service import get_service
                         answer = get_service().start_new_campaign(
