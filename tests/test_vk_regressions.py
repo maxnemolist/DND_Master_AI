@@ -14,6 +14,7 @@ from app.realm_service import (
     _find_visible_item,
     _handle_vk_scene_pickup,
     _build_vk_inventory,
+    _format_vk_pipeline_answer,
 )
 from main import (
     detect_pending_check_from_answer,
@@ -398,6 +399,55 @@ class VKHistoryContextTests(unittest.TestCase):
         self.assertNotIn("Гифф", context)
         self.assertIn("Гифф", history)
         self.assertIn("НЕ ТЕКУЩЕЕ СОСТОЯНИЕ СЦЕНЫ", history)
+
+
+class VKNPCDialogueOutputTests(unittest.TestCase):
+    def test_vk_answer_includes_npc_speech_before_narrator_framing(self):
+        result = SimpleNamespace(
+            npc_name="Староста",
+            npc_dialogue="У северных ворот снова видели следы чудовищ.",
+            narrative="Староста хмурится и смотрит в сторону ворот.",
+        )
+
+        answer = _format_vk_pipeline_answer(result)
+
+        self.assertIn("**Староста:**", answer)
+        self.assertIn("«У северных ворот снова видели следы чудовищ.»", answer)
+        self.assertIn("Староста хмурится", answer)
+        self.assertLess(answer.index("У северных ворот"), answer.index("Староста хмурится"))
+
+    def test_vk_answer_keeps_dialogue_when_narration_is_empty(self):
+        result = SimpleNamespace(
+            npc_name="Староста",
+            npc_dialogue="Помоги закрыть ворота.",
+            narrative="",
+        )
+
+        self.assertEqual(
+            _format_vk_pipeline_answer(result),
+            "**Староста:** «Помоги закрыть ворота.»",
+        )
+
+    def test_non_dialogue_pipeline_output_remains_unchanged(self):
+        result = SimpleNamespace(
+            npc_name=None,
+            npc_dialogue=None,
+            narrative="Ты осматриваешь площадь.",
+        )
+
+        self.assertEqual(
+            _format_vk_pipeline_answer(result),
+            "Ты осматриваешь площадь.",
+        )
+
+    def test_empty_pipeline_output_returns_none(self):
+        result = SimpleNamespace(
+            npc_name=None,
+            npc_dialogue=" ",
+            narrative=" ",
+        )
+
+        self.assertIsNone(_format_vk_pipeline_answer(result))
 
 
 class VKInventoryBridgeTests(unittest.TestCase):
