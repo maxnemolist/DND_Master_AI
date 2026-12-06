@@ -2,15 +2,19 @@
 
 import copy
 import json
+import sqlite3
+from datetime import datetime
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from app import characters
+from db.database import Base, get_engine, get_session_factory
+from db.models import CampaignRow, LocationRow, NPCRow
 from app.state_adapter import (
     from_realmai_character_row, from_realm_campaign_rows, from_vk_character_data, from_vk_character_row,
-    load_vk_character_state,
+    load_vk_campaign_state, load_vk_character_state,
 )
 
 
@@ -219,6 +223,84 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
         self.assertEqual(result.npcs[0].public_knowledge, ["Слышал шум из глубины."])
         self.assertEqual(result.npcs[0].private_secrets, ["Он знает тайный вход."])
         self.assertTrue(result.combat_state["is_active"])
+
+    def test_load_vk_campaign_state_joins_binding_and_realm_world_read_only(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vk_db_path = Path(temp_dir) / "campaign.db"
+            with sqlite3.connect(vk_db_path) as vk_db:
+                vk_db.execute(
+                    "CREATE TABLE realm_vk_campaigns "
+                    "(peer_id INTEGER PRIMARY KEY, campaign_id TEXT NOT NULL UNIQUE)"
+                )
+                vk_db.execute(
+                    "INSERT INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
+                    (777, "realm-campaign-1"),
+                )
+
+            engine = get_engine("sqlite:///:memory:")
+            try:
+                Base.metadata.create_all(engine)
+                session_factory = get_session_factory(engine)
+                session = session_factory()
+                session.add(CampaignRow(
+                    id="realm-campaign-1",
+                    name="Сломанный маяк",
+                    created_at=datetime(2026, 12, 1, 10, 0),
+                    player_names=["Лириэль"],
+                    current_location="Маяк",
+                    interaction_count=4,
+                    combat_state_json=json.dumps({"is_active": False}),
+                ))
+                session.add(LocationRow(
+                    campaign_id="realm-campaign-1",
+                    name="Маяк",
+                    description="Старый маяк на скале.",
+                ))
+                session.add(NPCRow(
+                    campaign_id="realm-campaign-1",
+                    name="Смотритель",
+                    race="Human",
+                    char_class=None,
+                    level=2,
+                    ability_scores={"STR": 10, "DEX": 10, "CON": 10, "INT": 10, "WIS": 10, "CHA": 10},
+                    hp=9,
+                    max_hp=9,
+                    ac=12,
+                    disposition="neutral",
+                    is_alive=True,
+                    description="Молчаливый смотритель.",
+                    personality="Осторожный",
+                    location_name="Маяк",
+                    aliases=[],
+                    secrets=["Не говорит о пропавших кораблях."],
+                    knowledge=["Видел огни в море."],
+                    dialogue_history=[],
+                ))
+                session.commit()
+                session.close()
+
+                result = load_vk_campaign_state(
+                    777, session_factory, vk_db_path=str(vk_db_path)
+                )
+                missing = load_vk_campaign_state(
+                    778, session_factory, vk_db_path=str(vk_db_path)
+                )
+                with sqlite3.connect(vk_db_path) as vk_db:
+                    binding_count = vk_db.execute(
+                        "SELECT COUNT(*) FROM realm_vk_campaigns"
+                    ).fetchone()[0]
+
+            finally:
+                engine.dispose()
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.campaign_id, "realm-campaign:realm-campaign-1")
+        self.assertEqual(result.vk_peer_id, "777")
+        self.assertEqual(result.current_location.name, "Маяк")
+        self.assertEqual(result.npcs[0].name, "Смотритель")
+        self.assertEqual(result.npcs[0].private_secrets, ["Не говорит о пропавших кораблях."])
+        self.assertIsNone(missing)
+        self.assertEqual(binding_count, 1)
 
     def test_json_string_and_sqlite_row_shapes(self):
         payload = {"name": "Рин", "hp": "9/12", "armor_class": "14"}
