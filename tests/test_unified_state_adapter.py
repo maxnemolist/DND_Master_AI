@@ -4,7 +4,7 @@ import copy
 import json
 import unittest
 
-from app.state_adapter import from_vk_character_data, from_vk_character_row
+from app.state_adapter import (\n    from_realmai_character_row, from_vk_character_data, from_vk_character_row,\n)
 
 
 class UnifiedCharacterAdapterTests(unittest.TestCase):
@@ -87,6 +87,45 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
         self.assertEqual(source, original)
         self.assertEqual(result.raw_source["unknown_future_field"], {"keep": True})
         self.assertEqual(result.inventory, [{"name": "Ключ", "quantity": 1, "source": "legacy_extra"}])
+
+    def test_realmai_row_preserves_composite_identity_and_maps_inventory_resources(self):
+        row = {
+            "discord_user_id": 321,
+            "campaign_id": "campaign-abc",
+            "character_json": json.dumps({
+                "name": "Элара", "race": "Elf", "char_class": "Wizard",
+                "level": 5, "ability_scores": {
+                    "STR": 8, "DEX": 14, "CON": 12,
+                    "INT": 18, "WIS": 13, "CHA": 10,
+                },
+                "hp": 22, "max_hp": 30, "temporary_hp": 3,
+                "ac": 15, "speed": 30,
+            }),
+            "inventory_json": json.dumps({
+                "gold": 42,
+                "items": [{"name": "Посох", "quantity": 1}],
+                "equipped": {"Main Hand": {"name": "Кинжал", "quantity": 1}},
+                "attuned": [],
+            }),
+            "spellcaster_json": json.dumps({
+                "spell_slots_max": {"1": 4, "2": 3},
+                "spell_slots_remaining": {"1": 2, "2": 1},
+            }),
+        }
+
+        result = from_realmai_character_row(row)
+
+        self.assertEqual(result.source, "realmai")
+        self.assertEqual(result.character_id, "realmai:campaign-abc:321")
+        self.assertEqual(result.owner_id, "321")
+        self.assertEqual(result.current_hp, 22)
+        self.assertEqual(result.max_hp, 30)
+        self.assertEqual(result.temporary_hp, 3)
+        self.assertEqual(result.armor_class, 15)
+        self.assertEqual(result.ability_scores["intelligence"], 18)
+        self.assertEqual(result.currency["gold"], 42)
+        self.assertEqual(len(result.inventory), 2)
+        self.assertEqual(result.used_spell_slots, [2, 2])
 
     def test_json_string_and_sqlite_row_shapes(self):
         payload = {"name": "Рин", "hp": "9/12", "armor_class": "14"}
