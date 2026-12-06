@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from app import characters
 from app.state_adapter import (
-    from_realmai_character_row, from_vk_character_data, from_vk_character_row,
+    from_realmai_character_row, from_realm_campaign_rows, from_vk_character_data, from_vk_character_row,
     load_vk_character_state,
 )
 
@@ -175,6 +175,50 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
         self.assertEqual(state.armor_class, 14)
         self.assertEqual(json.loads(stored[2]), saved)
         self.assertIsNone(missing)
+
+    def test_campaign_world_adapter_keeps_npc_secrets_separate(self):
+        campaign = {
+            "id": "camp-1",
+            "name": "Пепельные земли",
+            "created_at": "2026-12-01T10:00:00",
+            "player_names": ["Лириэль", "Магнус"],
+            "current_location": "Старая шахта",
+            "interaction_count": 18,
+            "combat_state_json": json.dumps({"is_active": True, "round_number": 2}),
+        }
+        location = {
+            "id": 4,
+            "name": "Старая шахта",
+            "description": "Заброшенная шахта под холмом.",
+            "connections": ["Лесная тропа"],
+            "state_flags": {"gate_open": False},
+        }
+        npc = {
+            "id": 9,
+            "name": "Бран",
+            "race": "Dwarf",
+            "level": 3,
+            "hp": 12,
+            "max_hp": 20,
+            "ac": 15,
+            "is_alive": True,
+            "location_name": "Старая шахта",
+            "knowledge": ["Слышал шум из глубины."],
+            "secrets": ["Он знает тайный вход."],
+        }
+
+        result = from_realm_campaign_rows(
+            campaign, location_rows=[location], npc_rows=[npc], vk_peer_id=200001
+        )
+
+        self.assertEqual(result.campaign_id, "realm-campaign:camp-1")
+        self.assertEqual(result.vk_peer_id, "200001")
+        self.assertEqual(result.current_location.name, "Старая шахта")
+        self.assertEqual(result.current_location.state_flags["gate_open"], False)
+        self.assertEqual(result.npcs[0].entity_id, "realm-npc:camp-1:9")
+        self.assertEqual(result.npcs[0].public_knowledge, ["Слышал шум из глубины."])
+        self.assertEqual(result.npcs[0].private_secrets, ["Он знает тайный вход."])
+        self.assertTrue(result.combat_state["is_active"])
 
     def test_json_string_and_sqlite_row_shapes(self):
         payload = {"name": "Рин", "hp": "9/12", "armor_class": "14"}
