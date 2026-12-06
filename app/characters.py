@@ -80,6 +80,14 @@ def init_characters():
                 PRIMARY KEY (campaign_id, vk_user_id)
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS campaign_character_exclusions (
+                campaign_id TEXT NOT NULL,
+                vk_user_id INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (campaign_id, vk_user_id)
+            )
+        """)
 
 
 _SKILL_LEGACY_FIELDS = {
@@ -1507,6 +1515,7 @@ def select_character(vk_user_id, character_id, peer_id=None):
         return False
 
     with connect() as db:
+        _campaign_state_tables(db)
         campaign_id = _campaign_id_for_peer_db(db, peer_id)
         if campaign_id:
             db.execute(
