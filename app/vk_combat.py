@@ -59,6 +59,7 @@ from engine.conditions import (
     has_disadvantage_on_attacks,
     imposes_disadvantage_on_attackers,
     is_incapacitated,
+    cannot_act_due_to_surprise,
 )
 from engine.dice import parse_dice
 from engine.inventory import (
@@ -1109,7 +1110,12 @@ def cast_combat_spell(
 
 
 def _require_action_capable(combatant) -> None:
-    """Reject actions that the D&D incapacitation rules prohibit."""
+    """Reject actions prohibited by incapacitation or first-turn surprise."""
+    if cannot_act_due_to_surprise(combatant.conditions):
+        raise ValueError(
+            f"{combatant.name} застигнут врасплох и пропускает первый ход. "
+            "Используй /бой пропустить."
+        )
     if combatant.character.hp <= 0 or is_incapacitated(combatant.conditions):
         raise ValueError(
             f"{combatant.name} не может совершать действия: персонаж недееспособен."
@@ -1519,6 +1525,12 @@ def _run_npc_turns(session) -> list[str]:
         if current.side == CombatSide.PLAYER:
             break
         guard += 1
+        if cannot_act_due_to_surprise(current.conditions):
+            summary = f"{current.name} застигнут врасплох и пропускает первый ход."
+            record_combat_event(state, summary)
+            messages.append(f"👹 {summary}")
+            advance_turn(state)
+            continue
         if current.stat_block is not None:
             plan = decide_action_for(current, state, session.current_location)
             summary = execute_action_plan(current, plan, state, session.current_location)
