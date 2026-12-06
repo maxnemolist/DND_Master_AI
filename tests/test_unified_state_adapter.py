@@ -29,6 +29,22 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
         self.assertEqual(result.armor_class, 19)
         self.assertEqual(result.ability_scores, {"strength": 20, "dexterity": 12})
 
+    def test_legacy_pdf_widget_fields_and_gold_are_supported(self):
+        result = from_vk_character_data(2, {
+            "name": "Старый лист",
+            "hp": "",
+            "game_state": {"gold": 17},
+            "fields": {
+                "text_9efgi": "44",
+                "text_6agjh": "16",
+            },
+        })
+
+        self.assertEqual(result.current_hp, 44)
+        self.assertEqual(result.max_hp, 44)
+        self.assertEqual(result.armor_class, 16)
+        self.assertEqual(result.currency, {"gold": 17})
+
     def test_hp_parser_never_uses_ac_as_hp(self):
         result = from_vk_character_data(1, {
             "name": "Тест",
