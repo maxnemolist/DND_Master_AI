@@ -129,6 +129,15 @@ def _campaign_integrity_snapshot(
         """SELECT campaign_id, vk_user_id, character_id
            FROM campaign_active_characters ORDER BY campaign_id, vk_user_id""",
     )
+    exclusion_rows = _optional_rows(
+        vk_db,
+        """SELECT campaign_id, vk_user_id
+           FROM campaign_character_exclusions ORDER BY campaign_id, vk_user_id""",
+    )
+    active_keys = {
+        (str(campaign_id), int(owner_id))
+        for campaign_id, owner_id, _ in active_rows
+    }
     integrity: list[dict[str, Any]] = []
     scoped_state_count = 0
     scoped_active_count = 0
@@ -182,6 +191,25 @@ def _campaign_integrity_snapshot(
             "issues": issues,
         })
 
+    scoped_exclusion_count = 0
+    for campaign_id, owner_id in exclusion_rows:
+        key = (str(campaign_id), int(owner_id))
+        if str(campaign_id) not in campaign_ids:
+            if check_orphans:
+                integrity.append({
+                    "entity_id": f"character-exclusion:{campaign_id}:{owner_id}",
+                    "valid": False,
+                    "issues": ["campaign_missing"],
+                })
+            continue
+        scoped_exclusion_count += 1
+        issues = ["active_selection_and_exclusion_conflict"] if key in active_keys else []
+        integrity.append({
+            "entity_id": f"character-exclusion:{campaign_id}:{owner_id}",
+            "valid": not issues,
+            "issues": issues,
+        })
+
     memory_counts = {}
     for table in ("campaign_messages", "campaign_world_facts"):
         rows = _optional_rows(
@@ -222,6 +250,7 @@ def _campaign_integrity_snapshot(
     return {
         "character_state_rows_checked": scoped_state_count,
         "active_character_rows_checked": scoped_active_count,
+        "character_exclusions_checked": scoped_exclusion_count,
         "campaign_memory_rows": memory_counts,
         "campaign_trade_rows": trade_counts,
         "integrity_checks": integrity,
@@ -308,6 +337,16 @@ def run_audit(
 
                     campaign = session.get(CampaignRow, str(campaign_id))
                     if campaign is None:
+                        campaign_reports.append({
+                            "entity_id": f"realm-campaign:{campaign_id}",
+                            "matches": False,
+                            "compared_fields": [],
+                            "differences": [{
+                                "field": "campaign_reference",
+                                "legacy_value": str(campaign_id),
+                                "unified_value": None,
+                            }],
+                        })
                         continue
                     locations = session.execute(
                         select(LocationRow).where(
