@@ -646,7 +646,7 @@ class RealmVKService:
         if not self.should_use_realm(player_message):
             return None
 
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
         actor_name = active["name"] if active else f"Игрок {user_id}"
         character_text = characters.format_character(active) if active else ""
 
