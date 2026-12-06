@@ -399,19 +399,29 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     if current_hp < 0 or current_hp > max_hp:
         current_hp = max_hp
 
-    # Persist corrected PDF-import values, including the legacy case where
-    # AC was copied into HP but maximum HP was already present separately.
-    def persist_hp_state(stored):
-        stored["hp"] = str(current_hp)
-        stored["max_hp"] = str(max_hp)
-        saved_state = stored.setdefault("game_state", {})
-        saved_state["current_hp"] = current_hp
-        saved_state["max_hp"] = max_hp
-        saved_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
+    # Corrected HP belongs to this campaign, not to the reusable PDF/Dice20
+    # source sheet. Keep the original character record immutable.
+    def persist_hp_state(campaign_state):
+        campaign_state["current_hp"] = current_hp
+        campaign_state["max_hp"] = max_hp
+        campaign_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
 
-    characters.update_character_data(
-        int(member["user_id"]), int(member["id"]), persist_hp_state
-    )
+    if member.get("peer_id") is not None and characters.has_campaign_binding(member["peer_id"]):
+        characters.update_campaign_character_state(
+            int(member["peer_id"]), int(member["user_id"]), int(member["id"]),
+            persist_hp_state,
+        )
+    else:
+        def persist_legacy_state(stored):
+            stored["hp"] = str(current_hp)
+            stored["max_hp"] = str(max_hp)
+            saved_state = stored.setdefault("game_state", {})
+            saved_state["current_hp"] = current_hp
+            saved_state["max_hp"] = max_hp
+            saved_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
+        characters.update_character_data(
+            int(member["user_id"]), int(member["id"]), persist_legacy_state
+        )
 
     try:
         ac = _number(data.get("armor_class"), "класс защиты", 1, 40)
@@ -767,11 +777,10 @@ def _sync_player_hp(peer_id: int, session) -> None:
 
         spellcaster = getattr(combatant, "spellcaster", None)
 
-        def mutate(data: dict[str, Any], current=combatant.character.hp,
+        def mutate(game_state: dict[str, Any], current=combatant.character.hp,
                    maximum=combatant.character.max_hp,
                    temporary=combatant.character.temporary_hp,
                    spell_state=spellcaster) -> None:
-            game_state = data.setdefault("game_state", {})
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
@@ -790,9 +799,17 @@ def _sync_player_hp(peer_id: int, session) -> None:
                     for level in range(1, 10)
                 ]
 
-        characters.update_character_data(
-            int(member["user_id"]), int(member["id"]), mutate
-        )
+        if characters.has_campaign_binding(peer_id):
+            characters.update_campaign_character_state(
+                peer_id, int(member["user_id"]), int(member["id"]), mutate
+            )
+        else:
+            def mutate_legacy(data):
+                data["game_state"] = dict(data.get("game_state") or {})
+                mutate(data["game_state"])
+            characters.update_character_data(
+                int(member["user_id"]), int(member["id"]), mutate_legacy
+            )
 
 
 def _combat_state(peer_id: int):
