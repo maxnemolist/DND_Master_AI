@@ -154,6 +154,20 @@ class CampaignManagerTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+
+    def test_unassign_overrides_legacy_global_active_character_fallback(self):
+        campaign = admin_server.create_campaign("Состав партии")
+        campaign_id = campaign["id"]
+        self.assertTrue(characters.select_character(200, 1))
+        admin_server.assign_character_to_campaign(campaign_id, 1)
+        self.assertEqual(characters.get_active_character(200)["id"], 1)
+
+        admin_server.unassign_character_from_campaign(campaign_id, 1)
+        self.assertIsNone(characters.get_active_character(200, peer_id=90001))
+
+        admin_server.assign_character_to_campaign(campaign_id, 1)
+        self.assertEqual(characters.get_active_character(200, peer_id=90001)["id"], 1)
+
     def test_archived_campaign_is_visible_but_not_renamable(self):
         campaign = admin_server.create_campaign("Архивируемая")
         admin_server.archive_campaign(campaign["id"])
