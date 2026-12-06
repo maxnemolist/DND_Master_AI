@@ -698,3 +698,102 @@ def compare_character_views(
         )
 
     return result
+
+
+
+def _canonical(value: Any) -> Any:
+    """Convert nested JSON-like values into deterministic comparison values."""
+    if isinstance(value, dict):
+        return {str(key): _canonical(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _named_records(value: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(value, list):
+        return {}
+    return {
+        str(item.get("name")): item
+        for item in value
+        if isinstance(item, dict) and item.get("name")
+    }
+
+
+def compare_campaign_views(
+    legacy_view: dict[str, Any],
+    unified: UnifiedCampaignState,
+) -> StateComparison:
+    """Compare legacy RealmAI campaign/world snapshot with unified snapshot."""
+    result = StateComparison(entity_id=unified.campaign_id)
+
+    def compare(field_name: str, old_value: Any, new_value: Any) -> None:
+        if old_value is None:
+            return
+        if new_value is None:
+            return
+        old_normalized = _canonical(old_value)
+        new_normalized = _canonical(new_value)
+        result.compared_fields.append(field_name)
+        if old_normalized != new_normalized:
+            result.differences.append(StateDifference(
+                field=field_name,
+                legacy_value=old_normalized,
+                unified_value=new_normalized,
+            ))
+
+    compare("name", legacy_view.get("name"), unified.name)
+    compare("current_location", legacy_view.get("current_location"), (
+        unified.current_location.name if unified.current_location else None
+    ))
+    compare("interaction_count", _integer(legacy_view.get("interaction_count")), unified.interaction_count)
+    compare("player_names", legacy_view.get("player_names"), unified.player_names)
+
+    old_combat = _json_object(legacy_view.get("combat_state_json"))
+    if old_combat and unified.combat_state is not None:
+        compare("combat_state", old_combat, unified.combat_state)
+
+    old_locations = _named_records(legacy_view.get("locations"))
+    new_locations = {item.name: item for item in unified.locations}
+    compare("locations.names", sorted(old_locations), sorted(new_locations))
+    for name in sorted(set(old_locations) & set(new_locations)):
+        old_location = old_locations[name]
+        new_location = new_locations[name]
+        for field_name in (
+            "description", "arrival_hook", "connections", "exit_aliases",
+            "npcs_present", "items_available", "item_descriptions",
+            "state_flags", "unlocked_exits", "combat_zones",
+            "combat_triggers", "npc_roles",
+        ):
+            compare(
+                f"locations.{name}.{field_name}",
+                old_location.get(field_name),
+                getattr(new_location, field_name),
+            )
+
+    old_npcs = _named_records(legacy_view.get("npcs"))
+    new_npcs = {item.name: item for item in unified.npcs}
+    compare("npcs.names", sorted(old_npcs), sorted(new_npcs))
+    for name in sorted(set(old_npcs) & set(new_npcs)):
+        old_npc = old_npcs[name]
+        new_npc = new_npcs[name]
+        for old_key, new_key in (
+            ("race", "race"), ("char_class", "character_class"),
+            ("level", "level"), ("hp", "current_hp"), ("max_hp", "max_hp"),
+            ("ac", "armor_class"), ("disposition", "disposition"),
+            ("is_alive", "is_alive"), ("location_name", "location_name"),
+            ("aliases", "aliases"), ("knowledge", "public_knowledge"),
+            ("secrets", "private_secrets"), ("description", "description"),
+            ("personality", "personality"),
+        ):
+            old_value = old_npc.get(old_key)
+            new_value = getattr(new_npc, new_key)
+            if old_value is not None and new_value is not None:
+                if old_key in {"level", "hp", "max_hp", "ac"}:
+                    old_value = _display_integer(old_value)
+                    new_value = _display_integer(new_value)
+                compare(f"npcs.{name}.{old_key}", old_value, new_value)
+
+    return result
