@@ -584,3 +584,117 @@ def load_vk_campaign_state(
         )
     finally:
         session.close()
+
+
+
+class StateDifference(BaseModel):
+    field: str
+    legacy_value: Any
+    unified_value: Any
+
+
+class StateComparison(BaseModel):
+    """Result of a non-mutating shadow comparison between legacy and unified views."""
+
+    entity_id: str
+    compared_fields: list[str] = Field(default_factory=list)
+    differences: list[StateDifference] = Field(default_factory=list)
+
+    @property
+    def matches(self) -> bool:
+        return not self.differences
+
+
+def _display_integer(value: Any) -> int | None:
+    parsed = _integer(value)
+    if parsed is not None:
+        return parsed
+    if value is None:
+        return None
+    match = re.search(r"[+-]?\d+", str(value))
+    return int(match.group(0)) if match else None
+
+
+def compare_character_views(
+    legacy_view: dict[str, Any],
+    unified: UnifiedCharacterState,
+) -> StateComparison:
+    """Compare fields shared by the admin legacy view and unified read model.
+
+    Missing legacy values are skipped rather than treated as zero. This is a
+    diagnostic only: it never changes either input or chooses a source of truth.
+    """
+    result = StateComparison(entity_id=unified.character_id)
+
+    numeric_fields = (
+        ("hp", "current_hp"),
+        ("max_hp", "max_hp"),
+        ("temp_hp", "temporary_hp"),
+        ("ac", "armor_class"),
+        ("level", "level"),
+        ("speed", "speed"),
+        ("initiative", "initiative"),
+    )
+    direct_fields = (("name", "name"), ("race", "race"), ("char_class", "character_class"))
+
+    def compare(field_name: str, old_value: Any, new_value: Any, *, numeric: bool = False) -> None:
+        if old_value is None or old_value == "":
+            return
+        if new_value is None:
+            return
+        old_normalized = _display_integer(old_value) if numeric else str(old_value).strip()
+        new_normalized = _display_integer(new_value) if numeric else str(new_value).strip()
+        result.compared_fields.append(field_name)
+        if old_normalized != new_normalized:
+            result.differences.append(StateDifference(
+                field=field_name,
+                legacy_value=old_normalized,
+                unified_value=new_normalized,
+            ))
+
+    for legacy_key, unified_key in numeric_fields:
+        compare(legacy_key, legacy_view.get(legacy_key), getattr(unified, unified_key), numeric=True)
+    for legacy_key, unified_key in direct_fields:
+        compare(legacy_key, legacy_view.get(legacy_key), getattr(unified, unified_key))
+
+    legacy_abilities = _mapping(legacy_view.get("ability_scores"))
+    ability_codes = {
+        "strength": "STR", "dexterity": "DEX", "constitution": "CON",
+        "intelligence": "INT", "wisdom": "WIS", "charisma": "CHA",
+    }
+    for ability, code in ability_codes.items():
+        old_entry = legacy_abilities.get(code)
+        old_score = old_entry.get("score") if isinstance(old_entry, dict) else old_entry
+        new_score = unified.ability_scores.get(ability)
+        compare(f"ability_scores.{ability}", old_score, new_score, numeric=True)
+
+    legacy_currency = _mapping(legacy_view.get("currency"))
+    for currency_name, old_value in legacy_currency.items():
+        new_value = unified.currency.get(str(currency_name))
+        compare(f"currency.{currency_name}", old_value, new_value, numeric=True)
+
+    if legacy_view.get("has_dice20_export") and isinstance(legacy_view.get("inventory_items"), list):
+        old_items = legacy_view["inventory_items"]
+        old_names = sorted(
+            str(item.get("name") or "") for item in old_items if isinstance(item, dict)
+        )
+        new_names = sorted(str(item.get("name") or "") for item in unified.inventory)
+        compare("inventory.items", old_names, new_names)
+
+    if isinstance(legacy_view.get("resources"), list) and legacy_view["resources"] and unified.resources:
+        def resource_signature(items: list[Any]) -> list[tuple[str, int | None, int | None]]:
+            return sorted(
+                (
+                    str(item.get("name") or ""),
+                    _display_integer(item.get("current")),
+                    _display_integer(item.get("max")),
+                )
+                for item in items if isinstance(item, dict)
+            )
+        compare(
+            "resources",
+            resource_signature(legacy_view["resources"]),
+            resource_signature(unified.resources),
+        )
+
+    return result
