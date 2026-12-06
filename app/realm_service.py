@@ -313,6 +313,11 @@ class RealmVKService:
                 (peer_id, campaign_id),
             )
 
+    def invalidate_peer_session(self, peer_id: int) -> None:
+        """Drop a peer's cached world after its campaign binding changes."""
+        with self._lock:
+            self._sessions.pop(int(peer_id), None)
+
     def start_new_campaign(
         self,
         *,
