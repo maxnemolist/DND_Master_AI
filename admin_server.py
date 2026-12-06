@@ -623,6 +623,13 @@ def list_campaigns() -> list[dict[str, Any]]:
     with factory() as db:
         campaigns = db.query(CampaignRow).order_by(CampaignRow.created_at.desc()).all()
         with sqlite3.connect(characters.DB_PATH) as vk_db:
+            vk_db.execute(
+                """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
+                    peer_id INTEGER PRIMARY KEY,
+                    campaign_id TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )"""
+            )
             bindings = {
                 str(campaign_id): int(peer_id)
                 for peer_id, campaign_id in vk_db.execute(
@@ -653,6 +660,13 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
         npcs = db.query(NPCRow).filter_by(campaign_id=campaign_id).order_by(NPCRow.name).all()
         locations = db.query(LocationRow).filter_by(campaign_id=campaign_id).order_by(LocationRow.name).all()
         with sqlite3.connect(characters.DB_PATH) as vk_db:
+            vk_db.execute(
+                """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
+                    peer_id INTEGER PRIMARY KEY,
+                    campaign_id TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )"""
+            )
             binding = vk_db.execute(
                 "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
                 (str(campaign_id),),
