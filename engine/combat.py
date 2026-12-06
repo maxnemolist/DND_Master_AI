@@ -301,7 +301,9 @@ def roll_initiative(combatant: Combatant) -> Combatant:
     """Roll d20 + DEX modifier. Mutates combatant.initiative in place."""
     dex_mod = compute_modifier(combatant.character.ability_scores.get(Ability.DEX))
     result = roll("1d20")
-    combatant.initiative = result.total + dex_mod
+    combatant.initiative = (
+        result.total + dex_mod + int(combatant.character.initiative_bonus or 0)
+    )
     return combatant
 
 
