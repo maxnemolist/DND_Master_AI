@@ -18,8 +18,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest PyMuPDF requests python-dotenv sqlalchemy pydantic httpx
+        run: python -m pip install --upgrade pip pytest pillow PyMuPDF requests python-dotenv sqlalchemy pydantic httpx
       - name: Compile project
         run: python -m compileall -q main.py app ai bot db engine memory world
       - name: Run campaign regression tests
-        run: python -m pytest -q tests/test_vk_new_campaign.py tests/test_campaign_memory.py
+        run: python -m pytest -q tests/test_vk_new_campaign.py tests/test_campaign_memory.py tests/test_campaign_character_state.py tests/test_campaign_manager.py
