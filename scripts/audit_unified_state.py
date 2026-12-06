@@ -34,6 +34,7 @@ from app.state_adapter import (
     load_vk_campaign_state,
 )
 from db.database import get_engine, get_session_factory
+from db.migrations import ensure_schema
 from db.models import CampaignRow, LocationRow, NPCRow
 from sqlalchemy import select
 
@@ -278,8 +279,11 @@ def run_audit(
         previous_db_path = characters.DB_PATH
         characters.DB_PATH = str(vk_copy)
         engine = get_engine(f"sqlite:///{realmai_copy}")
-        session_factory = get_session_factory(engine)
         try:
+            # Backups may predate columns introduced by newer application code.
+            # Reconcile only the temporary snapshot, never the supplied source DB.
+            ensure_schema(engine)
+            session_factory = get_session_factory(engine)
             from admin_server import get_player_character_detail
 
             with sqlite3.connect(vk_copy) as vk_db:

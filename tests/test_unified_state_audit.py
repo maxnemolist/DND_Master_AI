@@ -4,11 +4,8 @@ import json
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 
-from db.database import Base, get_engine, get_session_factory
-from db.models import CampaignRow, LocationRow
 from scripts.audit_unified_state import run_audit
 
 
@@ -98,51 +95,57 @@ class UnifiedStateAuditTests(unittest.TestCase):
                     ("campaign-1", 77, "место", "Маяк"),
                 )
 
-            engine = get_engine(f"sqlite:///{realmai_db_path}")
-            try:
-                Base.metadata.create_all(engine)
-                factory = get_session_factory(engine)
-                session = factory()
-                session.add(CampaignRow(
-                    id="campaign-1",
-                    name="Серый берег",
-                    created_at=datetime(2026, 12, 1, 10, 0),
-                    player_names=["Илара"],
-                    current_location="Маяк",
-                    interaction_count=3,
-                    combat_state_json=None,
-                ))
-                session.add(LocationRow(
-                    campaign_id="campaign-1",
-                    name="Маяк",
-                    description="Старый маяк на берегу.",
-                    arrival_hook="",
-                    connections=[],
-                    exit_aliases={},
-                    npcs_present=[],
-                    items_available=[],
-                    item_descriptions={},
-                    state_flags={},
-                    unlocked_exits=[],
-                    generated=True,
-                    combat_zones=[],
-                    combat_triggers={},
-                    npc_roles={},
-                ))
-                session.commit()
-                session.close()
+            # Simulate a pre-upgrade RealmAI backup: campaigns.status and
+            # newer location columns do not exist yet.
+            with sqlite3.connect(realmai_db_path) as db:
+                db.execute("""
+                    CREATE TABLE campaigns (
+                        id VARCHAR PRIMARY KEY,
+                        name VARCHAR NOT NULL,
+                        created_at DATETIME NOT NULL,
+                        player_names JSON,
+                        current_location VARCHAR,
+                        interaction_count INTEGER,
+                        combat_state_json TEXT
+                    )
+                """)
+                db.execute(
+                    """INSERT INTO campaigns
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        "campaign-1", "Серый берег", "2026-12-01 10:00:00",
+                        json.dumps(["Илара"]), "Маяк", 3, None,
+                    ),
+                )
+                db.execute("""
+                    CREATE TABLE locations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        campaign_id VARCHAR NOT NULL,
+                        name VARCHAR NOT NULL
+                    )
+                """)
+                db.execute(
+                    "INSERT INTO locations (campaign_id, name) VALUES (?, ?)",
+                    ("campaign-1", "Маяк"),
+                )
 
-                report = run_audit(vk_db_path, realmai_db_path, peer_id=77)
+            report = run_audit(vk_db_path, realmai_db_path, peer_id=77)
 
-                with sqlite3.connect(vk_db_path) as db:
-                    original_character_count = db.execute(
-                        "SELECT COUNT(*) FROM characters"
-                    ).fetchone()[0]
-                    original_binding_count = db.execute(
-                        "SELECT COUNT(*) FROM realm_vk_campaigns"
-                    ).fetchone()[0]
-            finally:
-                engine.dispose()
+            with sqlite3.connect(vk_db_path) as db:
+                original_character_count = db.execute(
+                    "SELECT COUNT(*) FROM characters"
+                ).fetchone()[0]
+                original_binding_count = db.execute(
+                    "SELECT COUNT(*) FROM realm_vk_campaigns"
+                ).fetchone()[0]
+            with sqlite3.connect(realmai_db_path) as db:
+                original_campaign_columns = {
+                    row[1] for row in db.execute("PRAGMA table_info(campaigns)")
+                }
+                original_has_schema_version = db.execute(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type='table' AND name='schema_version'"
+                ).fetchone()[0]
 
         self.assertEqual(report["mode"], "read_only_snapshot")
         self.assertFalse(report["source_databases_modified"])
@@ -158,6 +161,8 @@ class UnifiedStateAuditTests(unittest.TestCase):
         self.assertTrue(report["campaigns"][0]["matches"])
         self.assertEqual(original_character_count, 1)
         self.assertEqual(original_binding_count, 1)
+        self.assertNotIn("status", original_campaign_columns)
+        self.assertEqual(original_has_schema_version, 0)
 
 
 if __name__ == "__main__":
