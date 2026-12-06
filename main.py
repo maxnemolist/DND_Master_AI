@@ -1421,7 +1421,7 @@ def handle_character_photo(user_id, peer_id, message, character_id=None):
     if character_id is None:
         active = characters.get_active_character(user_id, peer_id=peer_id)
     else:
-        row = characters.get_character(user_id, int(character_id))
+        row = characters.get_character(user_id, int(character_id), peer_id=peer_id)
         active = {"id": row[0], "name": row[1]} if row else None
     if not active:
         send_message(
