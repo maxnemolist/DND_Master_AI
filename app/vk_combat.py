@@ -462,7 +462,12 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         str(attack.get("name") or "") for attack in parsed_attacks
     ).casefold()
     extra_items = state.get("extra_inventory") or []
-    equipment_text += " " + " ".join(str(x) for x in extra_items).casefold()
+    purchased_items = state.get("purchased_inventory") or []
+    purchased_names = [
+        str(item.get("name")) for item in purchased_items
+        if isinstance(item, dict) and item.get("name")
+    ]
+    equipment_text += " " + " ".join(str(x) for x in extra_items + purchased_names).casefold()
     weapons = [
         item for name, item in ITEM_CATALOG.items()
         if isinstance(item, Weapon) and name.casefold() in equipment_text
