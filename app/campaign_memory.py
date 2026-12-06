@@ -193,6 +193,10 @@ def bind_peer_to_campaign(
         previous_id = str(previous_row[0]) if previous_row else None
         if previous_id and previous_id != campaign_id:
             _migrate_peer_memory_db(db, peer_id, previous_id)
+        elif previous_id is None:
+            # First campaign for this peer: attach its visible legacy history
+            # to the campaign being activated.
+            _migrate_peer_memory_db(db, peer_id, campaign_id)
 
         # A campaign can be actively bound to only one VK peer. Moving it to
         # another peer keeps the campaign's already-scoped history intact.
