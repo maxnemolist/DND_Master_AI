@@ -1862,11 +1862,21 @@ def get_campaign_character_state(peer_id, vk_user_id, character_id):
         return json.loads(json.dumps(state, ensure_ascii=False))
 
 
-def update_campaign_character_state(peer_id, vk_user_id, character_id, mutate):
-    """Atomically mutate the campaign-owned state, never the source character sheet."""
+def update_campaign_character_state(
+    peer_id, vk_user_id, character_id, mutate, *, campaign_id_override=None
+):
+    """Atomically mutate campaign state, optionally pinning the owning session campaign.
+
+    Combat persistence passes the campaign ID captured when its session was
+    loaded, so a concurrent VK peer rebind cannot redirect writes elsewhere.
+    """
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        campaign_id = (
+            str(campaign_id_override)
+            if campaign_id_override is not None
+            else _campaign_id_for_peer_db(db, peer_id)
+        )
         if not campaign_id:
             return False, "Для этой беседы ещё не выбрана кампания."
         row = db.execute(

@@ -441,16 +441,18 @@ class VKCharacterStateHydrationTests(unittest.TestCase):
             character=SimpleNamespace(hp=12, max_hp=20, temporary_hp=4),
         )
         session = SimpleNamespace(
-            combat_state=SimpleNamespace(combatants=[combatant])
+            campaign=SimpleNamespace(id="campaign-test"),
+            combat_state=SimpleNamespace(combatants=[combatant]),
         )
         stored = {"game_state": {}}
 
-        def update_character_data(user_id, character_id, mutate):
-            mutate(stored)
+        def update_campaign_state(peer_id, user_id, character_id, mutate, *, campaign_id_override=None):
+            self.assertEqual(campaign_id_override, "campaign-test")
+            mutate(stored["game_state"])
 
         with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
-            vk_combat.characters, "update_character_data",
-            side_effect=update_character_data,
+            vk_combat.characters, "update_campaign_character_state",
+            side_effect=update_campaign_state,
         ):
             vk_combat._sync_player_hp(100, session)
 
@@ -826,7 +828,7 @@ class VKCombatSpellCastingTests(unittest.TestCase):
         target, _ = make_combatant("Goblin", CombatSide.ENEMY)
         caster.spellcaster = self._spell_state()
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state)
+        session = SimpleNamespace(combat_state=state, campaign=SimpleNamespace(id="campaign-test"))
         service = SimpleNamespace(db_factory=None)
         with patch.object(vk_combat, "_combat_state", return_value=(service, session, state)), patch.object(
             vk_combat, "_require_current_player", return_value=caster
@@ -852,7 +854,7 @@ class VKCombatSpellCastingTests(unittest.TestCase):
             spell_slots_remaining={1: 2},
         )
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state)
+        session = SimpleNamespace(combat_state=state, campaign=SimpleNamespace(id="campaign-test"))
         service = SimpleNamespace(db_factory=None)
         target.character.hp = 5
         with patch.object(vk_combat, "_combat_state", return_value=(service, session, state)), patch.object(
@@ -872,7 +874,7 @@ class VKCombatSpellCastingTests(unittest.TestCase):
         target, _ = make_combatant("Goblin", CombatSide.ENEMY)
         caster.spellcaster = self._spell_state()
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state, current_location=None)
+        session = SimpleNamespace(combat_state=state, current_location=None, campaign=SimpleNamespace(id="campaign-test"))
         with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
             vk_combat, "_require_current_player", return_value=caster
         ), patch.object(vk_combat, "_get_pending", return_value=None), patch.object(
@@ -918,16 +920,18 @@ class VKSpellPersistenceTests(unittest.TestCase):
         combatant.spellcaster = spellcaster
         member = {"id": 7, "user_id": 42, "name": "Mage"}
         session = SimpleNamespace(
-            combat_state=SimpleNamespace(combatants=[combatant])
+            campaign=SimpleNamespace(id="campaign-test"),
+            combat_state=SimpleNamespace(combatants=[combatant]),
         )
         stored = {"game_state": {}}
 
-        def update_character_data(user_id, character_id, mutate):
-            mutate(stored)
+        def update_campaign_state(peer_id, user_id, character_id, mutate, *, campaign_id_override=None):
+            self.assertEqual(campaign_id_override, "campaign-test")
+            mutate(stored["game_state"])
 
         with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
-            vk_combat.characters, "update_character_data",
-            side_effect=update_character_data,
+            vk_combat.characters, "update_campaign_character_state",
+            side_effect=update_campaign_state,
         ):
             vk_combat._sync_player_hp(100, session)
 
@@ -1166,7 +1170,7 @@ class VKIncapacitatedActionGuardTests(unittest.TestCase):
             spell_slots_remaining={1: 2},
         )
         state = CombatState(combatants=[actor, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state, current_location=None)
+        session = SimpleNamespace(combat_state=state, current_location=None, campaign=SimpleNamespace(id="campaign-test"))
         with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
             vk_combat, "_require_current_player", return_value=actor
         ):
@@ -1188,7 +1192,11 @@ class VKSpellAttackRollTests(unittest.TestCase):
             spells_known=["Fire Bolt"],
         )
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state, current_location=None)
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=None,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
         return caster, target, state, session
 
     def test_fire_bolt_hit_requests_physical_damage_roll(self) -> None:
@@ -1202,6 +1210,8 @@ class VKSpellAttackRollTests(unittest.TestCase):
                 "spell_name": "Fire Bolt",
                 "damage_expr": "1d10",
                 "needs_two_rolls": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
             },
         )
         with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
@@ -1226,6 +1236,8 @@ class VKSpellAttackRollTests(unittest.TestCase):
                 "spell_name": "Fire Bolt",
                 "damage_expr": "1d10",
                 "needs_two_rolls": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
             },
         )
         with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
@@ -1258,16 +1270,50 @@ class VKSpellAttackRollTests(unittest.TestCase):
                 "spell_name": "Fire Bolt",
                 "damage_expr": "1d10",
                 "critical": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
             },
         )
         with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
             vk_combat, "_combat_state", return_value=(None, session, state)
         ), patch.object(vk_combat, "_require_current_player", return_value=caster), patch.object(
             vk_combat, "_clear_pending"
-        ), patch.object(vk_combat, "_finish_player_turn", return_value="finished"):
+        ), patch.object(vk_combat, "_finish_player_turn", return_value="finished") as finish_turn:
             result = vk_combat.process_spell_damage_roll(1, 2, 8)
         self.assertEqual(result, "finished")
         self.assertEqual(target.character.hp, 16)
+        finish_message = finish_turn.call_args.args[3]
+        self.assertIn("исходный урон 8", finish_message)
+        self.assertIn("фактический после защит 4", finish_message)
+
+    def test_pending_roll_is_rejected_after_campaign_or_encounter_switch(self) -> None:
+        from engine.combat import CombatState
+
+        state = CombatState(combatants=[])
+        pending = (
+            2,
+            "attack",
+            {"_campaign_id": "old-campaign", "_combat_id": state.combat_id},
+        )
+        session = SimpleNamespace(campaign=SimpleNamespace(id="new-campaign"))
+        with patch.object(vk_combat, "_clear_pending") as clear:
+            self.assertFalse(vk_combat._pending_matches(77, pending, session, state))
+        clear.assert_called_once_with(77)
+
+    def test_pending_roll_is_rejected_for_a_different_encounter_in_same_campaign(self) -> None:
+        from engine.combat import CombatState
+
+        old_state = CombatState(combatants=[])
+        new_state = CombatState(combatants=[])
+        pending = (
+            2,
+            "attack",
+            {"_campaign_id": "campaign-test", "_combat_id": old_state.combat_id},
+        )
+        session = SimpleNamespace(campaign=SimpleNamespace(id="campaign-test"))
+        with patch.object(vk_combat, "_clear_pending") as clear:
+            self.assertFalse(vk_combat._pending_matches(77, pending, session, new_state))
+        clear.assert_called_once_with(77)
 
     def test_fire_bolt_rejects_impossible_damage_total(self) -> None:
         caster, target, state, session = self._spell_attack_fixture()
@@ -1280,6 +1326,8 @@ class VKSpellAttackRollTests(unittest.TestCase):
                 "spell_name": "Fire Bolt",
                 "damage_expr": "1d10",
                 "critical": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
             },
         )
         with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
