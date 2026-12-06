@@ -24,6 +24,7 @@ from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
 import httpx
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ai.client import AIClient
 from ai.provider_config import (
@@ -46,7 +47,10 @@ from world.npc import NPC, NPCDisposition
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 ADVENTURES_DIR = DATA_DIR / "adventures"
+PORTRAITS_DIR = DATA_DIR / "character_portraits"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_PORTRAIT_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_PORTRAIT_PIXELS = 40_000_000
 MAX_ADVENTURE_TEXT_CHARS = 55_000
 DEFAULT_PORT = 8765
 logger = logging.getLogger("dnd_admin")
@@ -99,6 +103,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 .sheet-head{display:flex;gap:14px;align-items:center;margin-bottom:16px}
 .sheet-avatar{width:66px;height:66px;flex:0 0 66px;border-radius:50%;overflow:hidden;display:grid;place-items:center;background:radial-gradient(circle at 35% 25%,#795b48,#342b2b 60%,#171c23);border:2px solid #9a6d53;color:#ffe0c8;font-size:27px;font-weight:800}
 .sheet-avatar img{width:100%;height:100%;object-fit:cover}
+.portrait-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}.portrait-upload{display:inline-flex;align-items:center;gap:6px;border:1px solid #485564;border-radius:8px;padding:6px 10px;color:#dce5ed;background:#202a33;cursor:pointer;font-size:12px}.portrait-upload input{display:none}.portrait-remove{font-size:12px;padding:6px 10px}
 .sheet-identity{min-width:0;flex:1}
 .sheet-identity h2{font-size:22px;margin:0 0 2px;letter-spacing:.01em}
 .sheet-identity .subline{color:#a7b2bd;font-size:13px}
@@ -316,7 +321,7 @@ function renderCharacterSheet(c){
  const conditions=(c.conditions||[]).map(x=>'<span class="sheet-state">'+escapeHtml(x)+'</span>').join('');
  $('character-editor').innerHTML=
   '<div class="sheet-shell">'+
-   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
+   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div><div class="portrait-actions"><label class="portrait-upload">📷 Загрузить фото<input id="portrait-file" type="file" accept="image/jpeg,image/png,image/webp"></label>'+(c.portrait_url?'<button class="btn portrait-remove" id="remove-portrait">Убрать фото</button>':'')+'<span class="muted small">JPG, PNG или WebP · до 8 МБ</span></div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
    '<div class="sheet-hero">'+
     '<div class="sheet-hp"><div class="sheet-hp-top"><div><div class="sheet-hp-value">'+hp+' <small>/ '+(maxHp||'—')+' HP</small></div><div class="sheet-hp-state">'+(maxHp?(hp===maxHp?'Полное здоровье':hp<=0?'Без сознания':'Текущее состояние'):'Максимум HP не распознан')+'</div></div><span class="sheet-chip">♥ Хиты</span></div><div class="sheet-hp-track"><div class="sheet-hp-fill" style="width:'+percent+'%"></div></div></div>'+
     '<div class="sheet-metric"><span>Класс защиты</span><strong>'+displayValue(c.ac)+'</strong></div>'+
@@ -342,6 +347,27 @@ function renderCharacterSheet(c){
    renderSheetSection();
   });
  });
+ const portraitInput=$('portrait-file');
+ portraitInput.onchange=async()=>{
+  const file=portraitInput.files&&portraitInput.files[0];if(!file)return;
+  if(file.size>8*1024*1024){status('character-status','Файл больше 8 МБ. Выбери изображение меньшего размера.','error');portraitInput.value='';return;}
+  const form=new FormData();form.append('file',file,file.name);portraitInput.disabled=true;
+  try{
+   await api('/api/characters/'+c.id+'/portrait',{method:'POST',body:form});
+   const fresh=await api('/api/characters/'+c.id);selectedCharacterData=fresh.character;renderCharacterSheet(selectedCharacterData);
+   status('character-status','Портрет персонажа сохранён.','ok');
+  }catch(e){status('character-status',e.message,'error');portraitInput.disabled=false;portraitInput.value='';}
+ };
+ const removePortrait=$('remove-portrait');
+ if(removePortrait)removePortrait.onclick=async()=>{
+  if(!confirm('Убрать загруженный портрет персонажа?'))return;
+  removePortrait.disabled=true;
+  try{
+   await api('/api/characters/'+c.id+'/portrait/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+   const fresh=await api('/api/characters/'+c.id);selectedCharacterData=fresh.character;renderCharacterSheet(selectedCharacterData);
+   status('character-status','Портрет удалён.','ok');
+  }catch(e){status('character-status',e.message,'error');removePortrait.disabled=false;}
+ };
  $('archive-character').onclick=async()=>{
   if(!confirm('Переместить персонажа «'+c.name+'» в архив?'))return;
   const typed=prompt('Для подтверждения введи точное имя персонажа: '+c.name);
@@ -1066,7 +1092,10 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
     max_hp = number(state.get("max_hp"), number(data.get("max_hp"), 0))
     portrait = first_value(data.get("portrait_url"), data.get("avatar_url"), data.get("image_url"))
     portrait_url = str(portrait).strip() if isinstance(portrait, str) else ""
-    if not portrait_url.startswith(("https://", "http://")):
+    local_portrait = PORTRAITS_DIR / f"{cid}.webp"
+    if local_portrait.is_file():
+        portrait_url = f"/portraits/{cid}"
+    elif not portrait_url.startswith(("https://", "http://")):
         portrait_url = ""
 
     return {
