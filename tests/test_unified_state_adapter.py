@@ -169,6 +169,7 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
                 missing = load_vk_character_state(999, character_id)
 
         self.assertIsNotNone(state)
+        self.assertEqual(state.character_id, f"vk:456:{character_id}")
         self.assertEqual(state.current_hp, 9)
         self.assertEqual(state.max_hp, 20)
         self.assertEqual(state.armor_class, 14)
@@ -180,11 +181,13 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
         result = from_vk_character_data("22", json.dumps(payload))
         self.assertEqual(result.current_hp, 9)
         self.assertEqual(result.max_hp, 12)
+        self.assertEqual(result.character_id, "vk:unknown:22")
 
         row = {"id": 22, "vk_user_id": 123, "data": json.dumps(payload)}
         adapted = from_vk_character_row(row)
-        self.assertEqual(adapted.character_id, "22")
+        self.assertEqual(adapted.character_id, "vk:123:22")
         self.assertEqual(adapted.owner_id, "123")
+        self.assertEqual(adapted.source_metadata["legacy_character_id"], "22")
 
 
 if __name__ == "__main__":
