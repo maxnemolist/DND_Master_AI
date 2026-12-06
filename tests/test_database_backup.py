@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
+import unittest
 from pathlib import Path
 
-import pytest
 
 from scripts.backup_databases import backup_database, backup_databases
 
@@ -51,10 +51,10 @@ def test_backup_refuses_to_overwrite_an_existing_backup_directory(tmp_path):
     output.mkdir()
     (output / "fixed").mkdir()
 
-    with pytest.raises(FileExistsError):
+    with unittest.TestCase().assertRaises(FileExistsError):
         backup_databases(vk_db, realmai_db, output_dir=output, timestamp="fixed")
 
 
 def test_backup_rejects_missing_database(tmp_path):
-    with pytest.raises(FileNotFoundError):
+    with unittest.TestCase().assertRaises(FileNotFoundError):
         backup_database(tmp_path / "missing.db", tmp_path / "backup.db")
