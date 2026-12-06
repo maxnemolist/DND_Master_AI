@@ -448,7 +448,7 @@ class VKCharacterStateHydrationTests(unittest.TestCase):
 
         def update_campaign_state(peer_id, user_id, character_id, mutate, *, campaign_id_override=None):
             self.assertEqual(campaign_id_override, "campaign-test")
-            mutate(stored)
+            mutate(stored["game_state"])
 
         with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
             vk_combat.characters, "update_campaign_character_state",
@@ -927,7 +927,7 @@ class VKSpellPersistenceTests(unittest.TestCase):
 
         def update_campaign_state(peer_id, user_id, character_id, mutate, *, campaign_id_override=None):
             self.assertEqual(campaign_id_override, "campaign-test")
-            mutate(stored)
+            mutate(stored["game_state"])
 
         with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
             vk_combat.characters, "update_campaign_character_state",
