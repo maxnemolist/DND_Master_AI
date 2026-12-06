@@ -437,6 +437,10 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         race=race,
         char_class=char_class,
         level=level,
+        xp=(
+            _number(state.get("experience"), "опыт", 0, 2_147_483_647)
+            if str(state.get("experience") or "").strip() else 0
+        ),
         ability_scores=scores,
         hp=current_hp,
         max_hp=max_hp,
@@ -793,6 +797,8 @@ def _sync_player_hp(peer_id: int, session) -> None:
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
+            game_state["experience"] = max(0, int(combatant.character.xp))
+            game_state["level"] = int(combatant.character.level)
             if spell_state is not None:
                 game_state["spells_known"] = list(spell_state.spells_known)
                 game_state["spell_slots"] = [
