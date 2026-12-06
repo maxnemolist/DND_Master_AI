@@ -219,7 +219,7 @@ class CharacterPortraitTests(unittest.TestCase):
 
         self.assertEqual(result["portrait_url"], f"/portraits/{character_id}")
         detail = get_player_character_detail(character_id)
-        self.assertEqual(detail["portrait_url"], f"/portraits/{character_id}")
+        self.assertTrue(detail["portrait_url"].startswith(f"/portraits/{character_id}?v="))
         stored = read_character_portrait(character_id)
         self.assertIsNotNone(stored)
         with Image.open(BytesIO(stored)) as image:
