@@ -153,6 +153,9 @@ class Combatant(BaseModel):
     side: CombatSide
     character: Character
     inventory: Inventory
+    # Stable VK ownership survives persistence and does not depend on display names.
+    vk_user_id: int | None = None
+    character_id: int | None = None
     spellcaster: SpellcasterState | None = None
     initiative: int = 0
     conditions: list[ActiveCondition] = Field(default_factory=list)
