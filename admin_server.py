@@ -622,6 +622,13 @@ def list_campaigns() -> list[dict[str, Any]]:
     factory = get_session_factory(get_engine())
     with factory() as db:
         campaigns = db.query(CampaignRow).order_by(CampaignRow.created_at.desc()).all()
+        with sqlite3.connect(characters.DB_PATH) as vk_db:
+            bindings = {
+                str(campaign_id): int(peer_id)
+                for peer_id, campaign_id in vk_db.execute(
+                    "SELECT peer_id, campaign_id FROM realm_vk_campaigns"
+                ).fetchall()
+            }
         result = []
         for campaign in campaigns:
             result.append({
@@ -630,6 +637,7 @@ def list_campaigns() -> list[dict[str, Any]]:
                 "current_location": campaign.current_location,
                 "npc_count": db.query(NPCRow).filter_by(campaign_id=campaign.id).count(),
                 "location_count": db.query(LocationRow).filter_by(campaign_id=campaign.id).count(),
+                "vk_peer_id": bindings.get(str(campaign.id)),
             })
         return result
 
@@ -644,10 +652,16 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
             return None
         npcs = db.query(NPCRow).filter_by(campaign_id=campaign_id).order_by(NPCRow.name).all()
         locations = db.query(LocationRow).filter_by(campaign_id=campaign_id).order_by(LocationRow.name).all()
+        with sqlite3.connect(characters.DB_PATH) as vk_db:
+            binding = vk_db.execute(
+                "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
+                (str(campaign_id),),
+            ).fetchone()
         return {
             "id": campaign.id,
             "name": campaign.name,
             "current_location": campaign.current_location,
+            "vk_peer_id": int(binding[0]) if binding else None,
             "npcs": [{
                 "id": npc.id,
                 "name": npc.name,
@@ -2210,6 +2224,82 @@ def parse_adventure(adventure_id: str) -> dict[str, Any]:
     return draft
 
 
+def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
+    """Bind a campaign to a VK conversation and start a clean context epoch.
+
+    Old chat messages and world facts remain stored; offsets hide them from the
+    newly selected campaign. A running RealmVKService drops its cached session
+    so the next turn loads the newly bound campaign.
+    """
+    if not _realmai_db_exists():
+        raise ValueError("База RealmAI ещё не создана.")
+    peer = _int_value(peer_id, "VK peer_id", 1, 2_147_483_647)
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None:
+            raise ValueError("Кампания не найдена.")
+
+    with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
+                peer_id INTEGER PRIMARY KEY,
+                campaign_id TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )"""
+        )
+        previous = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (peer,),
+        ).fetchone()
+        db.execute(
+            "DELETE FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
+            (str(campaign_id), peer),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
+            (peer, str(campaign_id)),
+        )
+        changed = not previous or str(previous[0]) != str(campaign_id)
+        if changed:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    peer_id INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS peer_history_epochs (
+                    peer_id INTEGER PRIMARY KEY,
+                    first_message_id INTEGER NOT NULL
+                )
+            """)
+            db.execute(
+                "INSERT OR REPLACE INTO peer_history_epochs(peer_id, first_message_id) "
+                "SELECT ?, COALESCE(MAX(id), 0) + 1 FROM messages WHERE peer_id = ?",
+                (peer, peer),
+            )
+
+    if changed:
+        from app.world import start_new_campaign_facts
+        start_new_campaign_facts(peer)
+        from app import realm_service
+        running_service = getattr(realm_service, "_service", None)
+        if running_service is not None:
+            running_service.invalidate_peer_session(peer)
+
+    return {
+        "ok": True,
+        "campaign_id": str(campaign_id),
+        "campaign_name": campaign.name,
+        "peer_id": peer,
+        "context_reset": changed,
+    }
+
+
 def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any]:
     folder = _adventure_dir(adventure_id)
     draft_path = folder / "draft.json"
@@ -2410,23 +2500,8 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
 
     linked_peer = None
     if peer_id not in (None, ""):
-        linked_peer = _int_value(peer_id, "VK peer_id", 1, 2_147_483_647)
-        with sqlite3.connect(characters.DB_PATH) as db:
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
-                    peer_id INTEGER PRIMARY KEY,
-                    campaign_id TEXT NOT NULL UNIQUE,
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )"""
-            )
-            db.execute(
-                "DELETE FROM realm_vk_campaigns WHERE campaign_id = ?",
-                (campaign.id,),
-            )
-            db.execute(
-                "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
-                (linked_peer, campaign.id),
-            )
+        binding = bind_campaign_to_peer(campaign.id, peer_id)
+        linked_peer = binding["peer_id"]
     return {
         "id": campaign.id,
         "name": campaign.name,
@@ -2507,11 +2582,11 @@ class AdminHandler(BaseHTTPRequestHandler):
             elif path == "/api/campaigns":
                 self._json(200, {"campaigns": list_campaigns()})
             elif path.startswith("/api/campaigns/"):
-                campaign_id = unquote(path[len("/api/campaigns/"):])
-                if campaign_id.endswith("/bind"):
+                campaign_path = unquote(path[len("/api/campaigns/"):])
+                if campaign_path.endswith("/bind"):
                     self._json(404, {"error": "Not found"})
                     return
-                detail = get_campaign_detail(campaign_id)
+                detail = get_campaign_detail(campaign_path)
                 self._json(200 if detail else 404, detail or {"error": "Кампания не найдена."})
             elif path == "/api/characters":
                 self._json(200, {"characters": list_player_characters()})
@@ -2624,6 +2699,11 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200, {"model": settings["model"], "answer": answer[:1000]})
             elif path == "/api/adventures":
                 self._upload_adventure()
+            elif path.startswith("/api/campaigns/") and path.endswith("/bind"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/bind")]).strip("/")
+                payload = self._read_json()
+                result = bind_campaign_to_peer(campaign_id, payload.get("peer_id"))
+                self._json(200, result)
             elif path.startswith("/api/npcs/"):
                 npc_id = _int_value(path.rsplit("/", 1)[-1], "ID NPC", 1, 2_147_483_647)
                 update_npc(npc_id, self._read_json())
