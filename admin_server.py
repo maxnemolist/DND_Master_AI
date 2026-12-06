@@ -2697,20 +2697,27 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
         if getattr(campaign, "status", "active") == "archived":
             raise ValueError("Нельзя активировать архивную кампанию.")
 
+    from app import realm_service, vk_combat
+    running_service = getattr(realm_service, "_service", None)
+    if running_service is not None:
+        running_service.assert_peer_can_rebind(peer)
+
     from app.campaign_memory import bind_peer_to_campaign
     previous_id, displaced_peer_id = bind_peer_to_campaign(
         peer, str(campaign_id), str(characters.DB_PATH)
     )
     changed = previous_id != str(campaign_id)
 
-    if changed or displaced_peer_id is not None:
-        from app import realm_service
-        running_service = getattr(realm_service, "_service", None)
-        if running_service is not None:
-            if changed:
-                running_service.invalidate_peer_session(peer)
-            if displaced_peer_id is not None:
-                running_service.invalidate_peer_session(displaced_peer_id)
+    if changed:
+        vk_combat.clear_pending_for_peer(peer)
+    if displaced_peer_id is not None:
+        vk_combat.clear_pending_for_peer(int(displaced_peer_id))
+
+    if running_service is not None:
+        if changed:
+            running_service.invalidate_peer_session(peer)
+        if displaced_peer_id is not None:
+            running_service.invalidate_peer_session(displaced_peer_id)
 
     return {
         "ok": True,
