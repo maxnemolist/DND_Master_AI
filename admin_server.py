@@ -2474,6 +2474,13 @@ class AdminHandler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 self._send(200, HTML_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            elif re.fullmatch(r"/portraits/\d+", path):
+                character_id = _int_value(path.rsplit("/", 1)[-1], "ID персонажа", 1, 2_147_483_647)
+                portrait = read_character_portrait(character_id)
+                if portrait is None:
+                    self._json(404, {"error": "Портрет не найден."})
+                else:
+                    self._send(200, portrait, "image/webp")
             elif path == "/api/config":
                 settings = load_provider_settings()
                 provider = settings["provider"]
@@ -2612,6 +2619,14 @@ class AdminHandler(BaseHTTPRequestHandler):
                 npc_id = _int_value(path.rsplit("/", 1)[-1], "ID NPC", 1, 2_147_483_647)
                 update_npc(npc_id, self._read_json())
                 self._json(200, {"ok": True})
+            elif re.fullmatch(r"/api/characters/\d+/portrait", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                raw = self._read_portrait_upload()
+                self._json(200, save_character_portrait(character_id, raw))
+            elif re.fullmatch(r"/api/characters/\d+/portrait/remove", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                remove_character_portrait(character_id)
+                self._json(200, {"ok": True})
             elif re.fullmatch(r"/api/characters/\d+/archive", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 payload = self._read_json()
@@ -2665,6 +2680,35 @@ class AdminHandler(BaseHTTPRequestHandler):
             logger.exception("Admin POST failed: %s", path)
             self._json(500, {"error": "Внутренняя ошибка панели. Подробности записаны в лог."})
 
+
+    def _read_portrait_upload(self) -> bytes:
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type.lower():
+            raise ValueError("Ожидался файл изображения в multipart/form-data.")
+        length = _int_value(
+            self.headers.get("Content-Length", "0"),
+            "Размер изображения", 1, MAX_PORTRAIT_UPLOAD_BYTES + 64_000,
+        )
+        body = self.rfile.read(length)
+        envelope = (
+            f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+            + body
+        )
+        message = BytesParser(policy=default).parsebytes(envelope)
+        file_part = next(
+            (part for part in message.iter_parts()
+             if part.get_content_disposition() == "form-data"
+             and part.get_param("name", header="content-disposition") == "file"),
+            None,
+        )
+        if file_part is None:
+            raise ValueError("В запросе не найден файл изображения.")
+        raw = file_part.get_payload(decode=True) or b""
+        if not raw:
+            raise ValueError("Файл изображения пуст.")
+        if len(raw) > MAX_PORTRAIT_UPLOAD_BYTES:
+            raise ValueError("Изображение слишком большое (максимум 8 МБ).")
+        return raw
 
     def _read_dice20_json_upload(self) -> dict[str, Any]:
         content_type = self.headers.get("Content-Type", "")
