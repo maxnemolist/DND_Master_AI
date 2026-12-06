@@ -446,12 +446,13 @@ class VKCharacterStateHydrationTests(unittest.TestCase):
         )
         stored = {"game_state": {}}
 
-        def update_character_data(user_id, character_id, mutate):
+        def update_campaign_state(peer_id, user_id, character_id, mutate, *, campaign_id_override=None):
+            self.assertEqual(campaign_id_override, "campaign-test")
             mutate(stored)
 
         with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
-            vk_combat.characters, "update_character_data",
-            side_effect=update_character_data,
+            vk_combat.characters, "update_campaign_character_state",
+            side_effect=update_campaign_state,
         ):
             vk_combat._sync_player_hp(100, session)
 
@@ -1276,11 +1277,11 @@ class VKSpellAttackRollTests(unittest.TestCase):
             vk_combat, "_combat_state", return_value=(None, session, state)
         ), patch.object(vk_combat, "_require_current_player", return_value=caster), patch.object(
             vk_combat, "_clear_pending"
-        ), patch.object(vk_combat, "_finish_player_turn", return_value="finished"):
+        ), patch.object(vk_combat, "_finish_player_turn", return_value="finished") as finish_turn:
             result = vk_combat.process_spell_damage_roll(1, 2, 8)
         self.assertEqual(result, "finished")
         self.assertEqual(target.character.hp, 16)
-        finish_message = vk_combat._finish_player_turn.call_args.args[3]
+        finish_message = finish_turn.call_args.args[3]
         self.assertIn("исходный урон 8", finish_message)
         self.assertIn("фактический после защит 4", finish_message)
 
