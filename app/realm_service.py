@@ -188,9 +188,14 @@ def _handle_vk_scene_pickup(
             )
         return "В этой локации сейчас нет доступных для подбора предметов."
 
-    ok, detail = characters.change_inventory(
-        user_id, active_character["id"], item_name, peer_id=peer_id
-    )
+    if peer_id is None:
+        ok, detail = characters.change_inventory(
+            user_id, active_character["id"], item_name
+        )
+    else:
+        ok, detail = characters.change_inventory(
+            user_id, active_character["id"], item_name, peer_id=peer_id
+        )
     if not ok:
         if "уже есть" in str(detail).casefold():
             return f"У тебя уже есть «{item_name}» в инвентаре."
@@ -205,9 +210,15 @@ def _handle_vk_scene_pickup(
         db_factory=db_factory,
     )
     if moved is None:
-        rollback_ok, rollback_detail = characters.change_inventory(
-            user_id, active_character["id"], item_name, remove=True, peer_id=peer_id
-        )
+        if peer_id is None:
+            rollback_ok, rollback_detail = characters.change_inventory(
+                user_id, active_character["id"], item_name, remove=True
+            )
+        else:
+            rollback_ok, rollback_detail = characters.change_inventory(
+                user_id, active_character["id"], item_name,
+                remove=True, peer_id=peer_id,
+            )
         if not rollback_ok:
             logger.error(
                 "VK pickup rollback failed user=%s item=%r: %s",
