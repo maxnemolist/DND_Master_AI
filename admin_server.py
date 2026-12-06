@@ -1049,6 +1049,9 @@ def update_location(campaign_id: str, location_name: str, payload: dict[str, Any
         raise ValueError("Проверь название и описание локации.")
     factory = get_session_factory(get_engine())
     with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Активная кампания не найдена.")
         location = db.query(LocationRow).filter_by(
             campaign_id=str(campaign_id), name=str(location_name)
         ).first()
@@ -1148,6 +1151,9 @@ def update_npc(npc_id: int, payload: dict[str, Any]) -> None:
         row = db.get(NPCRow, npc_id)
         if row is None:
             raise ValueError("NPC не найден.")
+        campaign = db.get(CampaignRow, row.campaign_id)
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Нельзя редактировать NPC архивной кампании.")
         row.name = str(payload.get("name") or row.name).strip()[:100]
         if not row.name:
             raise ValueError("Имя NPC не может быть пустым.")
