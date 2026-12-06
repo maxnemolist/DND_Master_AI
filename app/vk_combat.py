@@ -890,8 +890,13 @@ def _sync_player_hp(peer_id: int, session) -> None:
                 mutate,
                 campaign_id_override=campaign_id,
             )
+        elif characters.has_campaign_binding(peer_id):
+            # Compatibility for older sessions that have a peer binding but
+            # predate the campaign reference on the in-memory session object.
+            characters.update_campaign_character_state(
+                peer_id, int(user_id), int(character_id), mutate
+            )
         else:
-            # Compatibility only for pre-campaign sessions with no campaign ID.
             def mutate_legacy(data):
                 data["game_state"] = dict(data.get("game_state") or {})
                 mutate(data["game_state"])
