@@ -445,6 +445,10 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         ac=ac,
         speed=RACIAL_SPEED[race],
         proficiency_bonus=compute_proficiency_bonus(level),
+        initiative_bonus=(
+            _number(data.get("initiative"), "бонус инициативы", -20, 20)
+            if str(data.get("initiative") or "").strip() else 0
+        ),
         saving_throw_proficiencies=CLASS_SAVING_THROWS[char_class],
         hit_die=CLASS_HIT_DIE[char_class],
         size=RACIAL_SIZE[race],
