@@ -2255,14 +2255,19 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
             raise ValueError("Кампания не найдена.")
 
     from app.campaign_memory import bind_peer_to_campaign
-    previous_id = bind_peer_to_campaign(peer, str(campaign_id), str(characters.DB_PATH))
+    previous_id, displaced_peer_id = bind_peer_to_campaign(
+        peer, str(campaign_id), str(characters.DB_PATH)
+    )
     changed = previous_id != str(campaign_id)
 
-    if changed:
+    if changed or displaced_peer_id is not None:
         from app import realm_service
         running_service = getattr(realm_service, "_service", None)
         if running_service is not None:
-            running_service.invalidate_peer_session(peer)
+            if changed:
+                running_service.invalidate_peer_session(peer)
+            if displaced_peer_id is not None:
+                running_service.invalidate_peer_session(displaced_peer_id)
 
     return {
         "ok": True,
