@@ -36,13 +36,17 @@ from engine.combat import (
     attack_damage_dice,
     attack_requires_two_d20,
     apply_prone_attack_rules,
+    apply_zone_attack_rules,
+    zone_cover_ac_bonus,
     check_combat_end,
     consume_action,
     consume_bonus_action,
+    consume_movement,
     disengage,
     apply_damage,
     calculate_effective_damage,
     get_current_combatant,
+    move_combatant_to_zone,
     resolve_spell,
     record_combat_event,
     resolve_attack,
@@ -63,6 +67,8 @@ from engine.conditions import (
     imposes_disadvantage_on_attackers,
     is_incapacitated,
     cannot_act_due_to_surprise,
+    apply_condition,
+    remove_condition,
 )
 from engine.dice import parse_dice
 from engine.inventory import (
@@ -619,6 +625,81 @@ def _resolve_available_npc(npcs, requested_name: str):
     return None
 
 
+def _find_enemy_target(state: CombatState, target_name: str):
+    query = str(target_name or "").strip().casefold()
+    if not query:
+        raise ValueError("Укажи имя противника.")
+    enemies = [
+        combatant for combatant in state.combatants
+        if combatant.side == CombatSide.ENEMY and combatant.is_alive
+    ]
+    exact = [combatant for combatant in enemies if combatant.name.casefold() == query]
+    if len(exact) == 1:
+        return exact[0]
+    partial = [combatant for combatant in enemies if query in combatant.name.casefold()]
+    if len(partial) == 1:
+        return partial[0]
+    if len(partial) > 1:
+        names = ", ".join(combatant.name for combatant in partial)
+        raise ValueError(f"Имя «{target_name}» подходит нескольким противникам: {names}. Уточни имя.")
+    raise ValueError(f"Живой противник «{target_name}» не найден в этом бою.")
+
+
+def _score_modifier(scores, code: str) -> int:
+    raw = getattr(scores, code, None)
+    if raw is None:
+        try:
+            raw = scores.get(code)  # type: ignore[attr-defined]
+        except Exception:
+            raw = 10
+    try:
+        return (int(raw) - 10) // 2
+    except (TypeError, ValueError):
+        return 0
+
+
+def _has_named_skill(character, *names: str) -> bool:
+    values = {
+        str(value).casefold()
+        for value in (getattr(character, "skill_proficiencies", None) or [])
+    }
+    return any(name.casefold() in values for name in names)
+
+
+def _skill_bonus(character, ability_code: str, *skill_names: str) -> int:
+    bonus = _score_modifier(character.ability_scores, ability_code)
+    if _has_named_skill(character, *skill_names):
+        bonus += int(getattr(character, "proficiency_bonus", 0) or 0)
+    return bonus
+
+
+def _athletics_bonus(character) -> int:
+    return _skill_bonus(character, "STR", "athletics", "атлетика")
+
+
+def _acrobatics_bonus(character) -> int:
+    return _skill_bonus(character, "DEX", "acrobatics", "акробатика")
+
+
+def _contested_defence(character) -> int:
+    proficiency = int(getattr(character, "proficiency_bonus", 0) or 0)
+    save_proficiencies = {
+        str(value).casefold()
+        for value in (getattr(character, "saving_throw_proficiencies", None) or [])
+    }
+    bonuses: list[int] = []
+    for code, aliases in (("STR", {"str", "strength"}), ("DEX", {"dex", "dexterity"})):
+        modifier = _score_modifier(character.ability_scores, code)
+        bonuses.append(modifier)
+        if save_proficiencies & aliases:
+            bonuses.append(modifier + proficiency)
+    if _has_named_skill(character, "athletics", "атлетика"):
+        bonuses.append(_score_modifier(character.ability_scores, "STR") + proficiency)
+    if _has_named_skill(character, "acrobatics", "акробатика"):
+        bonuses.append(_score_modifier(character.ability_scores, "DEX") + proficiency)
+    return max(bonuses) if bonuses else 0
+
+
 def _infer_generic_combat_archetype(name: str) -> str | None:
     """Infer only well-known generic NPC roles for an explicit /бой command."""
     value = _normalise_npc_reference(name)
@@ -829,7 +910,7 @@ def _initiative_text(state: CombatState, peer_id: int) -> str:
         elif current.side == CombatSide.PLAYER:
             lines.append(
                 f"Сейчас ход: {current.name} (игрок). Ожидается действие: "
-                "/бой атака ИМЯ, /бой заклинание ..., /бой защита, /бой отход или /бой пропустить."
+                "/бой атака ИМЯ, /бой заклинание ..., /бой защита, /бой отход, /бой помощь ИМЯ, /бой захват/толчок ИМЯ или /бой пропустить."
             )
         else:
             lines.append(f"Сейчас ход противника: {current.name}.")
@@ -846,10 +927,21 @@ def _initiative_text(state: CombatState, peer_id: int) -> str:
             else owner_by_name.get(combatant.name.casefold())
         )
         owner_label = f" — VK ID {owner}" if owner is not None else ""
+        death_saves = getattr(combatant, "death_saves", None)
+        death_saves_text = ""
+        if (
+            combatant.side == CombatSide.PLAYER
+            and combatant.character.hp <= 0
+            and death_saves is not None
+        ):
+            death_saves_text = (
+                f" • спасброски смерти: успехи {death_saves.successes}, "
+                f"промахи {death_saves.failures}"
+            )
         lines.append(
             f"{marker} {index + 1}. {combatant.name} ({side}) — "
             f"инициатива {combatant.initiative}, ХП {combatant.character.hp}/"
-            f"{combatant.character.max_hp}, КЗ {combatant.character.ac}{owner_label}"
+            f"{combatant.character.max_hp}, КЗ {combatant.character.ac}{death_saves_text}{owner_label}"
         )
     return "\n".join(lines)
 
@@ -1210,12 +1302,14 @@ def cast_combat_spell(
                 "weapon": spell.name,
                 "slot_level": slot_level,
                 "damage_expr": damage_expr,
-                "needs_two_rolls": _spell_attack_needs_two_rolls(caster, target),
+                "needs_two_rolls": _spell_attack_needs_two_rolls(
+                    caster, target, location=getattr(session, "current_location", None)
+                ),
             },
             campaign_id=str(session.campaign.id),
             combat_id=str(state.combat_id),
         )
-        dice_hint = "два d20 (преимущество/помеха)" if _spell_attack_needs_two_rolls(caster, target) else "один d20"
+        dice_hint = "два d20 (преимущество/помеха)" if _spell_attack_needs_two_rolls(caster, target, location=getattr(session, "current_location", None)) else "один d20"
         return (
             f"✨ {caster.name} накладывает «{spell.name}» на {target.name}. "
             f"Брось {dice_hint} для атаки заклинанием и отправь: /бросок атака 15"
@@ -1296,7 +1390,9 @@ def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: st
         weapon = equipped if isinstance(equipped, Weapon) else None
     if weapon is None:
         raise ValueError("Подходящее оружие не экипировано. Пока доступно оружие в основной руке.")
-    two_rolls = attack_requires_two_d20(attacker, target, weapon=weapon)
+    two_rolls = attack_requires_two_d20(
+        attacker, target, weapon=weapon, location=getattr(session, "current_location", None)
+    )
     _set_pending(
         peer_id, user_id, "attack",
         {
@@ -1316,7 +1412,7 @@ def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: st
     )
 
 
-def _spell_attack_needs_two_rolls(caster, target) -> bool:
+def _spell_attack_needs_two_rolls(caster, target, location=None) -> bool:
     advantage = grants_advantage_to_attackers(target.conditions)
     disadvantage = (
         has_disadvantage_on_attacks(caster.conditions)
@@ -1328,11 +1424,19 @@ def _spell_attack_needs_two_rolls(caster, target) -> bool:
         advantage=advantage,
         disadvantage=disadvantage,
         ranged=True,
+    )
+    advantage, disadvantage = apply_zone_attack_rules(
+        caster,
+        target,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=True,
+        location=location,
     )
     return advantage != disadvantage
 
 
-def _spell_attack_roll_mode(caster, target) -> str:
+def _spell_attack_roll_mode(caster, target, location=None) -> str:
     advantage = grants_advantage_to_attackers(target.conditions)
     disadvantage = (
         has_disadvantage_on_attacks(caster.conditions)
@@ -1344,6 +1448,14 @@ def _spell_attack_roll_mode(caster, target) -> str:
         advantage=advantage,
         disadvantage=disadvantage,
         ranged=True,
+    )
+    advantage, disadvantage = apply_zone_attack_rules(
+        caster,
+        target,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=True,
+        location=location,
     )
     if advantage and disadvantage:
         return "normal"
@@ -1360,6 +1472,8 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     pending = _get_pending(peer_id)
     if pending and pending[0] == int(user_id) and pending[1] == "spell_attack":
         return process_spell_attack_roll(peer_id, user_id, rolls)
+    if pending and pending[0] == int(user_id) and pending[1] in {"grapple", "shove", "escape"}:
+        return process_contested_roll(peer_id, user_id, rolls)
     if not pending or pending[0] != int(user_id) or pending[1] != "attack":
         raise ValueError("Нет ожидающего броска атаки для этого игрока.")
     service, session, state = _combat_state(peer_id)
@@ -1380,7 +1494,10 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     )
     if weapon is None:
         raise ValueError("Оружие больше не экипировано.")
-    result = resolve_attack_with_rolls(attacker, defender, weapon, rolls)
+    result = resolve_attack_with_rolls(
+        attacker, defender, weapon, rolls, state=state,
+        location=getattr(session, "current_location", None),
+    )
     if not result.hit:
         consume_action(attacker)
         record_combat_event(
@@ -1439,7 +1556,7 @@ def process_spell_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> s
         raise ValueError("Цель больше недоступна. Начни действие заново.")
     if any(not isinstance(value, int) or value < 1 or value > 20 for value in rolls):
         raise ValueError("Результат атаки должен быть от 1 до 20.")
-    mode = _spell_attack_roll_mode(caster, target)
+    mode = _spell_attack_roll_mode(caster, target, location=getattr(session, "current_location", None))
     required = 2 if mode in {"advantage", "disadvantage"} else 1
     if len(rolls) != required:
         raise ValueError(f"Для этой атаки заклинанием требуется {required} бросок(а) d20.")
@@ -1451,17 +1568,22 @@ def process_spell_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> s
         ability_score, caster.character.proficiency_bonus
     )
     total = raw_roll + bonus
-    hit = raw_roll != 1 and (raw_roll == 20 or total >= target.character.ac)
+    effective_ac = target.character.ac + zone_cover_ac_bonus(
+        target, ranged=True, location=getattr(session, "current_location", None)
+    ) + (5 if any(c.condition_type == ConditionType.SHIELD_REACTION for c in target.conditions) else 0)
+    hit = raw_roll != 1 and (raw_roll == 20 or total >= effective_ac)
+    if any(c.condition_type == ConditionType.SHIELD_REACTION for c in target.conditions):
+        remove_condition(target.conditions, ConditionType.SHIELD_REACTION)
     if not hit:
         record_combat_event(
             state,
             f"{caster.name} промахивается заклинанием «{payload['spell_name']}» по {target.name} "
-            f"({total} против КЗ {target.character.ac}).",
+            f"({total} против КЗ {effective_ac}).",
         )
         _clear_pending(peer_id)
         return _finish_player_turn(
             peer_id, service, session,
-            f"❌ Заклинание «{payload['spell_name']}» промахивается: {total} против КЗ {target.character.ac}.",
+            f"❌ Заклинание «{payload['spell_name']}» промахивается: {total} против КЗ {effective_ac}.",
         )
 
     critical = raw_roll == 20
@@ -1485,7 +1607,7 @@ def process_spell_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> s
     )
     return (
         f"🎯 Попадание заклинанием «{payload['spell_name']}» по {target.name}: "
-        f"{total} против КЗ {target.character.ac}. "
+        f"{total} против КЗ {effective_ac}. "
         f"Теперь брось урон {damage_expr}: /бросок урон 6"
     )
 
@@ -1578,6 +1700,7 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         [int(x) for x in payload["attack_rolls"]],
         damage_roll_total=int(total),
         state=state,
+        location=getattr(session, "current_location", None),
     )
     consume_action(attacker)
     record_combat_event(
@@ -1622,9 +1745,248 @@ def disengage_turn(peer_id: int, user_id: int) -> str:
         raise ValueError("Действие уже потрачено в этом ходу.")
     disengage(actor)
     record_combat_event(state, f"{actor.name} отходит из боя.")
+    _persist(service, session, peer_id)
+    return (
+        f"↩ {actor.name} отходит из боя и не провоцирует атаки по возможности. "
+        "Теперь можно переместиться (/бой идти ЗОНА), затем завершить ход: /бой пропустить."
+    )
+
+
+def move_turn(peer_id: int, user_id: int, zone_name: str) -> str:
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    location = getattr(session, "current_location", None)
+    if location is None or not location.has_combat_zones():
+        raise ValueError("В этой сцене нет боевых зон — перемещение недоступно.")
+    if actor.current_zone is None:
+        raise ValueError("У тебя пока нет боевой зоны.")
+    query = str(zone_name or "").strip().casefold()
+    if not query:
+        raise ValueError("Укажи зону: /бой идти ЗОНА.")
+    zones = location.combat_zones
+    exact = [zone for zone in zones if zone.name.casefold() == query]
+    partial = [zone for zone in zones if query in zone.name.casefold()]
+    candidates = exact or partial
+    available = ", ".join(zone.name for zone in zones)
+    if len(candidates) > 1:
+        raise ValueError(f"Зона «{zone_name}» неоднозначна. Доступные зоны: {available}.")
+    if not candidates:
+        raise ValueError(f"Зона «{zone_name}» не найдена. Доступные зоны: {available}.")
+    zone = candidates[0]
+    concentration_before = _concentration_snapshot(state)
+    results = move_combatant_to_zone(state, actor, zone.name, location)
+    _persist(service, session, peer_id)
+    lines = [f"🧭 {actor.name} перемещается в зону «{zone.name}»."]
+    for result in results:
+        outcome = f"попадание, {result.damage} урона" if result.hit else "промах"
+        lines.append(
+            f"⚔️ {result.attacker} проводит атаку по возможности по {actor.name}: "
+            f"{outcome} ({result.attack_total} против КЗ {result.ac})."
+        )
+    lines.extend(_lost_concentration_messages(state, concentration_before))
+    if actor.character.hp <= 0:
+        lines.append(f"{actor.name} без сознания ({actor.character.hp}/{actor.character.max_hp} HP).")
+    lines.append("Ход продолжается: можно атаковать/использовать действие или завершить ход /бой пропустить.")
+    return "\n".join(lines)
+
+
+def help_action(peer_id: int, user_id: int, target_name: str) -> str:
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if actor.action_budget.action_used:
+        raise ValueError("Действие уже потрачено в этом ходу.")
+    target = _find_enemy_target(state, target_name)
+    consume_action(actor)
+    apply_condition(
+        target.conditions,
+        ActiveCondition(condition_type=ConditionType.HELPED, source=actor.name),
+    )
+    record_combat_event(state, f"{actor.name} помогает против {target.name}.")
     return _finish_player_turn(
         peer_id, service, session,
-        f"↩ {actor.name} отходит из боя. В этом ходу перемещения не провоцируют атаки по возможности.",
+        f"🤝 {actor.name} помогает против {target.name}: следующая атака союзника по этой цели — с преимуществом.",
+    )
+
+
+def _prepare_contested_action(peer_id: int, user_id: int, target_name: str, kind: str) -> str:
+    service, session, state = _combat_state(peer_id)
+    if _get_pending(peer_id):
+        raise ValueError("Сначала заверши ожидаемый бросок: отправь результат через /бросок атака N.")
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if actor.action_budget.action_used:
+        raise ValueError("Действие уже потрачено в этом ходу.")
+    target = _find_enemy_target(state, target_name)
+    _set_pending(
+        peer_id, user_id, kind,
+        {"attacker": actor.name, "target": target.name, "kind": kind},
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
+    )
+    label = "захват" if kind == "grapple" else "толчок"
+    return (
+        f"{actor.name} пытается выполнить {label} против {target.name}.\n"
+        "Брось один d20 и отправь результат: /бросок атака 15"
+    )
+
+
+def grapple(peer_id: int, user_id: int, target_name: str) -> str:
+    return _prepare_contested_action(peer_id, user_id, target_name, "grapple")
+
+
+def shove(peer_id: int, user_id: int, target_name: str) -> str:
+    return _prepare_contested_action(peer_id, user_id, target_name, "shove")
+
+
+def escape_grapple(peer_id: int, user_id: int) -> str:
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if actor.action_budget.action_used:
+        raise ValueError("Действие уже потрачено в этом ходу.")
+    if _get_pending(peer_id):
+        raise ValueError("Сначала заверши ожидаемый бросок: отправь результат через /бросок атака N.")
+    grappled = next(
+        (c for c in actor.conditions if c.condition_type == ConditionType.GRAPPLED),
+        None,
+    )
+    if grappled is None:
+        raise ValueError("Ты не захвачен.")
+    grappler_name = str(grappled.source or "").split(":", 1)[-1].strip() or "противник"
+    grappler = next(
+        (c for c in state.combatants if c.name.casefold() == grappler_name.casefold()),
+        None,
+    )
+    dc_bonus = _athletics_bonus(grappler.character) if grappler is not None else 10
+    _set_pending(
+        peer_id, user_id, "escape",
+        {
+            "attacker": actor.name,
+            "target": grappler.name if grappler is not None else grappler_name,
+            "kind": "escape",
+            "dc_bonus": dc_bonus,
+        },
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
+    )
+    return (
+        f"{actor.name} пытается вырваться из захвата.\n"
+        "Брось один d20 и отправь результат: /бросок атака 15"
+    )
+
+
+def stand_up(peer_id: int, user_id: int) -> str:
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if not any(c.condition_type == ConditionType.PRONE for c in actor.conditions):
+        raise ValueError("Ты не лежишь.")
+    cost = max(1, int(getattr(actor.character, "speed", 30) or 30) // 2)
+    consume_movement(actor, cost)
+    remove_condition(actor.conditions, ConditionType.PRONE)
+    record_combat_event(state, f"{actor.name} встаёт.")
+    _persist(service, session, peer_id)
+    return f"🧍 {actor.name} встаёт (потрачено перемещения {cost}). Ход продолжается."
+
+
+def process_contested_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
+    pending = _get_pending(peer_id)
+    if not pending or pending[0] != int(user_id) or pending[1] not in {"grapple", "shove", "escape"}:
+        raise ValueError("Нет ожидающего броска захвата/толчка для этого игрока.")
+    service, session, state = _combat_state(peer_id)
+    if not _pending_matches(peer_id, pending, session, state):
+        raise ValueError("Ожидающий бросок относится к другой кампании или бою. Начни действие заново.")
+    payload = pending[2]
+    kind = str(payload.get("kind") or pending[1])
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if actor.name != payload["attacker"]:
+        raise ValueError("Активный участник боя изменился. Начни действие заново.")
+    if len(rolls) != 1 or any(not isinstance(value, int) or value < 1 or value > 20 for value in rolls):
+        raise ValueError("Для захвата/толчка нужен один результат d20 от 1 до 20.")
+    target = next(
+        (
+            combatant for combatant in state.combatants
+            if combatant.name == payload["target"] and combatant.is_alive
+        ),
+        None,
+    )
+    if target is None and kind != "escape":
+        _clear_pending(peer_id)
+        raise ValueError("Цель больше недоступна. Начни действие заново.")
+    if kind == "escape":
+        total = rolls[0] + max(
+            _athletics_bonus(actor.character), _acrobatics_bonus(actor.character)
+        )
+        defence = int(payload.get("dc_bonus", 10) or 10)
+    else:
+        total = rolls[0] + _athletics_bonus(actor.character)
+        defence = _contested_defence(target.character)
+    consume_action(actor)
+    _clear_pending(peer_id)
+    if total > defence:
+        if kind == "grapple":
+            apply_condition(
+                target.conditions,
+                ActiveCondition(
+                    condition_type=ConditionType.GRAPPLED,
+                    source=f"grapple:{actor.name}",
+                ),
+            )
+            record_combat_event(state, f"{actor.name} захватывает {target.name} ({total} против {defence}).")
+            message = f"🤼 {actor.name} захватывает {target.name} ({total} против {defence}). Цель захвачена."
+        elif kind == "escape":
+            remove_condition(actor.conditions, ConditionType.GRAPPLED)
+            record_combat_event(state, f"{actor.name} вырывается из захвата ({total} против {defence}).")
+            message = f"🤼 {actor.name} вырывается из захвата ({total} против {defence})."
+        else:
+            apply_condition(
+                target.conditions,
+                ActiveCondition(
+                    condition_type=ConditionType.PRONE,
+                    duration_rounds=2,
+                    source=f"shove:{actor.name}",
+                ),
+            )
+            record_combat_event(state, f"{actor.name} толкает {target.name} в прах ({total} против {defence}).")
+            message = f"💥 {actor.name} толкает {target.name} в прах ({total} против {defence}). Цель падает ничком."
+    else:
+        label = {"grapple": "захват", "shove": "толчок", "escape": "попытка вырваться"}.get(kind, "действие")
+        record_combat_event(state, f"{actor.name} неудачно выполняет {label} против {target.name} ({total} против {defence}).")
+        message = f"❌ {actor.name} выполняет {label} против {target.name}: {total} против {defence} — неудачно."
+    return _finish_player_turn(peer_id, service, session, message)
+
+
+def shield_reaction(peer_id: int, user_id: int) -> str:
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    spellcaster = getattr(actor, "spellcaster", None)
+    if spellcaster is None or not any(
+        str(name).casefold() == "shield" for name in (spellcaster.spells_known or [])
+    ):
+        raise ValueError("Shield не изучен этим персонажем.")
+    slot_level = next(
+        (
+            level for level in sorted(spellcaster.spell_slots_remaining)
+            if level >= 1 and spellcaster.spell_slots_remaining.get(level, 0) > 0
+        ),
+        None,
+    )
+    if slot_level is None:
+        raise ValueError("Нет свободной ячейки 1+ уровня для Shield.")
+    spellcaster.spell_slots_remaining[slot_level] -= 1
+    apply_condition(
+        actor.conditions,
+        ActiveCondition(condition_type=ConditionType.SHIELD_REACTION, source="shield"),
+    )
+    record_combat_event(state, f"{actor.name} держит реакцию Shield.")
+    _persist(service, session, peer_id)
+    return (
+        f"🛡️ {actor.name} держит реакцию Shield (+5 к КЗ до следующей атаки по нему; "
+        f"потрачена ячейка {slot_level} уровня). Ход продолжается — заверши его /бой пропустить."
     )
 
 
@@ -1672,29 +2034,56 @@ def skip_turn(peer_id: int, user_id: int) -> str:
     )
 
 
+def _concentration_snapshot(state: CombatState) -> dict[int, tuple[str, str]]:
+    snapshot: dict[int, tuple[str, str]] = {}
+    for combatant in state.combatants:
+        spellcaster = getattr(combatant, "spellcaster", None)
+        spell = getattr(spellcaster, "concentration_spell", None) if spellcaster is not None else None
+        if spell:
+            snapshot[id(combatant)] = (combatant.name, str(spell))
+    return snapshot
+
+
+def _lost_concentration_messages(state: CombatState, before: dict[int, tuple[str, str]]) -> list[str]:
+    messages: list[str] = []
+    for combatant in state.combatants:
+        previous = before.get(id(combatant))
+        if not previous:
+            continue
+        spellcaster = getattr(combatant, "spellcaster", None)
+        if spellcaster is not None and getattr(spellcaster, "concentration_spell", None) is None:
+            record_combat_event(state, f"{combatant.name} теряет концентрацию на заклинании «{previous[1]}».")
+            messages.append(f"💔 {combatant.name} теряет концентрацию: заклинание «{previous[1]}» развеивается.")
+    return messages
+
+
 def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
     # Any pending physical roll belongs to the turn that just ended.
     _clear_pending(peer_id)
     state = session.combat_state
     if state is None:
         return message
+    concentration_before = _concentration_snapshot(state)
     advance_turn(state)
     npc_messages = _run_npc_turns(session)
+    concentration_messages = _lost_concentration_messages(state, concentration_before)
     save_messages = _drain_combat_messages(state)
     if not state.is_active:
         end_message = _finalize_if_needed(service, session, peer_id)
-        return "\n\n".join(x for x in [message, *npc_messages, *save_messages, end_message] if x)
+        return "\n\n".join(x for x in [message, *npc_messages, *concentration_messages, *save_messages, end_message] if x)
     current = get_current_combatant(state)
+    if current.side == CombatSide.PLAYER:
+        remove_condition(current.conditions, ConditionType.SHIELD_REACTION)
     _persist(service, session, peer_id)
     if current.side == CombatSide.PLAYER:
         turn_text = (
             f"➡️ Следующий ход: {current.name}.\n"
             f"Раунд {state.round_number}.\n"
-            f"Команды: /бой атака ИМЯ_ПРОТИВНИКА, /бой защита, /бой отход, /бой пропустить, /бой статус."
+            f"Команды: /бой атака ИМЯ_ПРОТИВНИКА, /бой защита, /бой отход, /бой помощь ИМЯ, /бой захват/толчок ИМЯ, /бой пропустить, /бой статус."
         )
     else:
         turn_text = f"Ожидается ход противника: {current.name}."
-    return "\n\n".join(x for x in [message, *npc_messages, *save_messages, turn_text] if x)
+    return "\n\n".join(x for x in [message, *npc_messages, *concentration_messages, *save_messages, turn_text] if x)
 
 
 def _run_npc_turns(session) -> list[str]:
@@ -1728,7 +2117,7 @@ def _run_npc_turns(session) -> list[str]:
             )
             weapon = current.inventory.equipped.get(EquipmentSlot.MAIN_HAND)
             if target is not None and isinstance(weapon, Weapon) and not current.action_budget.action_used:
-                result = resolve_attack(current, target, weapon, state=state)
+                result = resolve_attack(current, target, weapon, state=state, location=getattr(session, "current_location", None))
                 consume_action(current)
                 if result.hit:
                     summary = (

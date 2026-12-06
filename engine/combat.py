@@ -756,6 +756,63 @@ def apply_prone_attack_rules(
     return True, disadvantage
 
 
+def apply_zone_attack_rules(
+    attacker: "Combatant",
+    defender: "Combatant",
+    *,
+    advantage: bool,
+    disadvantage: bool,
+    ranged: bool,
+    location: "Location | None" = None,
+) -> tuple[bool, bool]:
+    """Apply combat-zone tags: elevated attackers / obscured defenders."""
+    if location is None:
+        return advantage, disadvantage
+    if ranged and attacker.current_zone:
+        attacker_zone = location.get_zone(attacker.current_zone)
+        if attacker_zone is not None and attacker_zone.has_tag(ZoneTag.ELEVATED):
+            advantage = True
+    if defender.current_zone:
+        defender_zone = location.get_zone(defender.current_zone)
+        if defender_zone is not None and defender_zone.has_tag(ZoneTag.OBSCURED):
+            disadvantage = True
+    return advantage, disadvantage
+
+
+def zone_cover_ac_bonus(
+    defender: "Combatant",
+    *,
+    ranged: bool,
+    location: "Location | None" = None,
+) -> int:
+    """+2 AC against ranged attacks when the defender's zone has cover."""
+    if location is None or not ranged or not defender.current_zone:
+        return 0
+    zone = location.get_zone(defender.current_zone)
+    if zone is not None and zone.has_tag(ZoneTag.COVER):
+        return 2
+    return 0
+
+
+def _shield_ac_bonus(defender: "Combatant") -> int:
+    return 5 if has_condition(defender.conditions, ConditionType.SHIELD_REACTION) else 0
+
+
+def _consume_shield_reaction(attacker: "Combatant", defender: "Combatant") -> None:
+    if attacker.side != defender.side and has_condition(
+        defender.conditions, ConditionType.SHIELD_REACTION
+    ):
+        remove_condition(defender.conditions, ConditionType.SHIELD_REACTION)
+
+
+def _consume_helped(attacker: "Combatant", defender: "Combatant") -> None:
+    """Remove a one-off Help benefit after an attack roll has used it."""
+    if attacker.side != defender.side and has_condition(
+        defender.conditions, ConditionType.HELPED
+    ):
+        remove_condition(defender.conditions, ConditionType.HELPED)
+
+
 def resolve_attack(
     attacker: Combatant,
     defender: Combatant,
@@ -763,6 +820,7 @@ def resolve_attack(
     advantage: bool = False,
     disadvantage: bool = False,
     state: "CombatState | None" = None,
+    location=None,
 ) -> AttackResult:
     """Resolve a full weapon attack. Mutates defender HP in place. Returns AttackResult.
 
@@ -792,6 +850,14 @@ def resolve_attack(
         ranged=_is_ranged(weapon),
         caller_advantage=caller_advantage,
     )
+    advantage, disadvantage = apply_zone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=_is_ranged(weapon),
+        location=location,
+    )
 
     # Cancel if both
     if advantage and disadvantage:
@@ -800,7 +866,9 @@ def resolve_attack(
 
     # Compute modifier and target AC up front
     attack_mod = compute_attack_modifier(attacker, weapon)
-    target_ac = defender.character.ac
+    target_ac = defender.character.ac + zone_cover_ac_bonus(
+        defender, ranged=_is_ranged(weapon), location=location
+    ) + _shield_ac_bonus(defender)
     expr = f"1d20+{attack_mod}" if attack_mod >= 0 else f"1d20{attack_mod}"
 
     # Roll d20 check(s) against AC
@@ -817,6 +885,8 @@ def resolve_attack(
     raw_roll = check.rolls[0]
     outcome = check.outcome
     critical = outcome == RollOutcome.CRITICAL_SUCCESS
+    _consume_helped(attacker, defender)
+    _consume_shield_reaction(attacker, defender)
 
     # Determine hit (nat 1 always misses; nat 20 always hits; otherwise vs AC)
     if raw_roll == 1:
@@ -874,6 +944,7 @@ def attack_requires_two_d20(
     *,
     weapon: Weapon | None = None,
     ranged: bool | None = None,
+    location=None,
 ) -> bool:
     """Return whether the effective attack has advantage or disadvantage."""
     caller_advantage = advantage
@@ -893,6 +964,14 @@ def attack_requires_two_d20(
         ranged=ranged,
         caller_advantage=caller_advantage,
     )
+    advantage, disadvantage = apply_zone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=ranged,
+        location=location,
+    )
     return advantage != disadvantage
 
 
@@ -910,6 +989,7 @@ def resolve_attack_with_rolls(
     advantage: bool = False,
     disadvantage: bool = False,
     state: CombatState | None = None,
+    location=None,
 ) -> AttackResult:
     """Resolve a weapon attack from physical dice results supplied by a player.
 
@@ -936,6 +1016,14 @@ def resolve_attack_with_rolls(
         ranged=_is_ranged(weapon),
         caller_advantage=caller_advantage,
     )
+    advantage, disadvantage = apply_zone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=_is_ranged(weapon),
+        location=location,
+    )
 
     if advantage and disadvantage:
         advantage = False
@@ -953,8 +1041,13 @@ def resolve_attack_with_rolls(
         else min(attack_rolls) if disadvantage
         else attack_rolls[0]
     )
+    shield_bonus = _shield_ac_bonus(defender)
+    _consume_helped(attacker, defender)
+    _consume_shield_reaction(attacker, defender)
     attack_total = raw_roll + attack_mod
-    target_ac = defender.character.ac
+    target_ac = defender.character.ac + zone_cover_ac_bonus(
+        defender, ranged=_is_ranged(weapon), location=location
+    ) + shield_bonus
     margin = attack_total - target_ac
 
     if raw_roll == 1:
@@ -1559,6 +1652,7 @@ def resolve_npc_attack(
     advantage: bool = False,
     disadvantage: bool = False,
     state: "CombatState | None" = None,
+    location=None,
 ) -> AttackResult:
     """Resolve a stat-block-driven NPC attack against a combatant.
 
@@ -1589,12 +1683,24 @@ def resolve_npc_attack(
         ranged=str(getattr(npc_attack, "range_type", "melee")).casefold() == "ranged",
         caller_advantage=caller_advantage,
     )
+    advantage, disadvantage = apply_zone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=str(getattr(npc_attack, "range_type", "melee")).casefold() == "ranged",
+        location=location,
+    )
     if advantage and disadvantage:
         advantage = False
         disadvantage = False
 
     to_hit = npc_attack.to_hit_bonus
-    target_ac = defender.character.ac
+    target_ac = defender.character.ac + zone_cover_ac_bonus(
+        defender,
+        ranged=str(getattr(npc_attack, "range_type", "melee")).casefold() == "ranged",
+        location=location,
+    ) + _shield_ac_bonus(defender)
     expr = f"1d20+{to_hit}" if to_hit >= 0 else f"1d20{to_hit}"
 
     check1 = roll_check(expr, target_ac)
@@ -1610,6 +1716,8 @@ def resolve_npc_attack(
     raw_roll = check.rolls[0]
     outcome = check.outcome
     critical = outcome == RollOutcome.CRITICAL_SUCCESS
+    _consume_helped(attacker, defender)
+    _consume_shield_reaction(attacker, defender)
 
     if raw_roll == 1:
         hit = False

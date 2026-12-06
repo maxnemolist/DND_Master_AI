@@ -176,7 +176,7 @@ def execute_action_plan(
     if plan.action_type == ActionType.ATTACK:
         if plan.signature_name is not None:
             return _execute_signature(combatant, plan, state)
-        return _execute_attack(combatant, plan, state)
+        return _execute_attack(combatant, plan, state, location=location)
     if plan.action_type == ActionType.MOVE:
         return _execute_move(combatant, plan, state, location)
     if plan.action_type == ActionType.DEFEND:
@@ -256,6 +256,7 @@ def _execute_attack(
     combatant: Combatant,
     plan: NPCActionPlan,
     state: CombatState,
+    location: "Location | None" = None,
 ) -> str:
     target = _find_by_name(plan.target_name, state)
     if target is None:
@@ -276,7 +277,7 @@ def _execute_attack(
         return f"{combatant.name} ne peut pas attaquer"
 
     consume_action(combatant)
-    result = resolve_npc_attack(combatant, target, npc_attack, state=state)
+    result = resolve_npc_attack(combatant, target, npc_attack, state=state, location=location)
     if result.hit:
         return (
             f"{combatant.name} touche {target.name} avec {npc_attack.name} "

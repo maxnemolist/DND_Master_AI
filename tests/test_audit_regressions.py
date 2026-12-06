@@ -581,12 +581,346 @@ class DisengageTurnTests(unittest.TestCase):
         state = CombatState(combatants=[actor, target], current_turn_index=0)
         with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), patch.object(
             vk_combat, "_require_current_player", return_value=actor
-        ), patch.object(vk_combat, "_finish_player_turn", return_value="done") as finish:
+        ), patch.object(vk_combat, "_persist") as persist, patch.object(
+            vk_combat, "_finish_player_turn", return_value="done"
+        ) as finish:
             result = vk_combat.disengage_turn(1, 2)
-        self.assertEqual(result, "done")
+        self.assertIn("не провоцирует атаки по возможности", result)
         self.assertTrue(actor.action_budget.action_used)
         self.assertTrue(actor.action_budget.disengaged_this_turn)
+        persist.assert_called_once()
+        finish.assert_not_called()
+
+
+class HelpAndContestedActionTests(unittest.TestCase):
+    def test_help_grants_and_consumes_next_attack_advantage(self):
+        from app import vk_combat
+
+        helper = _combatant("Helper", CombatSide.PLAYER)
+        ally = _combatant("Hero", CombatSide.PLAYER)
+        target = _combatant("Goblin", CombatSide.ENEMY, hp=20, ac=15)
+        state = CombatState(combatants=[helper, ally, target], current_turn_index=0)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=helper
+        ), patch.object(vk_combat, "_finish_player_turn", return_value="done"):
+            result = vk_combat.help_action(1, 2, "Goblin")
+        self.assertEqual(result, "done")
+        self.assertTrue(any(c.condition_type == ConditionType.HELPED for c in target.conditions))
+        self.assertTrue(helper.action_budget.action_used)
+
+        weapon = default_weapon_for_class(CharacterClass.FIGHTER)
+        first = resolve_attack_with_rolls(ally, target, weapon, [15, 5])
+        self.assertEqual(first.attack_roll, 15)
+        self.assertFalse(any(c.condition_type == ConditionType.HELPED for c in target.conditions))
+        second = resolve_attack_with_rolls(ally, target, weapon, [10])
+        self.assertEqual(second.attack_roll, 10)
+
+    def _contested_setup(self, kind):
+        from app import vk_combat
+
+        actor = _combatant("Hero", CombatSide.PLAYER)
+        target = _combatant("Goblin", CombatSide.ENEMY, hp=20, ac=15)
+        state = CombatState(combatants=[actor, target], current_turn_index=0)
+        session = SimpleNamespace(
+            combat_state=state,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
+        pending = (
+            2,
+            kind,
+            {
+                "attacker": "Hero",
+                "target": "Goblin",
+                "kind": kind,
+                "_campaign_id": "campaign-test",
+                "_combat_id": str(state.combat_id),
+            },
+        )
+        return vk_combat, actor, target, state, session, pending
+
+    def _run_contested(self, kind, rolls):
+        vk_combat, actor, target, state, session, pending = self._contested_setup(kind)
+        with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(vk_combat, "_pending_matches", return_value=True), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_clear_pending"), patch.object(
+            vk_combat, "_finish_player_turn", return_value="done"
+        ) as finish:
+            result = vk_combat.process_contested_roll(1, 2, rolls)
         finish.assert_called_once()
+        return result, actor, target
+
+    def test_grapple_success_applies_grappled(self):
+        result, actor, target = self._run_contested("grapple", [15])
+        self.assertEqual(result, "done")
+        self.assertTrue(actor.action_budget.action_used)
+        self.assertTrue(any(c.condition_type == ConditionType.GRAPPLED for c in target.conditions))
+
+    def test_shove_success_applies_prone(self):
+        result, actor, target = self._run_contested("shove", [15])
+        self.assertEqual(result, "done")
+        self.assertTrue(any(c.condition_type == ConditionType.PRONE for c in target.conditions))
+
+    def test_grapple_failure_does_not_apply_condition(self):
+        vk_combat, actor, target, state, session, pending = self._contested_setup("grapple")
+        target.character.ability_scores = AbilityScores(
+            STR=20, DEX=20, CON=10, INT=10, WIS=10, CHA=10
+        )
+        with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(vk_combat, "_pending_matches", return_value=True), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_clear_pending"), patch.object(
+            vk_combat, "_finish_player_turn", return_value="done"
+        ):
+            result = vk_combat.process_contested_roll(1, 2, [1])
+        self.assertEqual(result, "done")
+        self.assertFalse(any(c.condition_type == ConditionType.GRAPPLED for c in target.conditions))
+
+
+class ConcentrationVisibilityTests(unittest.TestCase):
+    def test_finish_turn_reports_lost_concentration(self):
+        from app import vk_combat
+        from engine.spells import SpellcasterState
+
+        caster = _combatant("Caster", CombatSide.PLAYER)
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.WIS,
+            spells_known=["Bless"],
+            spell_slots_max={1: 2},
+            spell_slots_remaining={1: 2},
+            concentration_spell="Bless",
+        )
+        enemy = _combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(combatants=[caster, enemy], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state)
+
+        def break_concentration(_session):
+            caster.spellcaster.concentration_spell = None
+            return ["Гоблин бьёт и попадает."]
+
+        with patch.object(vk_combat, "_clear_pending"), patch.object(
+            vk_combat, "_run_npc_turns", side_effect=break_concentration
+        ), patch.object(vk_combat, "_persist"):
+            result = vk_combat._finish_player_turn(1, None, session, "Ход завершён.")
+        self.assertIn("теряет концентрацию", result)
+        self.assertIn("Bless", result)
+
+
+class DeathSaveStatusTests(unittest.TestCase):
+    def test_initiative_text_shows_death_saves_for_downed_player(self):
+        from app import vk_combat
+
+        hero = _combatant("Hero", CombatSide.PLAYER, hp=0)
+        hero.death_saves.successes = 1
+        hero.death_saves.failures = 2
+        state = CombatState(combatants=[hero], current_turn_index=0)
+        with patch.object(vk_combat.party, "get_party", return_value=[]), patch.object(
+            vk_combat, "_get_pending", return_value=None
+        ):
+            text = vk_combat._initiative_text(state, 1)
+        self.assertIn("спасброски смерти", text)
+        self.assertIn("успехи 1", text)
+        self.assertIn("промахи 2", text)
+
+
+class ZoneCoverAndMoveTests(unittest.TestCase):
+    def _location(self):
+        from world.combat_zone import Zone, ZoneTag
+        from world.location import Location
+
+        return Location(
+            name="Арена",
+            combat_zones=[
+                Zone(name="Запад", adjacent_zone_names=["Укрытие", "Возвышенность", "Тьма", "Восток"]),
+                Zone(name="Укрытие", adjacent_zone_names=["Запад"], tags=[ZoneTag.COVER]),
+                Zone(name="Возвышенность", adjacent_zone_names=["Запад"], tags=[ZoneTag.ELEVATED]),
+                Zone(name="Тьма", adjacent_zone_names=["Запад"], tags=[ZoneTag.OBSCURED]),
+                Zone(name="Восток", adjacent_zone_names=["Запад"]),
+            ],
+        )
+
+    def _shortbow(self):
+        return Weapon(
+            name="Shortbow",
+            weight=2.0,
+            damage_dice="1d6",
+            damage_type=DamageType.PIERCING,
+            weapon_category=WeaponCategory.MARTIAL_RANGED,
+        )
+
+    def test_cover_bonus_applies_only_to_ranged_attacks(self):
+        location = self._location()
+        attacker = _combatant("Hero", CombatSide.PLAYER)
+        defender = _combatant("Victim", CombatSide.PLAYER, hp=20, ac=15)
+        attacker.current_zone = "Запад"
+        defender.current_zone = "Укрытие"
+        ranged = resolve_attack_with_rolls(
+            attacker, defender, self._shortbow(), [12], location=location
+        )
+        self.assertEqual(ranged.ac, 17)
+        self.assertFalse(ranged.hit)
+        melee_weapon = default_weapon_for_class(CharacterClass.FIGHTER)
+        melee = resolve_attack_with_rolls(
+            attacker, defender, melee_weapon, [12], location=location
+        )
+        self.assertEqual(melee.ac, 15)
+        self.assertTrue(melee.hit)
+
+    def test_elevated_and_obscured_zones_force_two_rolls(self):
+        from engine.combat import attack_requires_two_d20
+
+        location = self._location()
+        attacker = _combatant("Hero", CombatSide.PLAYER)
+        defender = _combatant("Victim", CombatSide.PLAYER, ac=15)
+        attacker.current_zone = "Возвышенность"
+        defender.current_zone = "Запад"
+        self.assertTrue(
+            attack_requires_two_d20(attacker, defender, weapon=self._shortbow(), location=location)
+        )
+        attacker.current_zone = "Запад"
+        defender.current_zone = "Тьма"
+        self.assertTrue(
+            attack_requires_two_d20(attacker, defender, weapon=self._shortbow(), location=location)
+        )
+
+    def _move_setup(self):
+        from app import vk_combat
+        from engine.npc_library import get_archetype
+
+        location = self._location()
+        actor = _combatant("Hero", CombatSide.PLAYER, hp=20, ac=13)
+        enemy = _combatant(
+            "Goblin", CombatSide.ENEMY, hp=20, ac=15, stat_block=get_archetype("goblin")
+        )
+        actor.current_zone = "Запад"
+        enemy.current_zone = "Запад"
+        actor.action_budget.reset_for_new_turn(actor.character.speed)
+        state = CombatState(combatants=[actor, enemy], current_turn_index=0)
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=location,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
+        return vk_combat, actor, enemy, state, session
+
+    def test_move_turn_changes_zone_and_may_provoke_opportunity_attack(self):
+        vk_combat, actor, enemy, state, session = self._move_setup()
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_persist"):
+            result = vk_combat.move_turn(1, 2, "Восток")
+        self.assertEqual(actor.current_zone, "Восток")
+        self.assertIn("перемещается в зону «Восток»", result)
+
+    def test_disengaged_move_does_not_provoke_opportunity_attack(self):
+        vk_combat, actor, enemy, state, session = self._move_setup()
+        actor.action_budget.disengaged_this_turn = True
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_persist"):
+            result = vk_combat.move_turn(1, 2, "Восток")
+        self.assertEqual(actor.current_zone, "Восток")
+        self.assertNotIn("атаку по возможности", result)
+        self.assertFalse(enemy.action_budget.reaction_used_this_round)
+
+
+class Stage2RemainingActionTests(unittest.TestCase):
+    def test_shield_reaction_adds_ac_and_is_consumed(self):
+        attacker = _combatant("Hero", CombatSide.ENEMY)
+        defender = _combatant("Caster", CombatSide.PLAYER, hp=20, ac=15)
+        apply_condition(
+            defender.conditions,
+            ActiveCondition(condition_type=ConditionType.SHIELD_REACTION, source="shield"),
+        )
+        weapon = default_weapon_for_class(CharacterClass.FIGHTER)
+        result = resolve_attack_with_rolls(attacker, defender, weapon, [12])
+        self.assertEqual(result.ac, 20)
+        self.assertFalse(result.hit)
+        self.assertFalse(
+            any(c.condition_type == ConditionType.SHIELD_REACTION for c in defender.conditions)
+        )
+
+    def test_shield_command_consumes_slot_and_sets_condition(self):
+        from app import vk_combat
+        from engine.spells import SpellcasterState
+
+        actor = _combatant("Caster", CombatSide.PLAYER)
+        actor.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Shield"],
+            spell_slots_max={1: 2},
+            spell_slots_remaining={1: 2},
+        )
+        enemy = _combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(combatants=[actor, enemy], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_persist"):
+            result = vk_combat.shield_reaction(1, 2)
+        self.assertIn("+5", result)
+        self.assertEqual(actor.spellcaster.spell_slots_remaining[1], 1)
+        self.assertTrue(
+            any(c.condition_type == ConditionType.SHIELD_REACTION for c in actor.conditions)
+        )
+
+    def test_stand_up_removes_prone_for_half_movement(self):
+        from app import vk_combat
+
+        actor = _combatant("Hero", CombatSide.PLAYER, hp=20)
+        actor.action_budget.reset_for_new_turn(actor.character.speed)
+        apply_condition(
+            actor.conditions,
+            ActiveCondition(condition_type=ConditionType.PRONE, source="shove"),
+        )
+        enemy = _combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(combatants=[actor, enemy], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_persist"):
+            result = vk_combat.stand_up(1, 2)
+        self.assertIn("встаёт", result)
+        self.assertFalse(any(c.condition_type == ConditionType.PRONE for c in actor.conditions))
+        self.assertEqual(actor.action_budget.movement_remaining_feet, 15)
+
+    def test_escape_grapple_removes_grappled_on_success(self):
+        from app import vk_combat
+
+        actor = _combatant("Hero", CombatSide.PLAYER)
+        grappler = _combatant("Goblin", CombatSide.ENEMY)
+        apply_condition(
+            actor.conditions,
+            ActiveCondition(condition_type=ConditionType.GRAPPLED, source="grapple:Goblin"),
+        )
+        state = CombatState(combatants=[actor, grappler], current_turn_index=0)
+        session = SimpleNamespace(
+            combat_state=state, campaign=SimpleNamespace(id="campaign-test")
+        )
+        pending = (
+            2,
+            "escape",
+            {
+                "attacker": "Hero",
+                "target": "Goblin",
+                "kind": "escape",
+                "dc_bonus": 3,
+                "_campaign_id": "campaign-test",
+                "_combat_id": str(state.combat_id),
+            },
+        )
+        with patch.object(vk_combat, "_get_pending", return_value=pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(vk_combat, "_pending_matches", return_value=True), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_clear_pending"), patch.object(
+            vk_combat, "_finish_player_turn", return_value="done"
+        ):
+            result = vk_combat.process_contested_roll(1, 2, [15])
+        self.assertEqual(result, "done")
+        self.assertFalse(any(c.condition_type == ConditionType.GRAPPLED for c in actor.conditions))
 
 
 if __name__ == "__main__":

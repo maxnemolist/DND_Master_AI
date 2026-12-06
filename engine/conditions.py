@@ -56,6 +56,8 @@ class ConditionType(StrEnum):
     SURPRISED = "Surprised"
     CONCENTRATING = "Concentrating"
     DODGING = "Dodging"
+    HELPED = "Helped"
+    SHIELD_REACTION = "Shield Reaction"
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +93,7 @@ CONDITIONS_GRANTING_ADVANTAGE_AGAINST: frozenset[ConditionType] = frozenset({
     ConditionType.RESTRAINED,
     ConditionType.STUNNED,
     ConditionType.UNCONSCIOUS,
+    ConditionType.HELPED,
 })
 
 CONDITIONS_IMPOSING_ATTACK_DISADVANTAGE: frozenset[ConditionType] = frozenset({

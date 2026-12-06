@@ -968,6 +968,13 @@ def handle_help_command(user_id, peer_id, text):
         "/бой атака Гоблин — атаковать противника основным оружием",
         "/бой защита — занять защитную стойку",
         "/бой отход — отход без атак по возможности (действие)",
+        "/бой идти ЗОНА — переместиться в соседнюю боевую зону (не тратит действие)",
+        "/бой помощь ИМЯ — помочь союзнику: следующая атака по цели с преимуществом",
+        "/бой захват ИМЯ — попытка захвата; бросок отправить через /бросок атака N",
+        "/бой толчок ИМЯ — попытка сбить с ног; бросок отправить через /бросок атака N",
+        "/бой вырваться — попытаться выйти из захвата; бросок отправить через /бросок атака N",
+        "/бой встать — подняться из prone за половину перемещения",
+        "/бой щит — реакция Shield: +5 к КЗ до следующей атаки по тебе (ячейка 1+)",
         "/бой пропустить — завершить свой ход",
         "/бой завершить — попросить бота завершить бой досрочно",
         "",
@@ -1470,6 +1477,48 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"отход", "отступить", "disengage"}:
         try:
             send_message(peer_id, vk_combat.disengage_turn(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"идти", "переместиться", "move"}:
+        try:
+            send_message(peer_id, vk_combat.move_turn(peer_id, user_id, argument))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"щит"}:
+        try:
+            send_message(peer_id, vk_combat.shield_reaction(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"встать"}:
+        try:
+            send_message(peer_id, vk_combat.stand_up(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"вырваться"}:
+        try:
+            send_message(peer_id, vk_combat.escape_grapple(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"помощь", "help"}:
+        try:
+            send_message(peer_id, vk_combat.help_action(peer_id, user_id, argument))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"захват"}:
+        try:
+            send_message(peer_id, vk_combat.grapple(peer_id, user_id, argument))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"толчок"}:
+        try:
+            send_message(peer_id, vk_combat.shove(peer_id, user_id, argument))
         except Exception as error:
             send_message(peer_id, str(error))
         return
