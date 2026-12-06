@@ -8,8 +8,6 @@ or deletes campaign-owned rows.
 from __future__ import annotations
 
 import sqlite3
-from pathlib import Path
-from typing import Any
 
 
 def _db_path() -> str:
