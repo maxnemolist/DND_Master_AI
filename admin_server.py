@@ -991,7 +991,13 @@ def assign_character_to_campaign(campaign_id: str, character_id: object) -> dict
 
 def unassign_character_from_campaign(campaign_id: str, character_id: object) -> None:
     character_id = _int_value(character_id, "ID персонажа", 1, 2_147_483_647)
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Активная кампания не найдена.")
     with sqlite3.connect(characters.DB_PATH) as vk_db:
+        characters._campaign_state_tables(vk_db)
         vk_db.execute(
             """DELETE FROM campaign_active_characters
                WHERE campaign_id = ? AND character_id = ?""",
