@@ -645,6 +645,7 @@ def list_campaigns() -> list[dict[str, Any]]:
                 "npc_count": db.query(NPCRow).filter_by(campaign_id=campaign.id).count(),
                 "location_count": db.query(LocationRow).filter_by(campaign_id=campaign.id).count(),
                 "vk_peer_id": bindings.get(str(campaign.id)),
+                "status": getattr(campaign, "status", "active"),
             })
         return result
 
@@ -671,11 +672,60 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                 "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
                 (str(campaign_id),),
             ).fetchone()
+        campaign_characters = []
+        available_characters = list_player_characters()
+        with sqlite3.connect(characters.DB_PATH) as vk_db:
+            tables = {
+                row[0] for row in vk_db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if {"campaign_active_characters", "characters"} <= tables:
+                if "campaign_character_states" in tables:
+                    assignment_rows = vk_db.execute(
+                        """SELECT a.vk_user_id, a.character_id, c.name, c.data,
+                                  s.state_json
+                           FROM campaign_active_characters a
+                           JOIN characters c ON c.id = a.character_id
+                             AND c.vk_user_id = a.vk_user_id AND c.active = 1
+                           LEFT JOIN campaign_character_states s
+                             ON s.campaign_id = a.campaign_id
+                            AND s.character_id = a.character_id
+                           WHERE a.campaign_id = ?
+                           ORDER BY c.name""",
+                        (str(campaign_id),),
+                    ).fetchall()
+                else:
+                    assignment_rows = vk_db.execute(
+                        """SELECT a.vk_user_id, a.character_id, c.name, c.data, NULL
+                           FROM campaign_active_characters a
+                           JOIN characters c ON c.id = a.character_id
+                             AND c.vk_user_id = a.vk_user_id AND c.active = 1
+                           WHERE a.campaign_id = ? ORDER BY c.name""",
+                        (str(campaign_id),),
+                    ).fetchall()
+        for owner_id, character_id, character_name, raw_data, raw_state in assignment_rows if 'assignment_rows' in locals() else []:
+            data = _safe_json(raw_data, {})
+            state = _safe_json(raw_state, data.get("game_state", {}))
+            campaign_characters.append({
+                "character_id": int(character_id),
+                "vk_user_id": int(owner_id),
+                "name": character_name,
+                "hp": state.get("current_hp", data.get("hp", 0)),
+                "max_hp": state.get("max_hp", data.get("max_hp", 0)),
+                "ac": state.get("armor_class", data.get("armor_class")),
+                "level": state.get("level", data.get("level")),
+                "experience": state.get("experience", data.get("experience")),
+                "gold": state.get("gold"),
+            })
         return {
             "id": campaign.id,
             "name": campaign.name,
+            "status": getattr(campaign, "status", "active"),
             "current_location": campaign.current_location,
             "vk_peer_id": int(binding[0]) if binding else None,
+            "characters": campaign_characters,
+            "available_characters": available_characters,
             "npcs": [{
                 "id": npc.id,
                 "name": npc.name,
@@ -700,6 +750,238 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                 "npcs_present": location.npcs_present or [],
             } for location in locations],
         }
+
+
+def create_campaign(name: object) -> dict[str, Any]:
+    """Create an empty active campaign without changing any existing save."""
+    campaign_name = str(name or "").strip()
+    if not campaign_name or len(campaign_name) > 100:
+        raise ValueError("Название кампании должно содержать от 1 до 100 символов.")
+    if not _realmai_db_exists():
+        raise ValueError("База RealmAI ещё не создана.")
+    campaign = Campaign(name=campaign_name)
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        db.add(CampaignRow(
+            id=campaign.id,
+            name=campaign.name,
+            created_at=campaign.created_at,
+            player_names=[],
+            current_location=None,
+            interaction_count=0,
+            combat_state_json=None,
+            status="active",
+        ))
+        db.commit()
+    return get_campaign_detail(campaign.id) or {"id": campaign.id, "name": campaign.name}
+
+
+def rename_campaign(campaign_id: str, name: object) -> None:
+    campaign_name = str(name or "").strip()
+    if not campaign_name or len(campaign_name) > 100:
+        raise ValueError("Название кампании должно содержать от 1 до 100 символов.")
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None:
+            raise ValueError("Кампания не найдена.")
+        if getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Архивную кампанию нельзя переименовать. Сначала восстанови её.")
+        campaign.name = campaign_name
+        db.commit()
+
+
+def archive_campaign(campaign_id: str) -> dict[str, Any]:
+    """Soft archive a campaign and safely detach its VK peer."""
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None:
+            raise ValueError("Кампания не найдена.")
+        if getattr(campaign, "status", "active") == "archived":
+            return {"ok": True, "already_archived": True, "peer_id": None}
+        campaign.status = "archived"
+        campaign.archived_at = datetime.now()
+        db.commit()
+
+    peer_id = None
+    with sqlite3.connect(characters.DB_PATH) as vk_db:
+        binding = vk_db.execute(
+            "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
+            (str(campaign_id),),
+        ).fetchone() if vk_db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='realm_vk_campaigns'"
+        ).fetchone() else None
+        if binding:
+            peer_id = int(binding[0])
+            from app.campaign_memory import migrate_peer_memory
+            migrate_peer_memory(peer_id, str(campaign_id), str(characters.DB_PATH))
+            vk_db.execute(
+                "DELETE FROM realm_vk_campaigns WHERE campaign_id = ?",
+                (str(campaign_id),),
+            )
+
+    if peer_id is not None:
+        from app import realm_service
+        running_service = getattr(realm_service, "_service", None)
+        if running_service is not None:
+            running_service.invalidate_peer_session(peer_id)
+    return {"ok": True, "already_archived": False, "peer_id": peer_id}
+
+
+def assign_character_to_campaign(campaign_id: str, character_id: object) -> dict[str, Any]:
+    """Select a player's imported character for this campaign."""
+    character_id = _int_value(character_id, "ID персонажа", 1, 2_147_483_647)
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None:
+            raise ValueError("Кампания не найдена.")
+        if getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Нельзя назначить персонажа в архивную кампанию.")
+
+    with sqlite3.connect(characters.DB_PATH) as vk_db:
+        row = vk_db.execute(
+            """SELECT vk_user_id, data FROM characters
+               WHERE id = ? AND active = 1""",
+            (character_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Активный персонаж не найден.")
+        owner_id = int(row[0])
+        data = _safe_json(row[1], {})
+        characters._get_campaign_character_state_db(
+            vk_db, str(campaign_id), owner_id, character_id, data
+        )
+        vk_db.execute(
+            """INSERT INTO campaign_active_characters
+               (campaign_id, vk_user_id, character_id)
+               VALUES (?, ?, ?)
+               ON CONFLICT(campaign_id, vk_user_id) DO UPDATE SET
+                 character_id=excluded.character_id,
+                 updated_at=CURRENT_TIMESTAMP""",
+            (str(campaign_id), owner_id, character_id),
+        )
+        binding = vk_db.execute(
+            "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
+            (str(campaign_id),),
+        ).fetchone()
+        if binding:
+            vk_db.execute("""
+                CREATE TABLE IF NOT EXISTS campaign_members (
+                    peer_id INTEGER NOT NULL,
+                    vk_user_id INTEGER NOT NULL,
+                    joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (peer_id, vk_user_id)
+                )
+            """)
+            vk_db.execute(
+                "INSERT OR IGNORE INTO campaign_members(peer_id, vk_user_id) VALUES (?, ?)",
+                (int(binding[0]), owner_id),
+            )
+    return {"ok": True, "campaign_id": str(campaign_id), "character_id": character_id, "vk_user_id": owner_id}
+
+
+def unassign_character_from_campaign(campaign_id: str, character_id: object) -> None:
+    character_id = _int_value(character_id, "ID персонажа", 1, 2_147_483_647)
+    with sqlite3.connect(characters.DB_PATH) as vk_db:
+        vk_db.execute(
+            """DELETE FROM campaign_active_characters
+               WHERE campaign_id = ? AND character_id = ?""",
+            (str(campaign_id), character_id),
+        )
+
+
+def create_location(campaign_id: str, payload: dict[str, Any]) -> None:
+    name = str(payload.get("name") or "").strip()
+    description = str(payload.get("description") or "").strip()
+    if not name or len(name) > 100:
+        raise ValueError("Название локации должно содержать от 1 до 100 символов.")
+    if len(description) > 5000:
+        raise ValueError("Описание локации слишком длинное.")
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Активная кампания не найдена.")
+        exists = db.query(LocationRow).filter_by(campaign_id=str(campaign_id), name=name).first()
+        if exists:
+            raise ValueError("Локация с таким именем уже существует в этой кампании.")
+        db.add(LocationRow(
+            campaign_id=str(campaign_id),
+            name=name,
+            description=description,
+            arrival_hook=str(payload.get("arrival_hook") or ""),
+            connections=[],
+            exit_aliases={},
+            npcs_present=[],
+            items_available=[],
+            item_descriptions={},
+            state_flags={},
+            combat_zones=[],
+            triggers=[],
+        ))
+        db.commit()
+
+
+def update_location(campaign_id: str, location_name: str, payload: dict[str, Any]) -> None:
+    new_name = str(payload.get("name") or location_name).strip()
+    description = str(payload.get("description") or "").strip()
+    if not new_name or len(new_name) > 100 or len(description) > 5000:
+        raise ValueError("Проверь название и описание локации.")
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        location = db.query(LocationRow).filter_by(
+            campaign_id=str(campaign_id), name=str(location_name)
+        ).first()
+        if location is None:
+            raise ValueError("Локация не найдена в этой кампании.")
+        duplicate = db.query(LocationRow).filter_by(
+            campaign_id=str(campaign_id), name=new_name
+        ).first()
+        if duplicate is not None and duplicate.id != location.id:
+            raise ValueError("Локация с таким именем уже существует.")
+        location.name = new_name
+        location.description = description
+        location.arrival_hook = str(payload.get("arrival_hook") or "")
+        db.commit()
+
+
+def create_npc(campaign_id: str, payload: dict[str, Any]) -> int:
+    name = str(payload.get("name") or "").strip()
+    if not name or len(name) > 100:
+        raise ValueError("Имя NPC должно содержать от 1 до 100 символов.")
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Активная кампания не найдена.")
+        if db.query(NPCRow).filter_by(campaign_id=str(campaign_id), name=name).first():
+            raise ValueError("NPC с таким именем уже существует.")
+        npc = NPCRow(
+            campaign_id=str(campaign_id),
+            name=name,
+            race="Human",
+            char_class=None,
+            level=1,
+            ability_scores={"STR": 10, "DEX": 10, "CON": 10, "INT": 10, "WIS": 10, "CHA": 10},
+            hp=10,
+            max_hp=10,
+            ac=10,
+            disposition="neutral",
+            is_alive=True,
+            description=str(payload.get("description") or "")[:5000],
+            personality=str(payload.get("personality") or "")[:3000],
+            location_name=str(payload.get("location_name") or "").strip() or None,
+            aliases=[],
+            secrets=[],
+            knowledge=[],
+            dialogue_history=[],
+            stat_block_json=None,
+        )
+        db.add(npc)
+        db.commit()
+        return int(npc.id)
 
 
 def update_npc(npc_id: int, payload: dict[str, Any]) -> None:
