@@ -1510,6 +1510,10 @@ def select_character(vk_user_id, character_id, peer_id=None):
         campaign_id = _campaign_id_for_peer_db(db, peer_id)
         if campaign_id:
             db.execute(
+                "DELETE FROM campaign_character_exclusions WHERE campaign_id = ? AND vk_user_id = ?",
+                (campaign_id, int(vk_user_id)),
+            )
+            db.execute(
                 """INSERT INTO campaign_active_characters
                    (campaign_id, vk_user_id, character_id)
                    VALUES (?, ?, ?)
@@ -1528,9 +1532,17 @@ def select_character(vk_user_id, character_id, peer_id=None):
 
 def get_active_character(vk_user_id, peer_id=None):
     with connect() as db:
+        _campaign_state_tables(db)
         campaign_id = _campaign_id_for_peer_db(db, peer_id)
         row = None
         if campaign_id:
+            excluded = db.execute(
+                """SELECT 1 FROM campaign_character_exclusions
+                   WHERE campaign_id = ? AND vk_user_id = ?""",
+                (campaign_id, int(vk_user_id)),
+            ).fetchone()
+            if excluded:
+                return None
             row = db.execute("""
                 SELECT c.id, c.name, c.data
                 FROM campaign_active_characters a
@@ -1544,6 +1556,13 @@ def get_active_character(vk_user_id, peer_id=None):
                 JOIN characters c ON c.id = a.character_id
                 WHERE a.vk_user_id = ? AND c.active = 1
             """, (vk_user_id,)).fetchone()
+            if row is not None and campaign_id:
+                db.execute(
+                    """INSERT OR IGNORE INTO campaign_active_characters
+                       (campaign_id, vk_user_id, character_id)
+                       VALUES (?, ?, ?)""",
+                    (campaign_id, int(vk_user_id), int(row[0])),
+                )
         if not row:
             return None
         data = json.loads(row[2])
@@ -1690,6 +1709,14 @@ def _campaign_state_tables(db):
             vk_user_id INTEGER NOT NULL,
             character_id INTEGER NOT NULL,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (campaign_id, vk_user_id)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_character_exclusions (
+            campaign_id TEXT NOT NULL,
+            vk_user_id INTEGER NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (campaign_id, vk_user_id)
         )
     """)
