@@ -1018,7 +1018,7 @@ def create_location(campaign_id: str, payload: dict[str, Any]) -> None:
             campaign_id=str(campaign_id),
             name=name,
             description=description,
-            arrival_hook=str(payload.get("arrival_hook") or ""),
+            arrival_hook=str(payload.get("arrival_hook") or "")[:2000],
             connections=[],
             exit_aliases={},
             npcs_present=[],
@@ -1026,11 +1026,13 @@ def create_location(campaign_id: str, payload: dict[str, Any]) -> None:
             item_descriptions={},
             state_flags={},
             unlocked_exits=[],
-            generated=True,
+            generated=False,
             combat_zones=[],
             combat_triggers={},
             npc_roles={},
         ))
+        if not campaign.current_location:
+            campaign.current_location = name
         db.commit()
 
 
@@ -1057,10 +1059,22 @@ def update_location(campaign_id: str, location_name: str, payload: dict[str, Any
         ).first()
         if duplicate is not None and duplicate.id != location.id:
             raise ValueError("Локация с таким именем уже существует.")
+        old_name = location.name
         location.name = new_name
         location.description = description
         location.arrival_hook = str(payload.get("arrival_hook") or "")[:2000]
         location.connections = connections
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is not None and campaign.current_location == old_name:
+            campaign.current_location = new_name
+        if old_name != new_name:
+            for other in db.query(LocationRow).filter_by(campaign_id=str(campaign_id)).all():
+                if other.id == location.id:
+                    continue
+                other.connections = [
+                    new_name if item == old_name else item
+                    for item in (other.connections or [])
+                ]
         db.commit()
 
 
