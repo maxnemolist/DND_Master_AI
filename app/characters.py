@@ -1715,10 +1715,15 @@ def _get_campaign_character_state_db(
     if row:
         try:
             state = json.loads(row[0])
-        except (TypeError, json.JSONDecodeError):
-            state = {}
-        if isinstance(state, dict):
-            return state
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Состояние персонажа повреждено: campaign={campaign_id}, character={character_id}."
+            ) from exc
+        if not isinstance(state, dict):
+            raise ValueError(
+                f"Состояние персонажа имеет неверный формат: campaign={campaign_id}, character={character_id}."
+            )
+        return state
 
     if character_data is None:
         character_row = db.execute(
@@ -1748,7 +1753,7 @@ def _get_campaign_character_state_db(
 
     # Import old global wallet/inventory once per campaign-character pair.
     # The legacy tables are deliberately left untouched as a recovery source.
-    if _table_exists(db, "character_wallets") and "gold" not in state:
+    if _table_exists(db, "character_wallets"):
         wallet = db.execute(
             """SELECT balance_gp FROM character_wallets
                WHERE character_id = ? AND vk_user_id = ?""",
@@ -1756,7 +1761,7 @@ def _get_campaign_character_state_db(
         ).fetchone()
         if wallet:
             state["gold"] = int(wallet[0])
-    if _table_exists(db, "character_inventory") and "purchased_inventory" not in state:
+    if _table_exists(db, "character_inventory"):
         items = db.execute(
             """SELECT item_name, quantity FROM character_inventory
                WHERE character_id = ? ORDER BY item_name""",
