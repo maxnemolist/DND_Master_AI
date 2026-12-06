@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from app.characters import DB_PATH, get_game_state
+from app.characters import DB_PATH, get_game_state, get_active_character
 
 
 def init_party() -> None:
@@ -32,26 +32,32 @@ def register_member(peer_id: int, vk_user_id: int) -> None:
 
 
 def get_party(peer_id: int) -> list[dict]:
-    """Return active, confirmed characters belonging to campaign members."""
+    """Return each member's character and state for this specific campaign."""
     with sqlite3.connect(DB_PATH) as db:
-        rows = db.execute("""
-            SELECT c.id, c.vk_user_id, c.name, c.data
-            FROM campaign_members m
-            JOIN active_characters a ON a.vk_user_id = m.vk_user_id
-            JOIN characters c ON c.id = a.character_id
-              AND c.vk_user_id = m.vk_user_id AND c.active = 1
-            WHERE m.peer_id = ?
-            ORDER BY m.joined_at, c.id
-        """, (int(peer_id),)).fetchall()
-    party = []
-    for character_id, user_id, name, raw_data in rows:
-        try:
-            data = json.loads(raw_data)
-        except (TypeError, json.JSONDecodeError):
-            continue
-        party.append({"id": character_id, "user_id": user_id, "name": name, "data": data})
-    return party
+        members = db.execute(
+            """SELECT vk_user_id FROM campaign_members
+               WHERE peer_id = ? ORDER BY joined_at, vk_user_id""",
+            (int(peer_id),),
+        ).fetchall()
 
+    party = []
+    seen_users = set()
+    for (user_id,) in members:
+        user_id = int(user_id)
+        if user_id in seen_users:
+            continue
+        seen_users.add(user_id)
+        character = get_active_character(user_id, peer_id=int(peer_id))
+        if character is None:
+            continue
+        party.append({
+            "id": int(character["id"]),
+            "user_id": user_id,
+            "name": character["name"],
+            "data": character["data"],
+            "peer_id": int(peer_id),
+        })
+    return party
 
 def format_party_context(peer_id: int) -> str:
     """Compact public mechanical roster; excludes raw PDF and private notes."""
