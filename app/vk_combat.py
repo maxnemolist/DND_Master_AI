@@ -438,8 +438,11 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         char_class=char_class,
         level=level,
         xp=(
-            _number(state.get("experience"), "опыт", 0, 2_147_483_647)
-            if str(state.get("experience") or "").strip() else 0
+            _number(
+                state.get("experience", data.get("experience")),
+                "опыт", 0, 2_147_483_647,
+            )
+            if str(state.get("experience", data.get("experience")) or "").strip() else 0
         ),
         ability_scores=scores,
         hp=current_hp,
@@ -822,6 +825,8 @@ def _sync_player_hp(peer_id: int, session) -> None:
             def mutate_legacy(data):
                 data["game_state"] = dict(data.get("game_state") or {})
                 mutate(data["game_state"])
+                data["experience"] = int(combatant.character.xp)
+                data["level"] = int(combatant.character.level)
             characters.update_character_data(
                 int(member["user_id"]), int(member["id"]), mutate_legacy
             )
