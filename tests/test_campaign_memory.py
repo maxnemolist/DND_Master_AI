@@ -34,11 +34,7 @@ class CampaignMemoryTests(unittest.TestCase):
         save_message(2000000001, "user", "Сообщение из кампании А", self.db_path)
         save_message(2000000001, "assistant", "Ответ кампании А", self.db_path)
 
-        with sqlite3.connect(self.db_path) as db:
-            db.execute(
-                "UPDATE realm_vk_campaigns SET campaign_id = ? WHERE peer_id = ?",
-                ("campaign-b", 2000000001),
-            )
+        bind_peer_to_campaign(2000000001, "campaign-b", self.db_path)
         save_message(2000000001, "user", "Сообщение из кампании Б", self.db_path)
 
         self.assertEqual(
@@ -46,11 +42,7 @@ class CampaignMemoryTests(unittest.TestCase):
             [("user", "Сообщение из кампании Б")],
         )
 
-        with sqlite3.connect(self.db_path) as db:
-            db.execute(
-                "UPDATE realm_vk_campaigns SET campaign_id = ? WHERE peer_id = ?",
-                ("campaign-a", 2000000001),
-            )
+        bind_peer_to_campaign(2000000001, "campaign-a", self.db_path)
         self.assertEqual(
             get_history(2000000001, db_path=self.db_path),
             [
@@ -168,18 +160,10 @@ class CampaignMemoryTests(unittest.TestCase):
 
     def test_world_facts_are_campaign_scoped(self) -> None:
         add_world_fact(2000000001, "событие", "Факт кампании А", self.db_path)
-        with sqlite3.connect(self.db_path) as db:
-            db.execute(
-                "UPDATE realm_vk_campaigns SET campaign_id = ? WHERE peer_id = ?",
-                ("campaign-b", 2000000001),
-            )
+        bind_peer_to_campaign(2000000001, "campaign-b", self.db_path)
         self.assertEqual(get_world_facts(2000000001, self.db_path), "Подтверждённых фактов пока нет.")
         add_world_fact(2000000001, "событие", "Факт кампании Б", self.db_path)
-        with sqlite3.connect(self.db_path) as db:
-            db.execute(
-                "UPDATE realm_vk_campaigns SET campaign_id = ? WHERE peer_id = ?",
-                ("campaign-a", 2000000001),
-            )
+        bind_peer_to_campaign(2000000001, "campaign-a", self.db_path)
         self.assertIn("Факт кампании А", get_world_facts(2000000001, self.db_path))
         self.assertNotIn("Факт кампании Б", get_world_facts(2000000001, self.db_path))
 
