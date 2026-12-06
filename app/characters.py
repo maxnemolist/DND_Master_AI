@@ -947,9 +947,9 @@ def _spatial_hp_pair(page):
         cy = (word["y0"] + word["y1"]) / 2
         if cx < hits_label["x1"] - 2 or abs(cx - lx) > 115:
             continue
-        if re.fullmatch(r"\\d{1,3}", token) and abs(cy - ly) <= 9:
+        if re.fullmatch(r"\d{1,3}", token) and abs(cy - ly) <= 9:
             current_candidates.append((abs(cx - lx), int(token)))
-        slash_match = re.fullmatch(r"/(\\d{1,3})", token)
+        slash_match = re.fullmatch(r"/(\d{1,3})", token)
         if slash_match and 0 <= cy - ly <= 32:
             maximum_candidates.append((abs(cx - lx) + abs((cy - ly) - 16), int(slash_match.group(1))))
     current = min(current_candidates)[1] if current_candidates else None
@@ -2244,10 +2244,10 @@ def format_game_state(character):
     original = fields.get("textarea_260nudr", "не указано")
     extra = ", ".join(state.get("extra_inventory", [])) or "нет"
     return (
-        f"📜 {character['name']}\\n"
-        f"❤️ Хиты: {hp}\\n"
-        f"💰 Золото: {gold}\\n"
-        f"🎒 Снаряжение из PDF: {original}\\n"
+        f"📜 {character['name']}\n"
+        f"❤️ Хиты: {hp}\n"
+        f"💰 Золото: {gold}\n"
+        f"🎒 Снаряжение из PDF: {original}\n"
         f"➕ Дополнительный инвентарь: {extra}"
     )
 

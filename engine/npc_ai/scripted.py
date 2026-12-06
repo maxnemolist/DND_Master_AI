@@ -271,7 +271,7 @@ def _execute_attack(
         return f"{combatant.name} ne peut pas attaquer"
 
     consume_action(combatant)
-    result = resolve_npc_attack(combatant, target, npc_attack)
+    result = resolve_npc_attack(combatant, target, npc_attack, state=state)
     if result.hit:
         return (
             f"{combatant.name} touche {target.name} avec {npc_attack.name} "

@@ -1587,7 +1587,7 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "experience": number(data.get("experience")),
         "hp": current_hp or 0,
         "max_hp": max_hp or 0,
-        "temp_hp": number(state.get("temp_hp"), 0) or 0,
+        "temp_hp": number(first_value(state.get("temporary_hp"), state.get("temp_hp")), 0) or 0,
         "ac": number(data.get("armor_class")),
         "initiative": first_value(data.get("initiative"), characters._field_value(fields, "text_13wrft", "иниц", "инициатива")),
         "speed": first_value(data.get("speed"), characters._field_value(fields, "text_14lvnq", "скорость")),
@@ -2325,6 +2325,7 @@ def import_dice20_character(character_id: int, payload: object) -> dict[str, Any
         if normalized["max_hp"] is not None:
             state["max_hp"] = normalized["max_hp"]
         state["temp_hp"] = normalized["temp_hp"]
+        state["temporary_hp"] = normalized["temp_hp"]
         state["gold"] = normalized["currency"]["gold"]
         state["currency"] = normalized["currency"]
         state["resources"] = normalized["resources"]
