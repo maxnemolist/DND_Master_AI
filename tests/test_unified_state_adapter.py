@@ -13,7 +13,7 @@ from app import characters
 from db.database import Base, get_engine, get_session_factory
 from db.models import CampaignRow, LocationRow, NPCRow
 from app.state_adapter import (
-    from_realmai_character_row, from_realm_campaign_rows, from_vk_character_data, from_vk_character_row,
+    compare_character_views, from_realmai_character_row, from_realm_campaign_rows,\n    from_vk_character_data, from_vk_character_row,
     load_vk_campaign_state, load_vk_character_state,
 )
 
@@ -301,6 +301,43 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
         self.assertEqual(result.npcs[0].private_secrets, ["Не говорит о пропавших кораблях."])
         self.assertIsNone(missing)
         self.assertEqual(binding_count, 1)
+
+    def test_shadow_comparison_reports_differences_without_mutating_inputs(self):
+        source = {
+            "name": "Магнус",
+            "race": "Гифф",
+            "class": "Воин",
+            "level": "7",
+            "hp": "72",
+            "max_hp": "81",
+            "armor_class": "19",
+            "strength": "20",
+            "game_state": {"current_hp": 72, "max_hp": 81, "temp_hp": 4},
+        }
+        unified = from_vk_character_data(14, source, owner_id=456)
+        legacy_view = {
+            "name": "Магнус",
+            "race": "Гифф",
+            "char_class": "Воин",
+            "level": 7,
+            "hp": 72,
+            "max_hp": 81,
+            "temp_hp": 4,
+            "ac": 19,
+            "ability_scores": {"STR": {"score": 20}},
+        }
+        original = copy.deepcopy(legacy_view)
+
+        matching = compare_character_views(legacy_view, unified)
+        self.assertTrue(matching.matches)
+        self.assertEqual(legacy_view, original)
+
+        legacy_view["ac"] = 18
+        mismatch = compare_character_views(legacy_view, unified)
+        self.assertFalse(mismatch.matches)
+        self.assertEqual(mismatch.differences[0].field, "ac")
+        self.assertEqual(mismatch.differences[0].legacy_value, 18)
+        self.assertEqual(mismatch.differences[0].unified_value, 19)
 
     def test_json_string_and_sqlite_row_shapes(self):
         payload = {"name": "Рин", "hp": "9/12", "armor_class": "14"}
