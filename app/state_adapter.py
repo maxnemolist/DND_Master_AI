@@ -92,11 +92,18 @@ def _first_int(*values: Any) -> int | None:
 
 def _ability_scores(data: dict[str, Any]) -> dict[str, int]:
     raw = _mapping(data.get("ability_scores"))
+    sheet = _mapping(data.get("dice20_sheet"))
+    sheet_scores = _mapping(sheet.get("ability_scores"))
+    export = _mapping(data.get("dice20_export"))
+    export_character = _mapping(export.get("character"))
+    export_scores = _mapping(export_character.get("abilityScores"))
     fields = _mapping(data.get("fields"))
     result: dict[str, int] = {}
     for key in ABILITY_KEYS:
         value = _first_int(
             raw.get(key),
+            sheet_scores.get(key),
+            export_scores.get(key),
             data.get(key),
             fields.get(LEGACY_ABILITY_FIELDS[key]),
         )
@@ -238,3 +245,96 @@ def from_vk_character_row(row: Any) -> UnifiedCharacterState:
             raise ValueError("Character row must contain id, vk_user_id and data.")
         character_id, owner_id, raw_data = row[:3]
     return from_vk_character_data(character_id, raw_data, owner_id=owner_id)
+
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        return decoded if isinstance(decoded, dict) else {}
+    return {}
+
+
+def from_realmai_character_row(row: Any) -> UnifiedCharacterState:
+    """Adapt a RealmAI PlayerCharacterRow without mutating its ORM/row data.
+
+    The legacy RealmAI row is keyed by Discord user + campaign, so that
+    composite identity is retained instead of pretending it is a VK ID.
+    """
+    def field(name: str) -> Any:
+        if isinstance(row, dict) or hasattr(row, "keys"):
+            try:
+                return row[name]
+            except (KeyError, TypeError, IndexError):
+                return None
+        return getattr(row, name, None)
+
+    character = _json_object(field("character_json"))
+    inventory = _json_object(field("inventory_json"))
+    spellcaster = _json_object(field("spellcaster_json"))
+    scores = _mapping(character.get("ability_scores"))
+    ability_scores: dict[str, int] = {}
+    for key, alias in zip(ABILITY_KEYS, ("STR", "DEX", "CON", "INT", "WIS", "CHA")):
+        value = _first_int(scores.get(alias), scores.get(key))
+        if value is not None:
+            ability_scores[key] = value
+
+    items: list[dict[str, Any]] = []
+    raw_items = inventory.get("items")
+    if isinstance(raw_items, list):
+        items.extend({"container": "carried", **item} for item in raw_items if isinstance(item, dict))
+    equipped = inventory.get("equipped")
+    if isinstance(equipped, dict):
+        items.extend(
+            {"container": "equipped", "slot": str(slot), **item}
+            for slot, item in equipped.items() if isinstance(item, dict)
+        )
+    attuned = inventory.get("attuned")
+    if isinstance(attuned, list):
+        items.extend({"container": "attuned", **item} for item in attuned if isinstance(item, dict))
+
+    slots_max = _mapping(spellcaster.get("spell_slots_max"))
+    slots_remaining = _mapping(spellcaster.get("spell_slots_remaining"))
+    slot_levels = sorted(
+        {int(key) for key in slots_max.keys() | slots_remaining.keys() if str(key).isdigit()}
+    )
+    return UnifiedCharacterState(
+        character_id=f"realmai:{field('campaign_id')}:{field('discord_user_id')}",
+        owner_id=str(field("discord_user_id")) if field("discord_user_id") is not None else None,
+        source="realmai",
+        name=str(character.get("name") or "Без имени"),
+        race=str(character.get("race")) if character.get("race") is not None else None,
+        character_class=str(character.get("char_class")) if character.get("char_class") is not None else None,
+        level=_integer(character.get("level")),
+        ability_scores=ability_scores,
+        current_hp=_integer(character.get("hp")),
+        max_hp=_integer(character.get("max_hp")),
+        temporary_hp=_integer(character.get("temporary_hp")),
+        armor_class=_integer(character.get("ac")),
+        speed=_integer(character.get("speed")),
+        currency={"gold": _integer(inventory.get("gold")) or 0},
+        resources=[
+            {"name": "spell_slots", "level": level,
+             "max": _integer(slots_max.get(level, slots_max.get(str(level)))),
+             "current": _integer(slots_remaining.get(level, slots_remaining.get(str(level))))}
+            for level in slot_levels
+        ],
+        spell_slots=[_integer(slots_max.get(level, slots_max.get(str(level)))) or 0 for level in slot_levels],
+        used_spell_slots=[
+            max(0, (_integer(slots_max.get(level, slots_max.get(str(level)))) or 0)
+                - (_integer(slots_remaining.get(level, slots_remaining.get(str(level)))) or 0))
+            for level in slot_levels
+        ],
+        inventory=items,
+        source_metadata={"campaign_id": str(field("campaign_id") or "")},
+        raw_source={
+            "character": character,
+            "inventory": inventory,
+            "spellcaster": spellcaster,
+        },
+    )
