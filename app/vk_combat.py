@@ -801,8 +801,8 @@ def _sync_player_hp(peer_id: int, session) -> None:
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
-            game_state["experience"] = max(0, int(combatant.character.xp))
-            game_state["level"] = int(combatant.character.level)
+            game_state["experience"] = max(0, int(getattr(combatant.character, "xp", 0) or 0))
+            game_state["level"] = int(getattr(combatant.character, "level", 1) or 1)
             if spell_state is not None:
                 game_state["spells_known"] = list(spell_state.spells_known)
                 game_state["spell_slots"] = [
@@ -826,8 +826,8 @@ def _sync_player_hp(peer_id: int, session) -> None:
             def mutate_legacy(data):
                 data["game_state"] = dict(data.get("game_state") or {})
                 mutate(data["game_state"])
-                data["experience"] = int(combatant.character.xp)
-                data["level"] = int(combatant.character.level)
+                data["experience"] = max(0, int(getattr(combatant.character, "xp", 0) or 0))
+                data["level"] = int(getattr(combatant.character, "level", 1) or 1)
             characters.update_character_data(
                 int(member["user_id"]), int(member["id"]), mutate_legacy
             )
