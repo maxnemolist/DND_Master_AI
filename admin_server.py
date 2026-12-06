@@ -2697,6 +2697,29 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
         if getattr(campaign, "status", "active") == "archived":
             raise ValueError("Нельзя активировать архивную кампанию.")
 
+        # The admin panel may run in a separate process from the VK bot.
+        # Inspect the currently bound campaign in SQLite as well as any cache.
+        with characters.connect() as vk_db:
+            current = vk_db.execute(
+                "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+                (peer,),
+            ).fetchone()
+        if current and str(current[0]) != str(campaign_id):
+            active_campaign = db.get(CampaignRow, str(current[0]))
+            if active_campaign is not None and active_campaign.combat_state_json:
+                from engine.combat import CombatState
+                try:
+                    active_state = CombatState.model_validate_json(
+                        active_campaign.combat_state_json
+                    )
+                except Exception:
+                    active_state = None
+                if active_state is not None and active_state.is_active:
+                    raise ValueError(
+                        "Нельзя переключить кампанию во время активного боя. "
+                        "Заверши бой командой /бой завершить и повтори переключение."
+                    )
+
     from app import realm_service, vk_combat
     running_service = getattr(realm_service, "_service", None)
     if running_service is not None:
