@@ -1037,6 +1037,12 @@ def create_location(campaign_id: str, payload: dict[str, Any]) -> None:
 def update_location(campaign_id: str, location_name: str, payload: dict[str, Any]) -> None:
     new_name = str(payload.get("name") or location_name).strip()
     description = str(payload.get("description") or "").strip()
+    connections = payload.get("connections", [])
+    if not isinstance(connections, list) or any(
+        not isinstance(item, str) or not item.strip() for item in connections
+    ):
+        raise ValueError("Переходы должны быть списком непустых названий.")
+    connections = list(dict.fromkeys(item.strip()[:100] for item in connections))
     if not new_name or len(new_name) > 100 or len(description) > 5000:
         raise ValueError("Проверь название и описание локации.")
     factory = get_session_factory(get_engine())
@@ -1053,7 +1059,8 @@ def update_location(campaign_id: str, location_name: str, payload: dict[str, Any
             raise ValueError("Локация с таким именем уже существует.")
         location.name = new_name
         location.description = description
-        location.arrival_hook = str(payload.get("arrival_hook") or "")
+        location.arrival_hook = str(payload.get("arrival_hook") or "")[:2000]
+        location.connections = connections
         db.commit()
 
 
