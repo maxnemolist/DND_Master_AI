@@ -1,0 +1,357 @@
+"""Campaign-scoped VK dialogue and verified-fact persistence.
+
+Legacy peer-scoped tables are retained as an immutable compatibility source.
+When a peer is first associated with a campaign, its currently visible legacy
+history/facts are copied into that campaign. Switching campaigns never moves
+or deletes campaign-owned rows.
+"""
+from __future__ import annotations
+
+import sqlite3
+
+
+def _db_path() -> str:
+    from app.characters import DB_PATH
+    return str(DB_PATH)
+
+
+def _ensure_legacy_tables(db: sqlite3.Connection) -> None:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            peer_id INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS world_facts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT NOT NULL,
+            fact TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            peer_id INTEGER
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
+            peer_id INTEGER PRIMARY KEY,
+            campaign_id TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    fact_columns = {row[1] for row in db.execute("PRAGMA table_info(world_facts)").fetchall()}
+    if "peer_id" not in fact_columns:
+        db.execute("ALTER TABLE world_facts ADD COLUMN peer_id INTEGER")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS peer_history_epochs (
+            peer_id INTEGER PRIMARY KEY,
+            first_message_id INTEGER NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS world_fact_offsets (
+            peer_id INTEGER PRIMARY KEY,
+            first_fact_id INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+
+
+def _ensure_campaign_tables(db: sqlite3.Connection) -> None:
+    _ensure_legacy_tables(db)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            campaign_id TEXT NOT NULL,
+            peer_id INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            legacy_message_id INTEGER UNIQUE
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS ix_campaign_messages_campaign_id_id
+        ON campaign_messages(campaign_id, id)
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_world_facts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            campaign_id TEXT NOT NULL,
+            peer_id INTEGER NOT NULL,
+            category TEXT NOT NULL,
+            fact TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            legacy_fact_id INTEGER UNIQUE
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS ix_campaign_world_facts_campaign_id_id
+        ON campaign_world_facts(campaign_id, id)
+    """)
+
+
+def current_campaign_id(peer_id: int, db_path: str | None = None) -> str | None:
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        row = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (int(peer_id),),
+        ).fetchone()
+    return str(row[0]) if row else None
+
+
+def _migrate_peer_memory_db(
+    db: sqlite3.Connection,
+    peer_id: int,
+    campaign_id: str,
+) -> None:
+    """Copy the currently visible legacy epoch into a campaign using this DB transaction."""
+    message_epoch = db.execute(
+        "SELECT first_message_id FROM peer_history_epochs WHERE peer_id = ?",
+        (int(peer_id),),
+    ).fetchone()
+    first_message_id = int(message_epoch[0]) if message_epoch else 0
+    db.execute(
+        """
+        INSERT OR IGNORE INTO campaign_messages
+            (campaign_id, peer_id, role, content, created_at, legacy_message_id)
+        SELECT ?, peer_id, role, content, created_at, id
+        FROM messages
+        WHERE peer_id = ? AND id >= ?
+        ORDER BY id
+        """,
+        (str(campaign_id), int(peer_id), first_message_id),
+    )
+
+    has_scoped_facts = db.execute(
+        "SELECT 1 FROM world_facts WHERE peer_id = ? LIMIT 1",
+        (int(peer_id),),
+    ).fetchone()
+    has_any_owner = db.execute(
+        "SELECT 1 FROM world_facts WHERE peer_id IS NOT NULL LIMIT 1"
+    ).fetchone()
+    if not has_scoped_facts and not has_any_owner:
+        db.execute(
+            "UPDATE world_facts SET peer_id = ? WHERE peer_id IS NULL",
+            (int(peer_id),),
+        )
+    fact_epoch = db.execute(
+        "SELECT first_fact_id FROM world_fact_offsets WHERE peer_id = ?",
+        (int(peer_id),),
+    ).fetchone()
+    first_fact_id = int(fact_epoch[0]) if fact_epoch else 0
+    db.execute(
+        """
+        INSERT OR IGNORE INTO campaign_world_facts
+            (campaign_id, peer_id, category, fact, created_at, legacy_fact_id)
+        SELECT ?, peer_id, category, fact, created_at, id
+        FROM world_facts
+        WHERE peer_id = ? AND id >= ?
+        ORDER BY id
+        """,
+        (str(campaign_id), int(peer_id), first_fact_id),
+    )
+
+
+def migrate_peer_memory(
+    peer_id: int,
+    campaign_id: str,
+    db_path: str | None = None,
+) -> None:
+    """Idempotently copy visible legacy memory without deleting source rows."""
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        _migrate_peer_memory_db(db, peer_id, campaign_id)
+
+
+def bind_peer_to_campaign(
+    peer_id: int,
+    campaign_id: str,
+    db_path: str | None = None,
+) -> tuple[str | None, int | None]:
+    """Atomically preserve legacy epochs and switch a peer's campaign.
+
+    Returns (previous_campaign_id, displaced_peer_id). The binding and all
+    legacy imports commit together, so a failed switch cannot leave an epoch
+    half-migrated or silently strand the previous campaign's legacy transcript.
+    """
+    path = db_path or _db_path()
+    peer_id = int(peer_id)
+    campaign_id = str(campaign_id)
+    with sqlite3.connect(path, timeout=30) as db:
+        _ensure_campaign_tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        previous_row = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (peer_id,),
+        ).fetchone()
+        previous_id = str(previous_row[0]) if previous_row else None
+        if previous_id and previous_id != campaign_id:
+            _migrate_peer_memory_db(db, peer_id, previous_id)
+        elif previous_id is None:
+            # First campaign for this peer: attach its visible legacy history
+            # to the campaign being activated.
+            _migrate_peer_memory_db(db, peer_id, campaign_id)
+
+        # A campaign can be actively bound to only one VK peer. If it is
+        # transferred, first preserve that peer's remaining legacy epoch and
+        # return its ID so the caller can invalidate its cached session.
+        displaced_row = db.execute(
+            "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
+            (campaign_id, peer_id),
+        ).fetchone()
+        displaced_peer_id = int(displaced_row[0]) if displaced_row else None
+        if displaced_peer_id is not None:
+            _migrate_peer_memory_db(db, displaced_peer_id, campaign_id)
+            db.execute(
+                "DELETE FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
+                (campaign_id, peer_id),
+            )
+        db.execute(
+            """INSERT INTO realm_vk_campaigns(peer_id, campaign_id)
+               VALUES (?, ?)
+               ON CONFLICT(peer_id) DO UPDATE SET campaign_id = excluded.campaign_id""",
+            (peer_id, campaign_id),
+        )
+        return previous_id, displaced_peer_id
+
+
+def save_message(peer_id: int, role: str, content: str, db_path: str | None = None) -> None:
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        binding = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (int(peer_id),),
+        ).fetchone()
+        if binding:
+            db.execute(
+                "INSERT INTO campaign_messages(campaign_id, peer_id, role, content) VALUES (?, ?, ?, ?)",
+                (str(binding[0]), int(peer_id), str(role), str(content)),
+            )
+        else:
+            db.execute(
+                "INSERT INTO messages(peer_id, role, content) VALUES (?, ?, ?)",
+                (int(peer_id), str(role), str(content)),
+            )
+
+
+def get_history(
+    peer_id: int,
+    limit: int = 16,
+    db_path: str | None = None,
+) -> list[tuple[str, str]]:
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        binding = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (int(peer_id),),
+        ).fetchone()
+        if not binding:
+            epoch = db.execute(
+                "SELECT first_message_id FROM peer_history_epochs WHERE peer_id = ?",
+                (int(peer_id),),
+            ).fetchone()
+            first_id = int(epoch[0]) if epoch else 0
+            rows = db.execute(
+                """SELECT role, content FROM messages
+                   WHERE peer_id = ? AND id >= ? ORDER BY id DESC LIMIT ?""",
+                (int(peer_id), first_id, int(limit)),
+            ).fetchall()
+            return list(reversed(rows))
+        campaign_id = str(binding[0])
+    migrate_peer_memory(peer_id, campaign_id, path)
+    with sqlite3.connect(path) as db:
+        rows = db.execute(
+            """SELECT role, content FROM campaign_messages
+               WHERE campaign_id = ? ORDER BY id DESC LIMIT ?""",
+            (campaign_id, int(limit)),
+        ).fetchall()
+    return list(reversed(rows))
+
+
+def add_world_fact(
+    peer_id: int,
+    category: str,
+    fact: str,
+    db_path: str | None = None,
+) -> int:
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        binding = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (int(peer_id),),
+        ).fetchone()
+        if binding:
+            cursor = db.execute(
+                "INSERT INTO campaign_world_facts(campaign_id, peer_id, category, fact) VALUES (?, ?, ?, ?)",
+                (str(binding[0]), int(peer_id), str(category), str(fact)),
+            )
+        else:
+            cursor = db.execute(
+                "INSERT INTO world_facts(category, fact, peer_id) VALUES (?, ?, ?)",
+                (str(category), str(fact), int(peer_id)),
+            )
+        return int(cursor.lastrowid)
+
+
+def get_world_facts(peer_id: int, db_path: str | None = None) -> str:
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        binding = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (int(peer_id),),
+        ).fetchone()
+        if not binding:
+            offset = db.execute(
+                "SELECT first_fact_id FROM world_fact_offsets WHERE peer_id = ?",
+                (int(peer_id),),
+            ).fetchone()
+            first_id = int(offset[0]) if offset else 0
+            rows = db.execute(
+                """SELECT id, category, fact FROM world_facts
+                   WHERE peer_id = ? AND id >= ? ORDER BY id""",
+                (int(peer_id), first_id),
+            ).fetchall()
+        else:
+            campaign_id = str(binding[0])
+            rows = None
+    if binding:
+        migrate_peer_memory(peer_id, campaign_id, path)
+        with sqlite3.connect(path) as db:
+            rows = db.execute(
+                """SELECT id, category, fact FROM campaign_world_facts
+                   WHERE campaign_id = ? ORDER BY id""",
+                (campaign_id,),
+            ).fetchall()
+    if not rows:
+        return "Подтверждённых фактов пока нет."
+    return "\n".join(f"[{row[0]}] {row[1]}: {row[2]}" for row in rows)
+
+
+def delete_world_fact(peer_id: int, fact_id: int, db_path: str | None = None) -> bool:
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        binding = db.execute(
+            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+            (int(peer_id),),
+        ).fetchone()
+        if binding:
+            cursor = db.execute(
+                "DELETE FROM campaign_world_facts WHERE id = ? AND campaign_id = ?",
+                (int(fact_id), str(binding[0])),
+            )
+        else:
+            cursor = db.execute(
+                "DELETE FROM world_facts WHERE id = ? AND peer_id = ?",
+                (int(fact_id), int(peer_id)),
+            )
+        return cursor.rowcount > 0

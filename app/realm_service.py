@@ -307,11 +307,8 @@ class RealmVKService:
         return str(row[0]) if row else None
 
     def _bind_peer(self, peer_id: int, campaign_id: str) -> None:
-        with sqlite3.connect(characters.DB_PATH) as db:
-            db.execute(
-                "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
-                (peer_id, campaign_id),
-            )
+        from app.campaign_memory import bind_peer_to_campaign
+        bind_peer_to_campaign(peer_id, campaign_id, str(characters.DB_PATH))
 
     def invalidate_peer_session(self, peer_id: int) -> None:
         """Drop a peer's cached world after its campaign binding changes."""
@@ -496,7 +493,12 @@ class RealmVKService:
                     campaign = Campaign(name=f"VK campaign {peer_id}")
                     campaign_repo.save(campaign)
                     db.commit()
+                    # Atomic bind imports legacy history into this first
+                    # campaign, or preserves it under the previous campaign.
                     self._bind_peer(peer_id, campaign.id)
+                else:
+                    from app.campaign_memory import migrate_peer_memory
+                    migrate_peer_memory(peer_id, campaign.id)
 
                 location_repo = LocationRepository(db)
                 location = (

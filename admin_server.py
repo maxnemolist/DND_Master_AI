@@ -2239,11 +2239,11 @@ def parse_adventure(adventure_id: str) -> dict[str, Any]:
 
 
 def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
-    """Bind a campaign to a VK conversation and start a clean context epoch.
+    """Bind a campaign to a VK conversation without mixing campaign memory.
 
-    Old chat messages and world facts remain stored; offsets hide them from the
-    newly selected campaign. A running RealmVKService drops its cached session
-    so the next turn loads the newly bound campaign.
+    The currently active legacy peer memory is first copied to its old
+    campaign. Campaign-owned dialogue and facts remain available when switching
+    away and later returning. A running RealmVKService drops its cached session.
     """
     if not _realmai_db_exists():
         raise ValueError("База RealmAI ещё не создана.")
@@ -2254,56 +2254,20 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
         if campaign is None:
             raise ValueError("Кампания не найдена.")
 
-    with sqlite3.connect(characters.DB_PATH) as db:
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
-                peer_id INTEGER PRIMARY KEY,
-                campaign_id TEXT NOT NULL UNIQUE,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )"""
-        )
-        previous = db.execute(
-            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
-            (peer,),
-        ).fetchone()
-        db.execute(
-            "DELETE FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
-            (str(campaign_id), peer),
-        )
-        db.execute(
-            "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
-            (peer, str(campaign_id)),
-        )
-        changed = not previous or str(previous[0]) != str(campaign_id)
-        if changed:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    peer_id INTEGER NOT NULL,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS peer_history_epochs (
-                    peer_id INTEGER PRIMARY KEY,
-                    first_message_id INTEGER NOT NULL
-                )
-            """)
-            db.execute(
-                "INSERT OR REPLACE INTO peer_history_epochs(peer_id, first_message_id) "
-                "SELECT ?, COALESCE(MAX(id), 0) + 1 FROM messages WHERE peer_id = ?",
-                (peer, peer),
-            )
+    from app.campaign_memory import bind_peer_to_campaign
+    previous_id, displaced_peer_id = bind_peer_to_campaign(
+        peer, str(campaign_id), str(characters.DB_PATH)
+    )
+    changed = previous_id != str(campaign_id)
 
-    if changed:
-        from app.world import start_new_campaign_facts
-        start_new_campaign_facts(peer)
+    if changed or displaced_peer_id is not None:
         from app import realm_service
         running_service = getattr(realm_service, "_service", None)
         if running_service is not None:
-            running_service.invalidate_peer_session(peer)
+            if changed:
+                running_service.invalidate_peer_session(peer)
+            if displaced_peer_id is not None:
+                running_service.invalidate_peer_session(displaced_peer_id)
 
     return {
         "ok": True,

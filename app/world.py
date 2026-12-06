@@ -1,63 +1,38 @@
-"""Campaign-scoped verified world facts for the VK adapter."""
+"""Campaign-scoped verified world facts for the VK adapter.
+
+Legacy peer-scoped rows are preserved and imported into a campaign on first
+access. All new facts are stored under the active campaign ID.
+"""
 from __future__ import annotations
 
-import sqlite3
 from app.characters import DB_PATH
+from app.campaign_memory import (
+    add_world_fact as _add_campaign_fact,
+    delete_world_fact as _delete_campaign_fact,
+    get_world_facts as _get_campaign_facts,
+)
 
 
 def init_world_facts() -> None:
-    """Create the journal and safely migrate older global-journal databases."""
+    """Initialize legacy and campaign-scoped journal tables without data loss."""
+    from app.campaign_memory import _ensure_campaign_tables
+    import sqlite3
+
     with sqlite3.connect(DB_PATH) as db:
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS world_facts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                category TEXT NOT NULL,
-                fact TEXT NOT NULL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                peer_id INTEGER
-            )
-        """)
-        columns = {
-            row[1] for row in db.execute("PRAGMA table_info(world_facts)").fetchall()
-        }
-        if "peer_id" not in columns:
-            db.execute("ALTER TABLE world_facts ADD COLUMN peer_id INTEGER")
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS ix_world_facts_peer_id ON world_facts(peer_id, id)"
-        )
-
-
-def _claim_legacy_facts(db: sqlite3.Connection, peer_id: int) -> None:
-    """Assign pre-migration facts to the first campaign that opens the journal.
-
-    This avoids leaking old global facts into every unrelated VK chat.
-    The original rows are preserved; only their campaign owner is filled in.
-    """
-    has_scoped = db.execute(
-        "SELECT 1 FROM world_facts WHERE peer_id = ? LIMIT 1", (peer_id,)
-    ).fetchone()
-    if not has_scoped:
-        has_any_owner = db.execute(
-            "SELECT 1 FROM world_facts WHERE peer_id IS NOT NULL LIMIT 1"
-        ).fetchone()
-        if not has_any_owner:
-            db.execute(
-                "UPDATE world_facts SET peer_id = ? WHERE peer_id IS NULL",
-                (peer_id,),
-            )
+        _ensure_campaign_tables(db)
 
 
 def add_world_fact(category: str, fact: str, peer_id: int = 0) -> int:
-    with sqlite3.connect(DB_PATH) as db:
-        cursor = db.execute(
-            "INSERT INTO world_facts (category, fact, peer_id) VALUES (?, ?, ?)",
-            (category, fact, peer_id),
-        )
-        return int(cursor.lastrowid)
+    return _add_campaign_fact(peer_id, category, fact, DB_PATH)
 
 
 def start_new_campaign_facts(peer_id: int) -> None:
-    """Start a fresh journal view without deleting the previous campaign facts."""
+    """Compatibility shim: each campaign now has its own independent journal."""
+    # Legacy compatibility for callers that still use peer-scoped campaigns.
+    # The campaign-aware VK flow no longer calls this function: it creates a
+    # new campaign ID, which naturally starts with an empty facts journal.
+    import sqlite3
+
     with sqlite3.connect(DB_PATH) as db:
         db.execute("""
             CREATE TABLE IF NOT EXISTS world_fact_offsets (
@@ -73,39 +48,8 @@ def start_new_campaign_facts(peer_id: int) -> None:
 
 
 def get_world_facts(peer_id: int = 0) -> str:
-    with sqlite3.connect(DB_PATH) as db:
-        _claim_legacy_facts(db, peer_id)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS world_fact_offsets (
-                peer_id INTEGER PRIMARY KEY,
-                first_fact_id INTEGER NOT NULL DEFAULT 0
-            )
-        """)
-        offset = db.execute(
-            "SELECT first_fact_id FROM world_fact_offsets WHERE peer_id = ?",
-            (peer_id,),
-        ).fetchone()
-        first_fact_id = int(offset[0]) if offset else 0
-        rows = db.execute(
-            """SELECT id, category, fact
-               FROM world_facts
-               WHERE peer_id = ? AND id >= ?
-               ORDER BY id""",
-            (peer_id, first_fact_id),
-        ).fetchall()
-
-    if not rows:
-        return "Подтверждённых фактов пока нет."
-
-    return "\n".join(
-        f"[{row[0]}] {row[1]}: {row[2]}" for row in rows
-    )
+    return _get_campaign_facts(peer_id, DB_PATH)
 
 
 def delete_world_fact(peer_id: int, fact_id: int) -> bool:
-    with sqlite3.connect(DB_PATH) as db:
-        cursor = db.execute(
-            "DELETE FROM world_facts WHERE id = ? AND peer_id = ?",
-            (fact_id, peer_id),
-        )
-        return cursor.rowcount > 0
+    return _delete_campaign_fact(peer_id, fact_id, DB_PATH)
