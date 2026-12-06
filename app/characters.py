@@ -1881,7 +1881,7 @@ def update_character_data(vk_user_id, character_id, mutate):
 
 
 
-def set_armor_class(vk_user_id, character_id, value):
+def set_armor_class(vk_user_id, character_id, value, peer_id=None):
     """Set a missing or incorrect AC on an already imported character."""
     try:
         armor_class = int(value)
@@ -1898,16 +1898,24 @@ def set_armor_class(vk_user_id, character_id, value):
             data["fields"] = fields
         fields["text_6agjh"] = str(armor_class)
 
-    try:
-        ok, result = update_character_data(vk_user_id, character_id, mutate)
-    except ValueError as exc:
-        return False, str(exc)
-    if not ok:
-        return False, result
+    if peer_id is not None and _campaign_id_for_peer_db(connect(), peer_id):
+        ok, result = update_campaign_character_state(
+            peer_id, vk_user_id, character_id,
+            lambda state: state.update({"armor_class": armor_class}),
+        )
+        if not ok:
+            return False, result
+    else:
+        try:
+            ok, result = update_character_data(vk_user_id, character_id, mutate)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
     return True, f"Класс защиты обновлён: {armor_class}."
 
 
-def set_current_hp(vk_user_id, character_id, value):
+def set_current_hp(vk_user_id, character_id, value, peer_id=None):
     def mutate(data):
         state = data.setdefault("game_state", {})
         if not isinstance(state, dict):
@@ -1924,6 +1932,25 @@ def set_current_hp(vk_user_id, character_id, value):
             raise ValueError(f"Хиты должны быть от 0 до {maximum}.")
         state["max_hp"] = maximum
         state["current_hp"] = new_value
+    if peer_id is not None:
+        def update_state(state):
+            try:
+                maximum = int(state.get("max_hp") or 0)
+                new_value = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Не удалось определить числовые значения хитов.") from exc
+            if maximum <= 0:
+                raise ValueError("Максимум хитов не распознан.")
+            if not 0 <= new_value <= maximum:
+                raise ValueError(f"Хиты должны быть от 0 до {maximum}.")
+            state["current_hp"] = new_value
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, update_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, f"Хиты обновлены: {result['current_hp']}/{result['max_hp']}."
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:
@@ -1933,7 +1960,7 @@ def set_current_hp(vk_user_id, character_id, value):
     return True, f"Хиты обновлены: {result['game_state']['current_hp']}/{result['game_state']['max_hp']}."
 
 
-def set_max_hp(vk_user_id, character_id, value):
+def set_max_hp(vk_user_id, character_id, value, peer_id=None):
     def mutate(data):
         state = data.setdefault("game_state", {})
         if not isinstance(state, dict):
@@ -1948,6 +1975,24 @@ def set_max_hp(vk_user_id, character_id, value):
             raise ValueError("Максимум хитов должен быть положительным числом.")
         state["max_hp"] = maximum
         state["current_hp"] = min(max(current, 0), maximum)
+    if peer_id is not None:
+        def update_state(state):
+            try:
+                maximum = int(value)
+                current = int(state.get("current_hp") if state.get("current_hp") is not None else maximum)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Не удалось определить числовые значения хитов.") from exc
+            if maximum < 1:
+                raise ValueError("Максимум хитов должен быть положительным числом.")
+            state["max_hp"] = maximum
+            state["current_hp"] = min(max(current, 0), maximum)
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, update_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, f"Максимум хитов: {result['max_hp']}. Текущие: {result['current_hp']}."
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:
@@ -1957,7 +2002,7 @@ def set_max_hp(vk_user_id, character_id, value):
     return True, f"Максимум хитов: {result['game_state']['max_hp']}. Текущие: {result['game_state']['current_hp']}."
 
 
-def change_gold(vk_user_id, character_id, amount, set_to=False):
+def change_gold(vk_user_id, character_id, amount, set_to=False, peer_id=None):
     def mutate(data):
         state = data.get("game_state")
         if not isinstance(state, dict):
@@ -1972,6 +2017,24 @@ def change_gold(vk_user_id, character_id, amount, set_to=False):
         if new_gold < 0:
             raise ValueError("Недостаточно золота.")
         state["gold"] = new_gold
+    if peer_id is not None:
+        def update_state(state):
+            if "gold" not in state and not set_to:
+                raise ValueError("Баланс золота ещё не задан.")
+            try:
+                new_gold = int(amount) if set_to else int(state.get("gold", 0)) + int(amount)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Золото должно быть целым числом.") from exc
+            if new_gold < 0:
+                raise ValueError("Недостаточно золота.")
+            state["gold"] = new_gold
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, update_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, f"Золото: {result['gold']} зм."
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:
@@ -1981,7 +2044,7 @@ def change_gold(vk_user_id, character_id, amount, set_to=False):
     return True, f"Золото: {result['game_state']['gold']} зм."
 
 
-def change_inventory(vk_user_id, character_id, item, remove=False):
+def change_inventory(vk_user_id, character_id, item, remove=False, peer_id=None):
     item = str(item).strip()
     if not item or len(item) > 120:
         return False, "Укажи название предмета (до 120 символов)."
@@ -2010,6 +2073,32 @@ def change_inventory(vk_user_id, character_id, item, remove=False):
             if any(x.casefold() == item.casefold() for x in items):
                 raise ValueError("Этот предмет уже есть в дополнительном инвентаре.")
             items.append(item)
+    if peer_id is not None:
+        def update_state(state):
+            raw_items = state.get("extra_inventory")
+            if not isinstance(raw_items, list):
+                raw_items = []
+            items = [
+                str(value).strip() for value in raw_items
+                if value is not None and str(value).strip()
+            ]
+            if remove:
+                match = next((x for x in items if x.casefold() == item.casefold()), None)
+                if match is None:
+                    raise ValueError("Такого предмета нет в дополнительном инвентаре.")
+                items.remove(match)
+            else:
+                if any(x.casefold() == item.casefold() for x in items):
+                    raise ValueError("Этот предмет уже есть в дополнительном инвентаре.")
+                items.append(item)
+            state["extra_inventory"] = items
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, update_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, "Предмет удалён." if remove else f"Добавлено: {item}."
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:
