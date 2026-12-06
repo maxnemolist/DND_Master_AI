@@ -46,8 +46,19 @@ class AdventureImportChunkTests(unittest.TestCase):
                     "review_notes": [],
                 },
             ]
+            response_index = 0
+
+            def chat_json_side_effect(*args, **kwargs):
+                nonlocal response_index
+                # The source may produce more than two chunks. Return the
+                # first response once, then keep returning the second response
+                # for all remaining chunks instead of exhausting the mock.
+                response = responses[min(response_index, len(responses) - 1)]
+                response_index += 1
+                return response
+
             with patch.object(admin_server, "ADVENTURES_DIR", root), patch.object(
-                admin_server.AIClient, "chat_json", side_effect=responses
+                admin_server.AIClient, "chat_json", side_effect=chat_json_side_effect
             ) as mocked:
                 draft = parse_adventure(adventure_id)
 
