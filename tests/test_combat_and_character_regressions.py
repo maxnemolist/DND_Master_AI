@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import characters, vk_combat
-from engine.character import AbilityScores, Character, CharacterClass, Race, Size
+from engine.character import Ability, AbilityScores, Character, CharacterClass, Race, Size
 from engine.combat import (
     CombatSide,
     CombatState,
@@ -36,6 +36,7 @@ def make_combatant(name: str, side: CombatSide) -> Combatant:
         ac=10,
         speed=30,
         proficiency_bonus=2,
+        saving_throw_proficiencies=(Ability.STR, Ability.CON),
         hit_die="1d8",
         size=Size.MEDIUM,
     )
