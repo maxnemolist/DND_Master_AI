@@ -278,13 +278,114 @@ $('test-ai').onclick=async()=>{
 };
 function statInputs(prefix, stats){const names=[['STR','СИЛ'],['DEX','ЛОВ'],['CON','ТЕЛ'],['INT','ИНТ'],['WIS','МДР'],['CHA','ХАР']];return '<div class="abilities">'+names.map(([key,label])=>'<div class="stat"><b>'+label+'</b><input type="number" min="1" max="30" id="'+prefix+'-'+key+'" value="'+escapeHtml(stats?.[key]??10)+'"></div>').join('')+'</div>';}
 async function loadCampaigns(){
-  try{const r=await api('/api/campaigns');$('campaign-list').innerHTML='';r.campaigns.forEach(c=>{const b=document.createElement('button');b.className=c.id===selectedCampaign?'selected':'';b.textContent=c.name+' · '+c.npc_count+' NPC · '+c.location_count+' локаций'+(c.vk_peer_id?' · VK '+c.vk_peer_id:'');b.onclick=()=>openCampaign(c.id);$('campaign-list').appendChild(b);});status('campaign-status','Кампаний: '+r.campaigns.length,'ok');}
-  catch(e){status('campaign-status',e.message,'error');}
+  try{
+    const r=await api('/api/campaigns');
+    $('campaign-list').innerHTML='';
+    r.campaigns.forEach(c=>{
+      const b=document.createElement('button');
+      b.className=c.id===selectedCampaign?'selected':'';
+      b.textContent=c.name+' · '+c.npc_count+' NPC · '+c.location_count+' локаций'+(c.vk_peer_id?' · VK '+c.vk_peer_id:'')+(c.status==='archived'?' · архив':'');
+      b.onclick=()=>openCampaign(c.id);
+      $('campaign-list').appendChild(b);
+    });
+    status('campaign-status','Кампаний: '+r.campaigns.length,'ok');
+  }catch(e){status('campaign-status',e.message,'error');}
 }
+$('create-campaign').onclick=async()=>{
+  const name=$('new-campaign-name').value.trim();
+  if(!name){status('campaign-status','Укажи название новой кампании.','error');return;}
+  try{
+    const c=await api('/api/campaigns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+    $('new-campaign-name').value='';
+    status('campaign-status','Кампания создана.','ok');
+    await openCampaign(c.id);
+  }catch(e){status('campaign-status',e.message,'error');}
+};
 async function openCampaign(id){
- selectedCampaign=id;selectedNpc=null;await loadCampaigns();
- try{const c=await api('/api/campaigns/'+encodeURIComponent(id));$('campaign-detail').innerHTML='<h3>'+escapeHtml(c.name)+'</h3><div class="muted small">ID: '+escapeHtml(c.id)+'</div><p>'+escapeHtml(c.current_location||'Стартовая локация не выбрана')+'</p><p>'+c.locations.length+' локаций · '+c.npcs.length+' NPC</p><p class="muted small">'+(c.vk_peer_id?'Сейчас активна в VK peer_id '+c.vk_peer_id:'Не привязана к VK-беседе')+'</p><div class="field"><label>VK peer_id — активировать эту кампанию в беседе</label><input type="number" id="bind-peer" value="'+(c.vk_peer_id||'')+'" placeholder="ID беседы VK"></div><button class="btn primary" id="bind-campaign">Активировать кампанию в беседе</button><h3 style="margin-top:18px">Локации</h3>'+c.locations.map(l=>'<div class="notice"><b>'+escapeHtml(l.name)+'</b><div class="small muted">'+escapeHtml(l.description)+'</div></div>').join('');$('bind-campaign').onclick=async()=>{try{const result=await api('/api/campaigns/'+encodeURIComponent(id)+'/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_id:$('bind-peer').value})});status('campaign-status',result.context_reset?'Кампания активирована. Старые сообщения и факты сохранены, но исключены из нового контекста.':'Эта кампания уже была активна в указанной беседе.','ok');await openCampaign(id);}catch(e){status('campaign-status',e.message,'error');}};$('npc-list').innerHTML='';c.npcs.forEach(n=>{const b=document.createElement('button');b.className=String(n.id)===String(selectedNpc)?'selected':'';b.textContent=n.name+' · HP '+n.hp+'/'+n.max_hp+' · КД '+n.ac+' · '+n.disposition;b.onclick=()=>openNpc(n);$('npc-list').appendChild(b);});}
- catch(e){status('campaign-status',e.message,'error');}
+  selectedCampaign=id;selectedNpc=null;await loadCampaigns();
+  try{
+    const c=await api('/api/campaigns/'+encodeURIComponent(id));
+    const archived=c.status==='archived';
+    const assigned=c.characters||[];
+    const available=c.available_characters||[];
+    const characterOptions=available.map(ch=>'<option value="'+ch.id+'">'+escapeHtml(ch.name)+' · VK '+ch.vk_user_id+'</option>').join('');
+    const assignedHtml=assigned.length?assigned.map(ch=>
+      '<div class="notice"><b>'+escapeHtml(ch.name)+'</b><div class="small muted">VK '+ch.vk_user_id+' · персонаж #'+ch.character_id+' · HP '+ch.hp+'/'+ch.max_hp+' · КД '+(ch.ac??'—')+' · ур. '+(ch.level??'—')+' · опыт '+(ch.experience??'—')+' · золото '+(ch.gold??'—')+'</div><button class="btn danger" data-unassign="'+ch.character_id+'">Убрать из кампании</button></div>'
+    ).join(''):'<div class="notice">Персонажи ещё не назначены. Назначение не меняет исходную карточку.</div>';
+    const locationsHtml=c.locations.map((l,i)=>
+      '<div class="notice"><div class="field"><label>Название</label><input id="location-name-'+i+'" value="'+escapeHtml(l.name)+'"></div><div class="field"><label>Описание</label><textarea id="location-description-'+i+'">'+escapeHtml(l.description)+'</textarea></div><div class="field"><label>Переходы (JSON-массив имён)</label><input id="location-connections-'+i+'" value="'+escapeHtml(JSON.stringify(l.connections||[]))+'"></div><button class="btn" data-save-location="'+i+'">Сохранить локацию</button></div>'
+    ).join('');
+    $('campaign-detail').innerHTML=
+      '<h3>'+escapeHtml(c.name)+'</h3>'+
+      '<div class="muted small">ID: '+escapeHtml(c.id)+' · статус: '+(archived?'архив':'активна')+'</div>'+
+      '<div class="field"><label>Название кампании</label><input id="campaign-rename" maxlength="100" value="'+escapeHtml(c.name)+'"></div>'+
+      '<div class="row"><button class="btn" id="rename-campaign" '+(archived?'disabled':'')+'>Переименовать</button><button class="btn danger" id="archive-campaign" '+(archived?'disabled':'')+'>В архив</button></div>'+
+      '<p>'+escapeHtml(c.current_location||'Стартовая локация не выбрана')+'</p>'+
+      '<p>'+c.locations.length+' локаций · '+c.npcs.length+' NPC · '+assigned.length+' персонажей игроков</p>'+
+      (archived?'<div class="notice">Кампания архивирована. Она сохранена, но больше не может быть активирована в VK.</div>':
+        '<p class="muted small">'+(c.vk_peer_id?'Сейчас активна в VK peer_id '+c.vk_peer_id:'Не привязана к VK-беседе')+'</p>'+
+        '<div class="field"><label>VK peer_id — активировать кампанию в беседе</label><input type="number" id="bind-peer" value="'+(c.vk_peer_id||'')+'" placeholder="ID беседы VK"></div><button class="btn primary" id="bind-campaign">Активировать кампанию в беседе</button>')+
+      '<hr><h3>Персонажи игроков</h3>'+
+      (archived?'':('<div class="field"><label>Назначить персонажа</label><select id="campaign-character-select"><option value="">Выбери персонажа</option>'+characterOptions+'</select></div><button class="btn" id="assign-character">Добавить персонажа в кампанию</button>'))+
+      assignedHtml+
+      '<hr><h3>Локации</h3>'+
+      (archived?'':('<div class="field"><label>Новая локация</label><input id="new-location-name" maxlength="100" placeholder="Название"></div><div class="field"><label>Описание</label><textarea id="new-location-description"></textarea></div><button class="btn" id="create-location">Добавить локацию</button>'))+
+      locationsHtml+
+      (archived?'':('<hr><h3>Новый NPC</h3><div class="field"><label>Имя NPC</label><input id="new-npc-name" maxlength="100" placeholder="Имя"></div><div class="field"><label>Описание</label><textarea id="new-npc-description"></textarea></div><div class="field"><label>Характер</label><textarea id="new-npc-personality"></textarea></div><button class="btn" id="create-npc">Создать NPC</button>'));
+    const rename=$('rename-campaign');
+    if(rename)rename.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('campaign-rename').value})});status('campaign-status','Название кампании обновлено.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const archive=$('archive-campaign');
+    if(archive)archive.onclick=async()=>{
+      if(!confirm('Переместить кампанию в архив? Все данные и история сохранятся.'))return;
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/archive',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});status('campaign-status','Кампания архивирована, данные сохранены.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const bind=$('bind-campaign');
+    if(bind)bind.onclick=async()=>{
+      try{const result=await api('/api/campaigns/'+encodeURIComponent(id)+'/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_id:$('bind-peer').value})});status('campaign-status',result.context_reset?'Кампания активирована. История каждой кампании сохранена отдельно.':'Эта кампания уже была активна в указанной беседе.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const assign=$('assign-character');
+    if(assign)assign.onclick=async()=>{
+      const characterId=$('campaign-character-select').value;
+      if(!characterId){status('campaign-status','Выбери персонажа.','error');return;}
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/characters/assign',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({character_id:characterId})});status('campaign-status','Персонаж назначен кампании. Его состояние будет отдельным от других кампаний.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    document.querySelectorAll('[data-unassign]').forEach(button=>button.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/characters/unassign',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({character_id:button.dataset.unassign})});status('campaign-status','Персонаж убран из состава кампании.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    });
+    const createLocationButton=$('create-location');
+    if(createLocationButton)createLocationButton.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/locations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('new-location-name').value,description:$('new-location-description').value})});status('campaign-status','Локация создана.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    document.querySelectorAll('[data-save-location]').forEach(button=>button.onclick=async()=>{
+      const i=Number(button.dataset.saveLocation), location=c.locations[i];
+      let connections;
+      try{connections=JSON.parse($('location-connections-'+i).value||'[]');if(!Array.isArray(connections))throw new Error('Переходы должны быть JSON-массивом.');}
+      catch(e){status('campaign-status',e.message,'error');return;}
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/locations/'+encodeURIComponent(location.name),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('location-name-'+i).value,description:$('location-description-'+i).value,arrival_hook:location.arrival_hook||'',connections})});status('campaign-status','Локация обновлена.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    });
+    const createNpcButton=$('create-npc');
+    if(createNpcButton)createNpcButton.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/npcs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('new-npc-name').value,description:$('new-npc-description').value,personality:$('new-npc-personality').value})});status('campaign-status','NPC создан.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    $('npc-list').innerHTML='';
+    c.npcs.forEach(n=>{
+      const b=document.createElement('button');
+      b.className=String(n.id)===String(selectedNpc)?'selected':'';
+      b.textContent=n.name+' · HP '+n.hp+'/'+n.max_hp+' · КД '+n.ac+' · '+n.disposition;
+      b.onclick=()=>openNpc(n);
+      $('npc-list').appendChild(b);
+    });
+  }catch(e){status('campaign-status',e.message,'error');}
 }
 function openNpc(n){
  selectedNpc=n.id;
