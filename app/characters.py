@@ -1612,6 +1612,219 @@ def get_game_state(character):
         state["extra_inventory"] = []
     return state
 
+def _campaign_id_for_peer_db(db, peer_id):
+    if peer_id is None:
+        return None
+    tables = {
+        row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    if "realm_vk_campaigns" not in tables:
+        return None
+    row = db.execute(
+        "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+        (int(peer_id),),
+    ).fetchone()
+    return str(row[0]) if row else None
+
+
+def _campaign_state_tables(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_character_states (
+            campaign_id TEXT NOT NULL,
+            vk_user_id INTEGER NOT NULL,
+            character_id INTEGER NOT NULL,
+            state_json TEXT NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (campaign_id, character_id)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_active_characters (
+            campaign_id TEXT NOT NULL,
+            vk_user_id INTEGER NOT NULL,
+            character_id INTEGER NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (campaign_id, vk_user_id)
+        )
+    """)
+
+
+def _table_exists(db, name):
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (name,),
+    ).fetchone() is not None
+
+
+def _get_campaign_character_state_db(
+    db, campaign_id, vk_user_id, character_id, character_data=None
+):
+    """Load or seed one character's mutable state inside the caller's transaction."""
+    _campaign_state_tables(db)
+    row = db.execute(
+        """SELECT state_json FROM campaign_character_states
+           WHERE campaign_id = ? AND character_id = ?""",
+        (str(campaign_id), int(character_id)),
+    ).fetchone()
+    if row:
+        try:
+            state = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            state = {}
+        if isinstance(state, dict):
+            return state
+
+    if character_data is None:
+        character_row = db.execute(
+            """SELECT data FROM characters
+               WHERE id = ? AND vk_user_id = ? AND active = 1""",
+            (int(character_id), int(vk_user_id)),
+        ).fetchone()
+        if not character_row:
+            raise ValueError("Персонаж не найден.")
+        try:
+            character_data = json.loads(character_row[0])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("Карточка персонажа повреждена.") from exc
+
+    source = json.loads(json.dumps(character_data, ensure_ascii=False))
+    state = json.loads(json.dumps(
+        source.get("game_state") if isinstance(source.get("game_state"), dict) else {},
+        ensure_ascii=False,
+    ))
+    normalized = get_game_state({"data": source})
+    state.update(normalized)
+    for key in ("armor_class", "level", "experience"):
+        if key not in state and source.get(key) not in (None, ""):
+            state[key] = source[key]
+    if "spells_known" not in state and isinstance(source.get("spells"), list):
+        state["spells_known"] = list(source["spells"])
+
+    # Import old global wallet/inventory once per campaign-character pair.
+    # The legacy tables are deliberately left untouched as a recovery source.
+    if _table_exists(db, "character_wallets") and "gold" not in state:
+        wallet = db.execute(
+            """SELECT balance_gp FROM character_wallets
+               WHERE character_id = ? AND vk_user_id = ?""",
+            (int(character_id), int(vk_user_id)),
+        ).fetchone()
+        if wallet:
+            state["gold"] = int(wallet[0])
+    if _table_exists(db, "character_inventory") and "purchased_inventory" not in state:
+        items = db.execute(
+            """SELECT item_name, quantity FROM character_inventory
+               WHERE character_id = ? ORDER BY item_name""",
+            (int(character_id),),
+        ).fetchall()
+        state["purchased_inventory"] = [
+            {"name": str(item[0]), "quantity": int(item[1])} for item in items
+        ]
+    else:
+        state.setdefault("purchased_inventory", [])
+
+    # Legacy pending offers and ledger entries are assigned to the first
+    # campaign that materializes this character state. Later campaigns receive
+    # independent state and do not inherit campaign-specific transactions.
+    if _table_exists(db, "trade_offers"):
+        columns = {item[1] for item in db.execute("PRAGMA table_info(trade_offers)")}
+        if "campaign_id" in columns:
+            db.execute(
+                """UPDATE trade_offers SET campaign_id = ?
+                   WHERE campaign_id IS NULL AND vk_user_id = ? AND character_id = ?""",
+                (str(campaign_id), int(vk_user_id), int(character_id)),
+            )
+    if _table_exists(db, "trade_ledger"):
+        columns = {item[1] for item in db.execute("PRAGMA table_info(trade_ledger)")}
+        if "campaign_id" in columns:
+            db.execute(
+                """UPDATE trade_ledger SET campaign_id = ?
+                   WHERE campaign_id IS NULL AND vk_user_id = ? AND character_id = ?""",
+                (str(campaign_id), int(vk_user_id), int(character_id)),
+            )
+
+    db.execute(
+        """INSERT OR IGNORE INTO campaign_character_states
+           (campaign_id, vk_user_id, character_id, state_json)
+           VALUES (?, ?, ?, ?)""",
+        (
+            str(campaign_id), int(vk_user_id), int(character_id),
+            json.dumps(state, ensure_ascii=False),
+        ),
+    )
+    return state
+
+
+def get_campaign_character_state(peer_id, vk_user_id, character_id):
+    """Return a copy of the active campaign's mutable character state."""
+    with connect() as db:
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        if not campaign_id:
+            return None
+        row = db.execute(
+            """SELECT data FROM characters
+               WHERE id = ? AND vk_user_id = ? AND active = 1""",
+            (int(character_id), int(vk_user_id)),
+        ).fetchone()
+        if not row:
+            return None
+        data = json.loads(row[0])
+        state = _get_campaign_character_state_db(
+            db, campaign_id, vk_user_id, character_id, data
+        )
+        return json.loads(json.dumps(state, ensure_ascii=False))
+
+
+def update_campaign_character_state(peer_id, vk_user_id, character_id, mutate):
+    """Atomically mutate the campaign-owned state, never the source character sheet."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        if not campaign_id:
+            return False, "Для этой беседы ещё не выбрана кампания."
+        row = db.execute(
+            """SELECT data FROM characters
+               WHERE id = ? AND vk_user_id = ? AND active = 1""",
+            (int(character_id), int(vk_user_id)),
+        ).fetchone()
+        if not row:
+            return False, "Персонаж не найден."
+        data = json.loads(row[0])
+        state = _get_campaign_character_state_db(
+            db, campaign_id, vk_user_id, character_id, data
+        )
+        mutate(state)
+        db.execute(
+            """INSERT INTO campaign_character_states
+               (campaign_id, vk_user_id, character_id, state_json, updated_at)
+               VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(campaign_id, character_id) DO UPDATE SET
+                 vk_user_id=excluded.vk_user_id,
+                 state_json=excluded.state_json,
+                 updated_at=CURRENT_TIMESTAMP""",
+            (
+                campaign_id, int(vk_user_id), int(character_id),
+                json.dumps(state, ensure_ascii=False),
+            ),
+        )
+        return True, json.loads(json.dumps(state, ensure_ascii=False))
+
+
+def _overlay_campaign_state(data, state):
+    merged = json.loads(json.dumps(data, ensure_ascii=False))
+    merged["game_state"] = json.loads(json.dumps(state, ensure_ascii=False))
+    if state.get("armor_class") not in (None, ""):
+        merged["armor_class"] = str(state["armor_class"])
+    if state.get("level") not in (None, ""):
+        merged["level"] = state["level"]
+    if state.get("experience") not in (None, ""):
+        merged["experience"] = state["experience"]
+    if isinstance(state.get("spells_known"), list):
+        merged["spells"] = list(state["spells_known"])
+    return merged
+
+
 def update_character_data(vk_user_id, character_id, mutate):
     import json
     with connect() as db:
