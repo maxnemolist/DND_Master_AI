@@ -674,6 +674,7 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
             ).fetchone()
         campaign_characters = []
         available_characters = list_player_characters()
+        assignment_rows = []
         with sqlite3.connect(characters.DB_PATH) as vk_db:
             tables = {
                 row[0] for row in vk_db.execute(
@@ -704,7 +705,7 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                            WHERE a.campaign_id = ? ORDER BY c.name""",
                         (str(campaign_id),),
                     ).fetchall()
-        for owner_id, character_id, character_name, raw_data, raw_state in assignment_rows if 'assignment_rows' in locals() else []:
+        for owner_id, character_id, character_name, raw_data, raw_state in assignment_rows:
             data = _safe_json(raw_data, {})
             state = _safe_json(raw_state, data.get("game_state", {}))
             campaign_characters.append({
@@ -918,8 +919,11 @@ def create_location(campaign_id: str, payload: dict[str, Any]) -> None:
             items_available=[],
             item_descriptions={},
             state_flags={},
+            unlocked_exits=[],
+            generated=True,
             combat_zones=[],
-            triggers=[],
+            combat_triggers={},
+            npc_roles={},
         ))
         db.commit()
 
