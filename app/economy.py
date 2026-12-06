@@ -360,7 +360,8 @@ def purchase(
         db.execute("BEGIN IMMEDIATE")
         offer = db.execute(
             """SELECT * FROM trade_offers
-               WHERE id=? AND vk_user_id=? AND character_id=? AND status='pending'""",
+               WHERE id=? AND vk_user_id=? AND character_id=?
+                 AND campaign_id IS NULL AND status='pending'""",
             (offer_id, vk_user_id, character_id),
         ).fetchone()
         if offer is None:
