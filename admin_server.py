@@ -961,6 +961,10 @@ def assign_character_to_campaign(campaign_id: str, character_id: object) -> dict
             vk_db, str(campaign_id), owner_id, character_id, data
         )
         vk_db.execute(
+            "DELETE FROM campaign_character_exclusions WHERE campaign_id = ? AND vk_user_id = ?",
+            (str(campaign_id), owner_id),
+        )
+        vk_db.execute(
             """INSERT INTO campaign_active_characters
                (campaign_id, vk_user_id, character_id)
                VALUES (?, ?, ?)
@@ -998,11 +1002,21 @@ def unassign_character_from_campaign(campaign_id: str, character_id: object) -> 
             raise ValueError("Активная кампания не найдена.")
     with sqlite3.connect(characters.DB_PATH) as vk_db:
         characters._campaign_state_tables(vk_db)
+        owner = vk_db.execute(
+            "SELECT vk_user_id FROM characters WHERE id = ?",
+            (character_id,),
+        ).fetchone()
         vk_db.execute(
             """DELETE FROM campaign_active_characters
                WHERE campaign_id = ? AND character_id = ?""",
             (str(campaign_id), character_id),
         )
+        if owner:
+            vk_db.execute(
+                """INSERT OR REPLACE INTO campaign_character_exclusions
+                   (campaign_id, vk_user_id) VALUES (?, ?)""",
+                (str(campaign_id), int(owner[0])),
+            )
 
 
 def create_location(campaign_id: str, payload: dict[str, Any]) -> None:
