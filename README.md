@@ -32,19 +32,13 @@ python -m pip install -r requirements.txt
 
 Keep your existing \`.env\`, \`campaign.db\`, \`data/realmai.db\` and \`data/ai_provider.json\`. Do not replace \`.env\` with \`.env.example\`. API keys and VK tokens are local secrets and are excluded from Git.
 
-Start the web control panel in one terminal:
+Start both the web control panel and VK bot from one terminal:
 
 \`\`\`bash
-python admin_server.py
+python run.py
 \`\`\`
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The panel binds to localhost only; it is intended for use on the same computer, not as an internet-facing service.
-
-Start the VK bot in a second terminal:
-
-\`\`\`bash
-python main.py
-\`\`\`
+The launcher starts the local web panel and VK Long Poll bot together. Open [http://127.0.0.1:8765](http://127.0.0.1:8765). Press \`Ctrl+C\` once to stop both processes. For separate debugging, the old commands remain available: \`python admin_server.py\` and \`python main.py\`.
 
 The AI provider/model selection is read for each model request, so changing it in the panel does not require restarting the VK bot. Database edits and a newly imported campaign are read into the bot's in-memory game sessions when those sessions are created; restart the VK bot after importing a campaign or editing NPC stats to ensure all active sessions reload the changes.
 
@@ -103,7 +97,7 @@ The web panel is a configuration and campaign-preparation tool; the VK bot remai
 - **AI provider** — select Ollama, VEGA or a future OpenAI-compatible endpoint, load the available model list, save an API key locally and run a test prompt.
 - **Campaigns and NPCs** — browse RealmAI campaigns, locations and NPCs/enemies; manually adjust AC, HP, ability scores, disposition, description and personality.
 - **Player characters** — edit imported VK character identity, class, level, HP, AC and ability scores in the existing \`campaign.db\`.
-- **Character sheets** — open a Dice20-inspired browser sheet with HP, AC, initiative, speed, ability scores, attacks, saving throws, proficiencies, features, inventory, coins, resources, companions, level history and biography. Upload a Dice20 v1 `.json` export into the selected existing VK character; the import keeps the VK owner and PDF fields, stores the original export in `campaign.db`, and maps runtime counters and equipment into the sheet. Spells and optional sections appear only when present in the export. This is a local GM panel feature, not a public player link.
+- **Character sheets** — open a Dice20-inspired browser sheet with HP, AC, initiative, speed, ability scores, attacks, saving throws, proficiencies, features, inventory, coins, resources, companions, level history and biography. Upload a JPG, PNG or WebP portrait (up to 8 MB); the panel validates and converts it to a 1024 px WebP thumbnail stored locally in `data/character_portraits/`. Upload a Dice20 v1 `.json` export into the selected existing VK character; the import keeps the VK owner and PDF fields, stores the original export in `campaign.db`, and maps runtime counters and equipment into the sheet. Spells and optional sections appear only when present in the export. This is a local GM panel feature, not a public player link.
 - **Character archive** — archive a player character from the VK bot using `/персонаж удалить`, then choose an ID and confirm with `/персонаж подтвердить удаление` (or cancel with `/персонаж отмена удаления`). The local admin sheet has a separate **В архив** action that requires the exact character name. Archiving hides the character from active lists and clears its active selection, while retaining the complete record in `character_archive`.
 - **Adventure import** — upload PDF, DOCX, TXT or Markdown, ask the selected model to extract a campaign draft, inspect extracted NPC stats and warnings, then import locations and NPCs into \`data/realmai.db\`. An optional VK \`peer_id\` binds the imported campaign to the conversation.
 

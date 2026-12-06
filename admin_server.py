@@ -24,6 +24,7 @@ from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
 import httpx
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ai.client import AIClient
 from ai.provider_config import (
@@ -46,7 +47,10 @@ from world.npc import NPC, NPCDisposition
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 ADVENTURES_DIR = DATA_DIR / "adventures"
+PORTRAITS_DIR = DATA_DIR / "character_portraits"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_PORTRAIT_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_PORTRAIT_PIXELS = 40_000_000
 MAX_ADVENTURE_TEXT_CHARS = 55_000
 DEFAULT_PORT = 8765
 logger = logging.getLogger("dnd_admin")
@@ -99,6 +103,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 .sheet-head{display:flex;gap:14px;align-items:center;margin-bottom:16px}
 .sheet-avatar{width:66px;height:66px;flex:0 0 66px;border-radius:50%;overflow:hidden;display:grid;place-items:center;background:radial-gradient(circle at 35% 25%,#795b48,#342b2b 60%,#171c23);border:2px solid #9a6d53;color:#ffe0c8;font-size:27px;font-weight:800}
 .sheet-avatar img{width:100%;height:100%;object-fit:cover}
+.portrait-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}.portrait-upload{display:inline-flex;align-items:center;gap:6px;border:1px solid #485564;border-radius:8px;padding:6px 10px;color:#dce5ed;background:#202a33;cursor:pointer;font-size:12px}.portrait-upload input{display:none}.portrait-remove{font-size:12px;padding:6px 10px}
 .sheet-identity{min-width:0;flex:1}
 .sheet-identity h2{font-size:22px;margin:0 0 2px;letter-spacing:.01em}
 .sheet-identity .subline{color:#a7b2bd;font-size:13px}
@@ -316,7 +321,7 @@ function renderCharacterSheet(c){
  const conditions=(c.conditions||[]).map(x=>'<span class="sheet-state">'+escapeHtml(x)+'</span>').join('');
  $('character-editor').innerHTML=
   '<div class="sheet-shell">'+
-   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
+   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div><div class="portrait-actions"><label class="portrait-upload">📷 Загрузить фото<input id="portrait-file" type="file" accept="image/jpeg,image/png,image/webp"></label>'+(c.portrait_url?'<button class="btn portrait-remove" id="remove-portrait">Убрать фото</button>':'')+'<span class="muted small">JPG, PNG или WebP · до 8 МБ</span></div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
    '<div class="sheet-hero">'+
     '<div class="sheet-hp"><div class="sheet-hp-top"><div><div class="sheet-hp-value">'+hp+' <small>/ '+(maxHp||'—')+' HP</small></div><div class="sheet-hp-state">'+(maxHp?(hp===maxHp?'Полное здоровье':hp<=0?'Без сознания':'Текущее состояние'):'Максимум HP не распознан')+'</div></div><span class="sheet-chip">♥ Хиты</span></div><div class="sheet-hp-track"><div class="sheet-hp-fill" style="width:'+percent+'%"></div></div></div>'+
     '<div class="sheet-metric"><span>Класс защиты</span><strong>'+displayValue(c.ac)+'</strong></div>'+
@@ -342,6 +347,27 @@ function renderCharacterSheet(c){
    renderSheetSection();
   });
  });
+ const portraitInput=$('portrait-file');
+ portraitInput.onchange=async()=>{
+  const file=portraitInput.files&&portraitInput.files[0];if(!file)return;
+  if(file.size>8*1024*1024){status('character-status','Файл больше 8 МБ. Выбери изображение меньшего размера.','error');portraitInput.value='';return;}
+  const form=new FormData();form.append('file',file,file.name);portraitInput.disabled=true;
+  try{
+   await api('/api/characters/'+c.id+'/portrait',{method:'POST',body:form});
+   const fresh=await api('/api/characters/'+c.id);selectedCharacterData=fresh.character;renderCharacterSheet(selectedCharacterData);
+   status('character-status','Портрет персонажа сохранён.','ok');
+  }catch(e){status('character-status',e.message,'error');portraitInput.disabled=false;portraitInput.value='';}
+ };
+ const removePortrait=$('remove-portrait');
+ if(removePortrait)removePortrait.onclick=async()=>{
+  if(!confirm('Убрать загруженный портрет персонажа?'))return;
+  removePortrait.disabled=true;
+  try{
+   await api('/api/characters/'+c.id+'/portrait/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+   const fresh=await api('/api/characters/'+c.id);selectedCharacterData=fresh.character;renderCharacterSheet(selectedCharacterData);
+   status('character-status','Портрет удалён.','ok');
+  }catch(e){status('character-status',e.message,'error');removePortrait.disabled=false;}
+ };
  $('archive-character').onclick=async()=>{
   if(!confirm('Переместить персонажа «'+c.name+'» в архив?'))return;
   const typed=prompt('Для подтверждения введи точное имя персонажа: '+c.name);
@@ -1066,7 +1092,10 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
     max_hp = number(state.get("max_hp"), number(data.get("max_hp"), 0))
     portrait = first_value(data.get("portrait_url"), data.get("avatar_url"), data.get("image_url"))
     portrait_url = str(portrait).strip() if isinstance(portrait, str) else ""
-    if not portrait_url.startswith(("https://", "http://")):
+    local_portrait = PORTRAITS_DIR / f"{cid}.webp"
+    if local_portrait.is_file():
+        portrait_url = f"/portraits/{cid}"
+    elif not portrait_url.startswith(("https://", "http://")):
         portrait_url = ""
 
     return {
@@ -1923,6 +1952,95 @@ def update_player_character(character_id: int, payload: dict[str, Any]) -> None:
         db.commit()
 
 
+def _portrait_path(character_id: int) -> Path:
+    if character_id < 1:
+        raise ValueError("Неверный ID персонажа.")
+    return PORTRAITS_DIR / f"{character_id}.webp"
+
+
+def save_character_portrait(character_id: int, raw: bytes) -> dict[str, Any]:
+    """Validate, normalize and persist a character portrait as a bounded WebP."""
+    if not raw:
+        raise ValueError("Файл изображения пуст.")
+    if len(raw) > MAX_PORTRAIT_UPLOAD_BYTES:
+        raise ValueError("Изображение слишком большое (максимум 8 МБ).")
+    if get_player_character_detail(character_id) is None:
+        raise ValueError("Персонаж не найден или архивирован.")
+    try:
+        with Image.open(BytesIO(raw)) as source:
+            if source.format not in {"JPEG", "PNG", "WEBP"}:
+                raise ValueError("Поддерживаются только изображения JPG, PNG и WebP.")
+            width, height = source.size
+            if width < 1 or height < 1 or width * height > MAX_PORTRAIT_PIXELS:
+                raise ValueError("Слишком большое разрешение изображения.")
+            source.verify()
+        with Image.open(BytesIO(raw)) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+            PORTRAITS_DIR.mkdir(parents=True, exist_ok=True)
+            destination = _portrait_path(character_id)
+            temporary = destination.with_suffix(".tmp")
+            image.save(temporary, format="WEBP", quality=86, method=6)
+            temporary.replace(destination)
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Изображение имеет опасно большое разрешение.") from exc
+    except UnidentifiedImageError as exc:
+        raise ValueError("Файл не распознан как изображение.") from exc
+    except OSError as exc:
+        raise ValueError("Не удалось прочитать изображение. Проверь файл.") from exc
+
+    with sqlite3.connect(characters.DB_PATH) as db:
+        row = db.execute(
+            "SELECT data FROM characters WHERE id=? AND active=1", (character_id,)
+        ).fetchone()
+        if row is None:
+            _portrait_path(character_id).unlink(missing_ok=True)
+            raise ValueError("Персонаж не найден или архивирован.")
+        try:
+            data = json.loads(row[0])
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Данные персонажа повреждены.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Данные персонажа имеют неверный формат.")
+        data["portrait_url"] = f"/portraits/{character_id}"
+        db.execute(
+            "UPDATE characters SET data=? WHERE id=?",
+            (json.dumps(data, ensure_ascii=False), character_id),
+        )
+        db.commit()
+    return {"ok": True, "portrait_url": f"/portraits/{character_id}"}
+
+
+def remove_character_portrait(character_id: int) -> None:
+    with sqlite3.connect(characters.DB_PATH) as db:
+        row = db.execute(
+            "SELECT data FROM characters WHERE id=? AND active=1", (character_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("Персонаж не найден или архивирован.")
+        try:
+            data = json.loads(row[0])
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Данные персонажа повреждены.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Данные персонажа имеют неверный формат.")
+        if str(data.get("portrait_url") or "").startswith("/portraits/"):
+            data.pop("portrait_url", None)
+            db.execute(
+                "UPDATE characters SET data=? WHERE id=?",
+                (json.dumps(data, ensure_ascii=False), character_id),
+            )
+            db.commit()
+    _portrait_path(character_id).unlink(missing_ok=True)
+
+
+def read_character_portrait(character_id: int) -> bytes | None:
+    path = _portrait_path(character_id)
+    if not path.is_file():
+        return None
+    return path.read_bytes()
+
+
 def _extract_docx_text(raw: bytes) -> str:
     with zipfile.ZipFile(BytesIO(raw)) as archive:
         xml = archive.read("word/document.xml")
@@ -2358,6 +2476,13 @@ class AdminHandler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 self._send(200, HTML_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            elif re.fullmatch(r"/portraits/\d+", path):
+                character_id = _int_value(path.rsplit("/", 1)[-1], "ID персонажа", 1, 2_147_483_647)
+                portrait = read_character_portrait(character_id)
+                if portrait is None:
+                    self._json(404, {"error": "Портрет не найден."})
+                else:
+                    self._send(200, portrait, "image/webp")
             elif path == "/api/config":
                 settings = load_provider_settings()
                 provider = settings["provider"]
@@ -2496,6 +2621,14 @@ class AdminHandler(BaseHTTPRequestHandler):
                 npc_id = _int_value(path.rsplit("/", 1)[-1], "ID NPC", 1, 2_147_483_647)
                 update_npc(npc_id, self._read_json())
                 self._json(200, {"ok": True})
+            elif re.fullmatch(r"/api/characters/\d+/portrait", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                raw = self._read_portrait_upload()
+                self._json(200, save_character_portrait(character_id, raw))
+            elif re.fullmatch(r"/api/characters/\d+/portrait/remove", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                remove_character_portrait(character_id)
+                self._json(200, {"ok": True})
             elif re.fullmatch(r"/api/characters/\d+/archive", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 payload = self._read_json()
@@ -2549,6 +2682,35 @@ class AdminHandler(BaseHTTPRequestHandler):
             logger.exception("Admin POST failed: %s", path)
             self._json(500, {"error": "Внутренняя ошибка панели. Подробности записаны в лог."})
 
+
+    def _read_portrait_upload(self) -> bytes:
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type.lower():
+            raise ValueError("Ожидался файл изображения в multipart/form-data.")
+        length = _int_value(
+            self.headers.get("Content-Length", "0"),
+            "Размер изображения", 1, MAX_PORTRAIT_UPLOAD_BYTES + 64_000,
+        )
+        body = self.rfile.read(length)
+        envelope = (
+            f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+            + body
+        )
+        message = BytesParser(policy=default).parsebytes(envelope)
+        file_part = next(
+            (part for part in message.iter_parts()
+             if part.get_content_disposition() == "form-data"
+             and part.get_param("name", header="content-disposition") == "file"),
+            None,
+        )
+        if file_part is None:
+            raise ValueError("В запросе не найден файл изображения.")
+        raw = file_part.get_payload(decode=True) or b""
+        if not raw:
+            raise ValueError("Файл изображения пуст.")
+        if len(raw) > MAX_PORTRAIT_UPLOAD_BYTES:
+            raise ValueError("Изображение слишком большое (максимум 8 МБ).")
+        return raw
 
     def _read_dice20_json_upload(self) -> dict[str, Any]:
         content_type = self.headers.get("Content-Type", "")
