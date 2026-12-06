@@ -64,6 +64,10 @@ Examples:
 - "j'escalade le mur" → Improvise (declared action)
 - "How do I open this door?" → Question
 - "Père Aldric, comment sceller la faille ?" → Talk (question addressed to an NPC)
+- «Староста, что происходит?» → Talk (вопрос прямо обращён к присутствующему NPC)
+- «Староста, могу ли я чем-то помочь?» → Talk (предложение помощи NPC, не вопрос к игровому движку)
+- «Я хочу поговорить со старостой» → Talk (намерение начать разговор; выбери точное имя NPC из Scene context)
+- «Что случилось у северных ворот?» → Question, если игрок не обращается к конкретному NPC
 
 ## Multi-intentions (actions enchaînées)
 
