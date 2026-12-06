@@ -945,6 +945,12 @@ def handle_help_command(user_id, peer_id, text):
         "/персонаж кз 15 — исправить класс защиты активного персонажа",
         "/факт список — журнал подтверждённых фактов мира",
         "",
+        "КАМПАНИИ:",
+        "/кампания — текущая кампания и список доступных",
+        "/кампания выбрать НОМЕР — выбрать кампанию (только администратор беседы)",
+        "/кампания подтвердить — подтвердить переключение",
+        "/кампания отмена — отменить выбор",
+        "",
         "КУБИКИ:",
         "/бросок 12 — результат проверки, назначенной ботом-мастером",
         "Кнопка «🎲 Автобросок d20» — цифровой вариант проверки навыка",
@@ -1018,6 +1024,247 @@ def handle_session_command(user_id, peer_id, text):
         send_message(peer_id, ending + "⚪ Игровая сессия завершена. История и состояние кампании сохранены.")
         return
     send_message(peer_id, "Формат: /сессия статус, /сессия начать или /сессия завершить.")
+
+
+
+
+# Pending campaign switches are short-lived and scoped to both the VK peer and
+# the administrator who initiated them. A second person cannot confirm them.
+_pending_campaign_switches = {}
+_CAMPAIGN_SWITCH_TTL = 300
+_VK_GROUP_CHAT_PEER_MIN = 2_000_000_000
+
+
+def is_vk_conversation_admin(peer_id, user_id):
+    """Allow VK conversation admins/owners to switch campaigns.
+
+    VK_CAMPAIGN_ADMIN_IDS is an optional emergency allowlist for installations
+    where the community token cannot read conversation-member roles.
+    """
+    try:
+        allowlist = {
+            int(value.strip())
+            for value in (os.getenv("VK_CAMPAIGN_ADMIN_IDS") or "").split(",")
+            if value.strip().isdigit()
+        }
+    except (TypeError, ValueError):
+        allowlist = set()
+
+    try:
+        actor_id = int(user_id)
+        conversation_id = int(peer_id)
+    except (TypeError, ValueError):
+        return False
+
+    if actor_id in allowlist:
+        return True
+    if conversation_id < _VK_GROUP_CHAT_PEER_MIN:
+        return False
+
+    try:
+        response = vk_api(
+            "messages.getConversationMembers",
+            peer_id=conversation_id,
+            group_id=GROUP_ID,
+        )
+    except Exception as error:
+        print(f"Не удалось проверить администратора VK-беседы {conversation_id}: {error}")
+        return False
+
+    items = response.get("items", []) if isinstance(response, dict) else []
+    for member in items if isinstance(items, list) else []:
+        if not isinstance(member, dict):
+            continue
+        try:
+            member_id = int(member.get("member_id", member.get("id", 0)))
+        except (TypeError, ValueError):
+            continue
+        if member_id == actor_id:
+            return bool(
+                member.get("is_admin")
+                or member.get("is_owner")
+                or member.get("is_creator")
+            )
+    return False
+
+
+def handle_campaign_command(user_id, peer_id, text):
+    """List and safely switch the campaign bound to the current VK conversation."""
+    try:
+        conversation_id = int(peer_id)
+    except (TypeError, ValueError):
+        send_message(peer_id, "Не удалось определить текущую беседу VK.")
+        return
+
+    if conversation_id < _VK_GROUP_CHAT_PEER_MIN:
+        send_message(
+            peer_id,
+            "Управление кампаниями доступно в групповой беседе VK, а не в личных сообщениях."
+        )
+        return
+
+    parts = str(text or "").strip().split(maxsplit=2)
+    subcommand = parts[1].casefold() if len(parts) > 1 else "список"
+    argument = parts[2].strip() if len(parts) > 2 else ""
+
+    if subcommand in {"отмена", "нет"}:
+        pending = _pending_campaign_switches.get(conversation_id)
+        if pending and pending["user_id"] == int(user_id):
+            _pending_campaign_switches.pop(conversation_id, None)
+            send_message(peer_id, "Переключение кампании отменено.")
+        else:
+            send_message(peer_id, "У тебя нет ожидающего переключения кампании.")
+        return
+
+    if subcommand in {"выбрать", "подтвердить", "да"}:
+        if not is_vk_conversation_admin(conversation_id, user_id):
+            send_message(
+                peer_id,
+                "Переключать кампанию может только администратор или создатель этой беседы VK."
+            )
+            return
+
+    try:
+        import admin_server
+        campaigns = admin_server.list_campaigns()
+    except Exception as error:
+        print(f"Не удалось получить список кампаний для VK: {error}")
+        send_message(peer_id, "Не удалось загрузить кампании. Проверь базу данных и журнал ошибок.")
+        return
+
+    active_campaigns = [
+        item for item in campaigns
+        if isinstance(item, dict) and item.get("status", "active") != "archived"
+    ]
+    current = next(
+        (item for item in active_campaigns if item.get("vk_peer_id") == conversation_id),
+        None,
+    )
+
+    if subcommand in {"список", "статус", "помощь", "help"}:
+        lines = ["📚 КАМПАНИИ ЭТОЙ БЕСЕДЫ"]
+        if current:
+            lines.append(f"Текущая кампания: «{current['name']}».")
+        else:
+            lines.append("К этой беседе пока не привязана кампания.")
+        if not active_campaigns:
+            lines.append("Нет доступных активных кампаний.")
+        else:
+            lines.append("")
+            lines.append("Доступные кампании:")
+            for index, campaign in enumerate(active_campaigns, 1):
+                location = campaign.get("current_location") or "стартовая локация не задана"
+                lines.append(
+                    f"{index}. {campaign.get('name', 'Без названия')} — "
+                    f"{campaign.get('location_count', 0)} локац., "
+                    f"{campaign.get('npc_count', 0)} NPC; {location}"
+                )
+        lines.extend([
+            "",
+            "Выбор: /кампания выбрать НОМЕР",
+            "После этого бот попросит подтверждение.",
+        ])
+        send_message(peer_id, "\n".join(lines))
+        return
+
+    if subcommand == "выбрать":
+        if not argument:
+            send_message(peer_id, "Формат: /кампания выбрать НОМЕР. Сначала посмотри /кампания.")
+            return
+        if not active_campaigns:
+            send_message(peer_id, "Нет активных кампаний, которые можно подключить.")
+            return
+        index = parse_bounded_int(argument, 1, len(active_campaigns))
+        if index is None:
+            send_message(peer_id, f"Укажи номер кампании от 1 до {len(active_campaigns)}.")
+            return
+        selected = active_campaigns[index - 1]
+        bound_peer = selected.get("vk_peer_id")
+        if bound_peer is not None and int(bound_peer) != conversation_id:
+            send_message(
+                peer_id,
+                f"Кампания «{selected['name']}» уже подключена к другой беседе "
+                f"(peer_id {bound_peer}). Я не буду переносить её автоматически."
+            )
+            return
+        if current and current.get("id") == selected.get("id"):
+            send_message(peer_id, f"Кампания «{selected['name']}» уже активна в этой беседе.")
+            return
+        _pending_campaign_switches[conversation_id] = {
+            "user_id": int(user_id),
+            "campaign_id": str(selected["id"]),
+            "campaign_name": str(selected.get("name") or "Без названия"),
+            "created_at": time.monotonic(),
+        }
+        send_message(
+            peer_id,
+            f"Подключить к этой беседе кампанию «{selected.get('name', 'Без названия')}»?\n"
+            "История и данные других кампаний сохранятся отдельно.\n\n"
+            "Подтвердить: /кампания подтвердить\n"
+            "Отменить: /кампания отмена"
+        )
+        return
+
+    if subcommand in {"подтвердить", "да"}:
+        pending = _pending_campaign_switches.get(conversation_id)
+        if not pending or pending["user_id"] != int(user_id):
+            send_message(peer_id, "Нет ожидающего выбора кампании от тебя. Начни с /кампания выбрать НОМЕР.")
+            return
+        if time.monotonic() - pending["created_at"] > _CAMPAIGN_SWITCH_TTL:
+            _pending_campaign_switches.pop(conversation_id, None)
+            send_message(peer_id, "Время подтверждения истекло. Выбери кампанию заново командой /кампания.")
+            return
+
+        selected = next(
+            (item for item in active_campaigns if str(item.get("id")) == pending["campaign_id"]),
+            None,
+        )
+        if selected is None:
+            _pending_campaign_switches.pop(conversation_id, None)
+            send_message(peer_id, "Выбранная кампания больше недоступна. Обнови список командой /кампания.")
+            return
+        bound_peer = selected.get("vk_peer_id")
+        if bound_peer is not None and int(bound_peer) != conversation_id:
+            _pending_campaign_switches.pop(conversation_id, None)
+            send_message(
+                peer_id,
+                "Эта кампания уже подключена к другой беседе. Перенос не выполнен."
+            )
+            return
+
+        try:
+            result = admin_server.bind_campaign_to_peer(
+                pending["campaign_id"], conversation_id
+            )
+        except Exception as error:
+            print(f"Ошибка привязки кампании {pending['campaign_id']} к VK peer {conversation_id}: {error}")
+            send_message(peer_id, f"Не удалось переключить кампанию: {error}")
+            return
+
+        _pending_campaign_switches.pop(conversation_id, None)
+        if result.get("context_reset"):
+            send_message(
+                peer_id,
+                f"✅ Кампания «{result.get('campaign_name', pending['campaign_name'])}» подключена.\n"
+                "Контекст этой беседы переключён на выбранное приключение. "
+                "Данные прежней кампании сохранены отдельно.\n\n"
+                "Теперь можно продолжать игру через /мастер."
+            )
+        else:
+            send_message(
+                peer_id,
+                f"Кампания «{result.get('campaign_name', pending['campaign_name'])}» уже была подключена к этой беседе."
+            )
+        return
+
+    send_message(
+        peer_id,
+        "Команды кампаний:\n"
+        "/кампания — текущая кампания и список доступных\n"
+        "/кампания выбрать НОМЕР — выбрать кампанию\n"
+        "/кампания подтвердить — подтвердить переключение\n"
+        "/кампания отмена — отменить выбор"
+    )
 
 
 def handle_battle_command(user_id, peer_id, text):
@@ -2139,6 +2386,10 @@ def main():
 
                 if lower in {"/помощь", "!помощь", "/help", "!help"}:
                     handle_help_command(user_id, peer_id, text)
+                    continue
+
+                if lower.startswith(("/кампания", "!кампания")):
+                    handle_campaign_command(user_id, peer_id, text)
                     continue
 
                 if lower.startswith(("/сессия", "!сессия")):
