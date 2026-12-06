@@ -334,10 +334,14 @@ def clear_pending_for_peer(peer_id: int) -> None:
 
 
 def _clear_pending(peer_id: int) -> None:
-    # Campaign switching can happen before the first combat has initialized storage.
-    init_combat_storage()
+    # A peer can be rebound before combat storage has ever been initialized.
     with _db() as db:
-        db.execute(f"DELETE FROM {_PENDING_TABLE} WHERE peer_id=?", (int(peer_id),))
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (_PENDING_TABLE,),
+        ).fetchone()
+        if exists:
+            db.execute(f"DELETE FROM {_PENDING_TABLE} WHERE peer_id=?", (int(peer_id),))
 
 
 def _number(value: Any, label: str, minimum: int, maximum: int) -> int:
@@ -832,7 +836,7 @@ def _sync_player_hp(peer_id: int, session) -> None:
     for member in party.get_party(peer_id):
         legacy_by_name.setdefault(member["name"].casefold(), []).append(member)
 
-    campaign_id = str(session.campaign.id)
+    campaign_id = str(getattr(getattr(session, "campaign", None), "id", "") or "")
     for combatant in state.combatants:
         if combatant.side != CombatSide.PLAYER:
             continue
