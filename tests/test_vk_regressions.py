@@ -29,7 +29,39 @@ from main import (
     handle_digital_roll_command,
     make_navigation_keyboard,
     menu_command_from_message,
+    find_photo_attachment,
 )
+
+
+class VKCharacterPhotoAttachmentTests(unittest.TestCase):
+    def test_selects_largest_available_photo_size(self):
+        message = {"attachments": [{
+            "type": "photo",
+            "photo": {"sizes": [
+                {"width": 320, "height": 240, "url": "https://vk.example/small.jpg"},
+                {"width": 1280, "height": 960, "url": "https://vk.example/large.jpg"},
+                {"width": 800, "height": 600, "url": "https://vk.example/medium.jpg"},
+            ]},
+        }]}
+        self.assertEqual(
+            find_photo_attachment(message),
+            "https://vk.example/large.jpg",
+        )
+
+    def test_supports_legacy_vk_photo_url_fields(self):
+        message = {"attachments": [{
+            "type": "photo",
+            "photo": {"orig_photo": {"url": "https://vk.example/original.jpg"}},
+        }]}
+        self.assertEqual(
+            find_photo_attachment(message),
+            "https://vk.example/original.jpg",
+        )
+
+    def test_ignores_non_photo_attachments(self):
+        self.assertIsNone(find_photo_attachment({
+            "attachments": [{"type": "doc", "doc": {"url": "https://vk.example/file.pdf"}}]
+        }))
 
 
 class RussianMovementIntentTests(unittest.TestCase):
