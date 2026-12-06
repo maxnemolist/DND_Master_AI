@@ -352,3 +352,18 @@ def from_realmai_character_row(row: Any) -> UnifiedCharacterState:
             "spellcaster": spellcaster,
         },
     )
+
+
+
+def load_vk_character_state(
+    vk_user_id: int | str,
+    character_id: int | str,
+) -> UnifiedCharacterState | None:
+    """Load one owned VK character through the legacy repository, read-only."""
+    from app import characters as legacy_characters
+
+    row = legacy_characters.get_character(vk_user_id, character_id)
+    if row is None:
+        return None
+    # get_character returns (id, name, data); the data JSON remains untouched.
+    return from_vk_character_data(row[0], row[2], owner_id=vk_user_id)
