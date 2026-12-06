@@ -220,7 +220,12 @@ def build_npc_combatant(npc: NPC) -> Combatant:
         side=CombatSide.ENEMY,
         character=char,
         inventory=inv,
-        stat_block=npc.stat_block,
+        # Combat mutates stat blocks (uses, phase transitions and buffs).
+        # Isolate encounter state from the persistent world NPC record.
+        stat_block=(
+            npc.stat_block.model_copy(deep=True)
+            if npc.stat_block is not None else None
+        ),
     )
 
 
