@@ -20,6 +20,8 @@ class CampaignRow(Base):
     current_location: Mapped[str | None] = mapped_column(String, nullable=True)
     interaction_count: Mapped[int] = mapped_column(default=0)
     combat_state_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="active")
+    archived_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 
 class NPCRow(Base):
