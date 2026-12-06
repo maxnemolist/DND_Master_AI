@@ -139,13 +139,13 @@ class CampaignManagerTests(unittest.TestCase):
         if node is None:
             self.skipTest("Node.js is not installed in this test environment")
         source = Path(admin_server.__file__).read_text(encoding="utf-8")
-        page = re.search(r'HTML_PAGE\\s*=\\s*r"""(.*?)"""', source, re.S)
+        page = re.search(r'HTML_PAGE\s*=\s*r"""(.*?)"""', source, re.S)
         self.assertIsNotNone(page)
         scripts = re.findall(r"<script[^>]*>(.*?)</script>", page.group(1), re.S)
         self.assertTrue(scripts)
         with tempfile.TemporaryDirectory() as folder:
             script_path = Path(folder) / "admin-panel.js"
-            script_path.write_text("\\n".join(scripts), encoding="utf-8")
+            script_path.write_text("\n".join(scripts), encoding="utf-8")
             result = subprocess.run(
                 [node, "--check", str(script_path)],
                 capture_output=True,
