@@ -84,14 +84,14 @@ class CampaignCharacterStateTests(unittest.TestCase):
                 "max_hp": 24,
                 "temporary_hp": 3,
                 "gold": 12,
-                "experience": 1200,
-                "level": 4,
                 "spell_slots": [3, 2, 0],
                 "used_slots": [1, 0, 0],
             }),
         )
         self.assertTrue(ok)
         self.assertEqual(state_a["current_hp"], 7)
+        self.assertTrue(characters.adjust_experience(100, 1, 300, peer_id=9001)[0])
+        self.assertTrue(characters.set_character_level(100, 1, 4, peer_id=9001)[0])
         self.assertTrue(characters.set_armor_class(100, 1, 18, peer_id=9001)[0])
         self.assertTrue(characters.change_inventory(100, 1, "Ключ", peer_id=9001)[0])
         self.assertTrue(economy.adjust_balance(100, 1, 5, peer_id=9001)[0])
