@@ -334,6 +334,8 @@ def clear_pending_for_peer(peer_id: int) -> None:
 
 
 def _clear_pending(peer_id: int) -> None:
+    # Campaign switching can happen before the first combat has initialized storage.
+    init_combat_storage()
     with _db() as db:
         db.execute(f"DELETE FROM {_PENDING_TABLE} WHERE peer_id=?", (int(peer_id),))
 
