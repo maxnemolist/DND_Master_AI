@@ -376,7 +376,7 @@ def parse_bounded_int(value, minimum=0, maximum=2_147_483_647):
 
 def detect_required_check(user_id, peer_id, player_message):
     """Detect Russian skill or saving-throw actions before the AI narrator."""
-    active = characters.get_active_character(user_id)
+    active = characters.get_active_character(user_id, peer_id=peer_id)
     character_id = active["id"] if active else None
 
     save_key = _saving_throw_key_from_text(player_message, require_marker=True)
@@ -496,7 +496,7 @@ def handle_roll_command(user_id, peer_id, text):
             send_message(peer_id, "Не удалось обработать боевой бросок. Проверь очередь хода и повтори команду.")
         return
 
-    active = characters.get_active_character(user_id)
+    active = characters.get_active_character(user_id, peer_id=peer_id)
 
     if not active:
         send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID")
@@ -593,7 +593,7 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
     """Roll digitally only after the player explicitly presses the fallback button."""
     if kind == "skill":
         pending = get_pending_check(user_id, peer_id)
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
         if not pending or not active:
             send_message(peer_id, "Нет ожидающей проверки для цифрового броска. Начни действие заново.")
             return
@@ -1311,7 +1311,7 @@ def ask_master(peer_id, user_id, player_message):
         context.append(f"{speaker}: {content[:700]}")
     context.append(f"Игрок: {player_message}")
 
-    active = characters.get_active_character(user_id)
+    active = characters.get_active_character(user_id, peer_id=peer_id)
     character_context = "\n\n" + party_context
 
     if active:
@@ -1419,9 +1419,9 @@ def find_photo_attachment(message):
 def handle_character_photo(user_id, peer_id, message, character_id=None):
     """Download a VK photo and save it as the explicitly selected portrait target."""
     if character_id is None:
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
     else:
-        row = characters.get_character(user_id, int(character_id))
+        row = characters.get_character(user_id, int(character_id), peer_id=peer_id)
         active = {"id": row[0], "name": row[1]} if row else None
     if not active:
         send_message(
@@ -1756,7 +1756,7 @@ def handle_character_command(user_id, peer_id, text):
         if not items:
             send_message(peer_id, "У тебя пока нет сохранённых персонажей. Отправь PDF-лист в чат.")
         else:
-            active = characters.get_active_character(user_id)
+            active = characters.get_active_character(user_id, peer_id=peer_id)
             active_id = active["id"] if active else None
             lines = ["Твои персонажи:"]
             lines.extend(
@@ -1770,10 +1770,10 @@ def handle_character_command(user_id, peer_id, text):
     if command == "карточка":
         if len(parts) >= 3:
             character_id = parse_bounded_int(parts[2], 1)
-            row = characters.get_character(user_id, character_id) if character_id is not None else None
+            row = characters.get_character(user_id, character_id, peer_id=peer_id) if character_id is not None else None
         else:
-            active = characters.get_active_character(user_id)
-            row = characters.get_character(user_id, active["id"]) if active else None
+            active = characters.get_active_character(user_id, peer_id=peer_id)
+            row = characters.get_character(user_id, active["id"], peer_id=peer_id) if active else None
 
         if not row:
             send_message(peer_id, "Персонаж не найден. Сначала выбери персонажа командой /персонаж выбрать ID.")
@@ -1790,28 +1790,28 @@ def handle_character_command(user_id, peer_id, text):
             send_message(peer_id, "Укажи корректный ID персонажа: /персонаж выбрать 1")
             return
 
-        if characters.select_character(user_id, character_id):
-            row = characters.get_character(user_id, character_id)
+        if characters.select_character(user_id, character_id, peer_id=peer_id):
+            row = characters.get_character(user_id, character_id, peer_id=peer_id)
             send_message(peer_id, f"🎲 Теперь ты играешь за персонажа «{row[1]}».")
         else:
             send_message(peer_id, "Персонаж не найден или не принадлежит тебе.")
         return
 
     if command == "состояние":
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
         if not active:
             send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID")
             return
         from app import economy
         state_text = characters.format_game_state(active)
-        balance = economy.get_or_migrate_balance(user_id, active["id"])
+        balance = economy.get_or_migrate_balance(user_id, active["id"], peer_id=peer_id)
         balance_text = f"{balance} зм." if balance is not None else "не задано"
         state_text = re.sub(
             r"(?m)^💰 Золото:.*$",
             f"💰 Золото: {balance_text}",
             state_text,
         )
-        purchased_items = economy.inventory(user_id, active["id"])
+        purchased_items = economy.inventory(user_id, active["id"], peer_id=peer_id)
         if purchased_items:
             state_text += "\n\n🛍 Купленные предметы:\n" + "\n".join(
                 f"- {name} × {quantity}" for name, quantity in purchased_items
@@ -1820,7 +1820,7 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command in {"кз", "защита", "классзащиты", "ac"}:
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
         if not active:
             send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
             return
@@ -1828,7 +1828,7 @@ def handle_character_command(user_id, peer_id, text):
         if armor_class is None:
             send_message(peer_id, "Формат: /персонаж кз 15 (значение от 1 до 40).")
             return
-        ok, result = characters.set_armor_class(user_id, active["id"], armor_class)
+        ok, result = characters.set_armor_class(user_id, active["id"], armor_class, peer_id=peer_id)
         send_message(peer_id, result)
         return
 
@@ -1841,7 +1841,7 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command == "предмет":
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
         if not active:
             send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID")
             return
@@ -1850,13 +1850,14 @@ def handle_character_command(user_id, peer_id, text):
             return
         ok, result = characters.change_inventory(
             user_id, active["id"], " ".join(parts[3:]),
-            remove=parts[2].lower() == "убрать"
+            remove=parts[2].lower() == "убрать",
+            peer_id=peer_id,
         )
         send_message(peer_id, result)
         return
 
     if command == "активный":
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
         if active:
             send_message(peer_id, f"Твой активный персонаж: {active['name']} (ID {active['id']}).")
         else:
@@ -1879,7 +1880,7 @@ def handle_character_command(user_id, peer_id, text):
             send_message(peer_id, "\n".join(lines))
             return
 
-        row = characters.get_character(user_id, character_id)
+        row = characters.get_character(user_id, character_id, peer_id=peer_id)
         if not row:
             send_message(peer_id, "Персонаж не найден или не принадлежит тебе.")
             return
@@ -1906,7 +1907,7 @@ def handle_character_command(user_id, peer_id, text):
         return
 
     if command in {"фото", "аватар"}:
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
         if not active:
             send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
         else:
@@ -1964,7 +1965,7 @@ def handle_economy_command(user_id, peer_id, text):
     """Deterministic wallet/trade commands; game rewards are controlled by the bot DM."""
     from app import economy
 
-    active = characters.get_active_character(user_id)
+    active = characters.get_active_character(user_id, peer_id=peer_id)
     if not active:
         send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
         return
@@ -1981,7 +1982,7 @@ def handle_economy_command(user_id, peer_id, text):
                 "Игроки не могут менять золото вручную."
             )
             return
-        balance = economy.get_or_migrate_balance(user_id, character_id)
+        balance = economy.get_or_migrate_balance(user_id, character_id, peer_id=peer_id)
         if balance is None:
             send_message(peer_id, "Баланс ещё не задан. Бот-мастер назначит стартовое золото при настройке кампании.")
         else:
@@ -1996,7 +1997,7 @@ def handle_economy_command(user_id, peer_id, text):
             )
             return
         if sub == "список":
-            offers = economy.list_offers(user_id, character_id)
+            offers = economy.list_offers(user_id, character_id, peer_id=peer_id)
             if not offers:
                 send_message(peer_id, "Нет активных торговых предложений.")
             else:
@@ -2010,7 +2011,7 @@ def handle_economy_command(user_id, peer_id, text):
             if offer_id is None:
                 send_message(peer_id, "Укажи корректный ID: /торговля купить ID_предложения")
                 return
-            ok, result = economy.purchase(user_id, character_id, offer_id)
+            ok, result = economy.purchase(user_id, character_id, offer_id, peer_id=peer_id)
             send_message(peer_id, result)
             return
         send_message(
@@ -2211,7 +2212,7 @@ def main():
                     continue
 
                 try:
-                    active = characters.get_active_character(user_id)
+                    active = characters.get_active_character(user_id, peer_id=peer_id)
                     pending = detect_required_check(
                         user_id, peer_id, player_message
                     )

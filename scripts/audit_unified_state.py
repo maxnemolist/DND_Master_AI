@@ -95,6 +95,169 @@ def _comparison_json(comparison: Any) -> dict[str, Any]:
     }
 
 
+def _optional_rows(db: sqlite3.Connection, query: str) -> list[tuple[Any, ...]]:
+    try:
+        return db.execute(query).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower() or "no such column" in str(exc).lower():
+            return []
+        raise
+
+
+def _campaign_integrity_snapshot(
+    vk_db: sqlite3.Connection,
+    campaign_ids: set[str],
+    *,
+    check_orphans: bool = True,
+) -> dict[str, Any]:
+    """Check campaign-owned VK rows for orphaned campaign/character references."""
+    character_rows = _optional_rows(
+        vk_db,
+        "SELECT id, vk_user_id, active FROM characters",
+    )
+    characters_by_id = {
+        int(character_id): (int(owner_id), int(active))
+        for character_id, owner_id, active in character_rows
+    }
+    state_rows = _optional_rows(
+        vk_db,
+        """SELECT campaign_id, vk_user_id, character_id, state_json
+           FROM campaign_character_states ORDER BY campaign_id, character_id""",
+    )
+    active_rows = _optional_rows(
+        vk_db,
+        """SELECT campaign_id, vk_user_id, character_id
+           FROM campaign_active_characters ORDER BY campaign_id, vk_user_id""",
+    )
+    exclusion_rows = _optional_rows(
+        vk_db,
+        """SELECT campaign_id, vk_user_id
+           FROM campaign_character_exclusions ORDER BY campaign_id, vk_user_id""",
+    )
+    active_keys = {
+        (str(campaign_id), int(owner_id))
+        for campaign_id, owner_id, _ in active_rows
+    }
+    integrity: list[dict[str, Any]] = []
+    scoped_state_count = 0
+    scoped_active_count = 0
+    for campaign_id, owner_id, character_id, raw_state in state_rows:
+        if str(campaign_id) not in campaign_ids:
+            if check_orphans:
+                integrity.append({
+                    "entity_id": f"character-state:{campaign_id}:{character_id}",
+                    "valid": False,
+                    "issues": ["campaign_missing"],
+                })
+            continue
+        scoped_state_count += 1
+        issues = []
+        character = characters_by_id.get(int(character_id))
+        if character is None:
+            issues.append("character_missing")
+        elif character[0] != int(owner_id):
+            issues.append("character_owner_mismatch")
+        try:
+            state = json.loads(raw_state)
+            if not isinstance(state, dict):
+                issues.append("state_json_not_object")
+        except (TypeError, json.JSONDecodeError):
+            issues.append("state_json_invalid")
+        integrity.append({
+            "entity_id": f"character-state:{campaign_id}:{character_id}",
+            "valid": not issues,
+            "issues": issues,
+        })
+
+    for campaign_id, owner_id, character_id in active_rows:
+        if str(campaign_id) not in campaign_ids:
+            if check_orphans:
+                integrity.append({
+                    "entity_id": f"active-character:{campaign_id}:{owner_id}",
+                    "valid": False,
+                    "issues": ["campaign_missing"],
+                })
+            continue
+        scoped_active_count += 1
+        issues = []
+        character = characters_by_id.get(int(character_id))
+        if character is None or character[1] != 1:
+            issues.append("active_character_missing_or_archived")
+        elif character[0] != int(owner_id):
+            issues.append("character_owner_mismatch")
+        integrity.append({
+            "entity_id": f"active-character:{campaign_id}:{owner_id}",
+            "valid": not issues,
+            "issues": issues,
+        })
+
+    scoped_exclusion_count = 0
+    for campaign_id, owner_id in exclusion_rows:
+        key = (str(campaign_id), int(owner_id))
+        if str(campaign_id) not in campaign_ids:
+            if check_orphans:
+                integrity.append({
+                    "entity_id": f"character-exclusion:{campaign_id}:{owner_id}",
+                    "valid": False,
+                    "issues": ["campaign_missing"],
+                })
+            continue
+        scoped_exclusion_count += 1
+        issues = ["active_selection_and_exclusion_conflict"] if key in active_keys else []
+        integrity.append({
+            "entity_id": f"character-exclusion:{campaign_id}:{owner_id}",
+            "valid": not issues,
+            "issues": issues,
+        })
+
+    memory_counts = {}
+    for table in ("campaign_messages", "campaign_world_facts"):
+        rows = _optional_rows(
+            vk_db,
+            f"SELECT campaign_id, COUNT(*) FROM {table} GROUP BY campaign_id",
+        )
+        memory_counts[table] = sum(
+            int(count) for campaign_id, count in rows
+            if str(campaign_id) in campaign_ids
+        )
+        for campaign_id, count in rows:
+            if str(campaign_id) not in campaign_ids and check_orphans:
+                integrity.append({
+                    "entity_id": f"{table}:{campaign_id}",
+                    "valid": False,
+                    "issues": ["campaign_missing"],
+                })
+
+    trade_counts = {}
+    for table in ("trade_offers", "trade_ledger"):
+        rows = _optional_rows(
+            vk_db,
+            f"SELECT campaign_id, COUNT(*) FROM {table} "
+            "WHERE campaign_id IS NOT NULL GROUP BY campaign_id",
+        )
+        trade_counts[table] = sum(
+            int(count) for campaign_id, count in rows
+            if str(campaign_id) in campaign_ids
+        )
+        for campaign_id, count in rows:
+            if str(campaign_id) not in campaign_ids and check_orphans:
+                integrity.append({
+                    "entity_id": f"{table}:{campaign_id}",
+                    "valid": False,
+                    "issues": ["campaign_missing"],
+                })
+
+    return {
+        "character_state_rows_checked": scoped_state_count,
+        "active_character_rows_checked": scoped_active_count,
+        "character_exclusions_checked": scoped_exclusion_count,
+        "campaign_memory_rows": memory_counts,
+        "campaign_trade_rows": trade_counts,
+        "integrity_checks": integrity,
+        "integrity_errors": sum(not row["valid"] for row in integrity),
+    }
+
+
 def run_audit(
     vk_db_path: str | Path,
     realmai_db_path: str | Path,
@@ -174,6 +337,16 @@ def run_audit(
 
                     campaign = session.get(CampaignRow, str(campaign_id))
                     if campaign is None:
+                        campaign_reports.append({
+                            "entity_id": f"realm-campaign:{campaign_id}",
+                            "matches": False,
+                            "compared_fields": [],
+                            "differences": [{
+                                "field": "campaign_reference",
+                                "legacy_value": str(campaign_id),
+                                "unified_value": None,
+                            }],
+                        })
                         continue
                     locations = session.execute(
                         select(LocationRow).where(
@@ -190,6 +363,22 @@ def run_audit(
                     report = _comparison_json(comparison)
                     report["vk_peer_id"] = int(bound_peer_id)
                     campaign_reports.append(report)
+                realm_campaign_ids = {
+                    str(value) for value in session.execute(
+                        select(CampaignRow.id)
+                    ).scalars().all()
+                }
+                scoped_campaign_ids = {
+                    str(campaign_id) for _, campaign_id in peer_rows
+                }
+                if peer_id is None:
+                    scoped_campaign_ids = realm_campaign_ids
+                with sqlite3.connect(vk_copy) as audit_db:
+                    campaign_integrity = _campaign_integrity_snapshot(
+                        audit_db,
+                        scoped_campaign_ids,
+                        check_orphans=peer_id is None,
+                    )
             finally:
                 session.close()
         finally:
@@ -199,12 +388,13 @@ def run_audit(
     all_reports = character_reports + campaign_reports
     mismatch_count = sum(not report["matches"] for report in all_reports)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "mode": "read_only_snapshot",
         "source_databases_modified": False,
         "characters_checked": len(character_reports),
         "campaigns_checked": len(campaign_reports),
-        "entities_with_differences": mismatch_count,
+        "campaign_integrity": campaign_integrity,
+        "entities_with_differences": mismatch_count + int(campaign_integrity["integrity_errors"]),
         "characters": character_reports,
         "campaigns": campaign_reports,
     }

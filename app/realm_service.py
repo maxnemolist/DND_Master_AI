@@ -88,6 +88,10 @@ def _build_vk_inventory(active_character: dict[str, Any] | None) -> Any:
         return inventory
     state = characters.get_game_state(active_character)
     names = list(state.get("extra_inventory", [])) if isinstance(state, dict) and isinstance(state.get("extra_inventory"), list) else []
+    purchased = state.get("purchased_inventory", []) if isinstance(state, dict) else []
+    for entry in purchased if isinstance(purchased, list) else []:
+        if isinstance(entry, dict) and entry.get("name"):
+            names.append(entry["name"])
     # Dice20's equipped and carried items are part of the character's actual
     # inventory too. Include them so a key imported from JSON can unlock a
     # matching stateful scene door without being re-added through a VK command.
@@ -155,11 +159,12 @@ def _handle_vk_scene_pickup(
     session: Any,
     *,
     user_id: int,
+    peer_id: int | None = None,
     active_character: dict[str, Any] | None,
     player_message: str,
     db_factory: Any,
 ) -> str | None:
-    """Persist VK pickup in the legacy character sheet and remove the scene item.
+    """Persist VK pickup in the active campaign character state and remove the scene item.
 
     The shared RealmAI pickup resolver targets Discord PlayerCharacter rows.
     VK has a separate PDF-backed character store, so its pickup is committed
@@ -183,9 +188,14 @@ def _handle_vk_scene_pickup(
             )
         return "В этой локации сейчас нет доступных для подбора предметов."
 
-    ok, detail = characters.change_inventory(
-        user_id, active_character["id"], item_name
-    )
+    if peer_id is None:
+        ok, detail = characters.change_inventory(
+            user_id, active_character["id"], item_name
+        )
+    else:
+        ok, detail = characters.change_inventory(
+            user_id, active_character["id"], item_name, peer_id=peer_id
+        )
     if not ok:
         if "уже есть" in str(detail).casefold():
             return f"У тебя уже есть «{item_name}» в инвентаре."
@@ -200,9 +210,15 @@ def _handle_vk_scene_pickup(
         db_factory=db_factory,
     )
     if moved is None:
-        rollback_ok, rollback_detail = characters.change_inventory(
-            user_id, active_character["id"], item_name, remove=True
-        )
+        if peer_id is None:
+            rollback_ok, rollback_detail = characters.change_inventory(
+                user_id, active_character["id"], item_name, remove=True
+            )
+        else:
+            rollback_ok, rollback_detail = characters.change_inventory(
+                user_id, active_character["id"], item_name,
+                remove=True, peer_id=peer_id,
+            )
         if not rollback_ok:
             logger.error(
                 "VK pickup rollback failed user=%s item=%r: %s",
@@ -488,6 +504,8 @@ class RealmVKService:
                 campaign_id = self._campaign_id_for_peer(peer_id)
                 campaign_repo = CampaignRepository(db)
                 campaign = campaign_repo.get_by_id(campaign_id) if campaign_id else None
+                if campaign is not None and getattr(campaign, "status", "active") == "archived":
+                    campaign = None
 
                 if campaign is None:
                     campaign = Campaign(name=f"VK campaign {peer_id}")
@@ -641,7 +659,7 @@ class RealmVKService:
         if not self.should_use_realm(player_message):
             return None
 
-        active = characters.get_active_character(user_id)
+        active = characters.get_active_character(user_id, peer_id=peer_id)
         actor_name = active["name"] if active else f"Игрок {user_id}"
         character_text = characters.format_character(active) if active else ""
 
@@ -670,6 +688,7 @@ class RealmVKService:
             pickup_answer = _handle_vk_scene_pickup(
                 session,
                 user_id=user_id,
+                peer_id=peer_id,
                 active_character=active,
                 player_message=player_message,
                 db_factory=self.db_factory,

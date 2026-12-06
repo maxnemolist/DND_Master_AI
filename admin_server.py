@@ -191,7 +191,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <section id="tab-campaigns" class="panel">
 <h2>Кампании и неигровые персонажи</h2>
 <div class="two">
-<div><div class="row"><strong>Кампании</strong><button class="btn" id="reload-campaigns">Обновить</button></div><div id="campaign-list" class="list"></div></div>
+<div>
+ <div class="row"><strong>Кампании</strong><button class="btn" id="reload-campaigns">Обновить</button></div>
+ <div class="field" style="margin-top:10px"><label for="new-campaign-name">Новая кампания</label><input id="new-campaign-name" maxlength="100" placeholder="Название приключения"></div>
+ <button class="btn primary" id="create-campaign" style="width:100%;margin-bottom:12px">Создать кампанию</button>
+ <div id="campaign-list" class="list"></div>
+</div>
 <div><div id="campaign-detail" class="muted">Выбери кампанию слева.</div><hr><div class="two">
 <div><h3>NPC / противники</h3><div id="npc-list" class="list"></div></div>
 <div><div id="npc-editor" class="muted">Выбери NPC для редактирования.</div></div>
@@ -273,13 +278,114 @@ $('test-ai').onclick=async()=>{
 };
 function statInputs(prefix, stats){const names=[['STR','СИЛ'],['DEX','ЛОВ'],['CON','ТЕЛ'],['INT','ИНТ'],['WIS','МДР'],['CHA','ХАР']];return '<div class="abilities">'+names.map(([key,label])=>'<div class="stat"><b>'+label+'</b><input type="number" min="1" max="30" id="'+prefix+'-'+key+'" value="'+escapeHtml(stats?.[key]??10)+'"></div>').join('')+'</div>';}
 async function loadCampaigns(){
-  try{const r=await api('/api/campaigns');$('campaign-list').innerHTML='';r.campaigns.forEach(c=>{const b=document.createElement('button');b.className=c.id===selectedCampaign?'selected':'';b.textContent=c.name+' · '+c.npc_count+' NPC · '+c.location_count+' локаций'+(c.vk_peer_id?' · VK '+c.vk_peer_id:'');b.onclick=()=>openCampaign(c.id);$('campaign-list').appendChild(b);});status('campaign-status','Кампаний: '+r.campaigns.length,'ok');}
-  catch(e){status('campaign-status',e.message,'error');}
+  try{
+    const r=await api('/api/campaigns');
+    $('campaign-list').innerHTML='';
+    r.campaigns.forEach(c=>{
+      const b=document.createElement('button');
+      b.className=c.id===selectedCampaign?'selected':'';
+      b.textContent=c.name+' · '+c.npc_count+' NPC · '+c.location_count+' локаций'+(c.vk_peer_id?' · VK '+c.vk_peer_id:'')+(c.status==='archived'?' · архив':'');
+      b.onclick=()=>openCampaign(c.id);
+      $('campaign-list').appendChild(b);
+    });
+    status('campaign-status','Кампаний: '+r.campaigns.length,'ok');
+  }catch(e){status('campaign-status',e.message,'error');}
 }
+$('create-campaign').onclick=async()=>{
+  const name=$('new-campaign-name').value.trim();
+  if(!name){status('campaign-status','Укажи название новой кампании.','error');return;}
+  try{
+    const c=await api('/api/campaigns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+    $('new-campaign-name').value='';
+    status('campaign-status','Кампания создана.','ok');
+    await openCampaign(c.id);
+  }catch(e){status('campaign-status',e.message,'error');}
+};
 async function openCampaign(id){
- selectedCampaign=id;selectedNpc=null;await loadCampaigns();
- try{const c=await api('/api/campaigns/'+encodeURIComponent(id));$('campaign-detail').innerHTML='<h3>'+escapeHtml(c.name)+'</h3><div class="muted small">ID: '+escapeHtml(c.id)+'</div><p>'+escapeHtml(c.current_location||'Стартовая локация не выбрана')+'</p><p>'+c.locations.length+' локаций · '+c.npcs.length+' NPC</p><p class="muted small">'+(c.vk_peer_id?'Сейчас активна в VK peer_id '+c.vk_peer_id:'Не привязана к VK-беседе')+'</p><div class="field"><label>VK peer_id — активировать эту кампанию в беседе</label><input type="number" id="bind-peer" value="'+(c.vk_peer_id||'')+'" placeholder="ID беседы VK"></div><button class="btn primary" id="bind-campaign">Активировать кампанию в беседе</button><h3 style="margin-top:18px">Локации</h3>'+c.locations.map(l=>'<div class="notice"><b>'+escapeHtml(l.name)+'</b><div class="small muted">'+escapeHtml(l.description)+'</div></div>').join('');$('bind-campaign').onclick=async()=>{try{const result=await api('/api/campaigns/'+encodeURIComponent(id)+'/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_id:$('bind-peer').value})});status('campaign-status',result.context_reset?'Кампания активирована. Старые сообщения и факты сохранены, но исключены из нового контекста.':'Эта кампания уже была активна в указанной беседе.','ok');await openCampaign(id);}catch(e){status('campaign-status',e.message,'error');}};$('npc-list').innerHTML='';c.npcs.forEach(n=>{const b=document.createElement('button');b.className=String(n.id)===String(selectedNpc)?'selected':'';b.textContent=n.name+' · HP '+n.hp+'/'+n.max_hp+' · КД '+n.ac+' · '+n.disposition;b.onclick=()=>openNpc(n);$('npc-list').appendChild(b);});}
- catch(e){status('campaign-status',e.message,'error');}
+  selectedCampaign=id;selectedNpc=null;await loadCampaigns();
+  try{
+    const c=await api('/api/campaigns/'+encodeURIComponent(id));
+    const archived=c.status==='archived';
+    const assigned=c.characters||[];
+    const available=c.available_characters||[];
+    const characterOptions=available.map(ch=>'<option value="'+ch.id+'">'+escapeHtml(ch.name)+' · VK '+ch.vk_user_id+'</option>').join('');
+    const assignedHtml=assigned.length?assigned.map(ch=>
+      '<div class="notice"><b>'+escapeHtml(ch.name)+'</b><div class="small muted">VK '+ch.vk_user_id+' · персонаж #'+ch.character_id+' · HP '+ch.hp+'/'+ch.max_hp+' · КД '+(ch.ac??'—')+' · ур. '+(ch.level??'—')+' · опыт '+(ch.experience??'—')+' · золото '+(ch.gold??'—')+'</div><button class="btn danger" data-unassign="'+ch.character_id+'">Убрать из кампании</button></div>'
+    ).join(''):'<div class="notice">Персонажи ещё не назначены. Назначение не меняет исходную карточку.</div>';
+    const locationsHtml=c.locations.map((l,i)=>
+      '<div class="notice"><div class="field"><label>Название</label><input id="location-name-'+i+'" value="'+escapeHtml(l.name)+'"></div><div class="field"><label>Описание</label><textarea id="location-description-'+i+'">'+escapeHtml(l.description)+'</textarea></div><div class="field"><label>Переходы (JSON-массив имён)</label><input id="location-connections-'+i+'" value="'+escapeHtml(JSON.stringify(l.connections||[]))+'"></div><button class="btn" data-save-location="'+i+'">Сохранить локацию</button></div>'
+    ).join('');
+    $('campaign-detail').innerHTML=
+      '<h3>'+escapeHtml(c.name)+'</h3>'+
+      '<div class="muted small">ID: '+escapeHtml(c.id)+' · статус: '+(archived?'архив':'активна')+'</div>'+
+      '<div class="field"><label>Название кампании</label><input id="campaign-rename" maxlength="100" value="'+escapeHtml(c.name)+'"></div>'+
+      '<div class="row"><button class="btn" id="rename-campaign" '+(archived?'disabled':'')+'>Переименовать</button><button class="btn danger" id="archive-campaign" '+(archived?'disabled':'')+'>В архив</button></div>'+
+      '<p>'+escapeHtml(c.current_location||'Стартовая локация не выбрана')+'</p>'+
+      '<p>'+c.locations.length+' локаций · '+c.npcs.length+' NPC · '+assigned.length+' персонажей игроков</p>'+
+      (archived?'<div class="notice">Кампания архивирована. Она сохранена, но больше не может быть активирована в VK.</div>':
+        '<p class="muted small">'+(c.vk_peer_id?'Сейчас активна в VK peer_id '+c.vk_peer_id:'Не привязана к VK-беседе')+'</p>'+
+        '<div class="field"><label>VK peer_id — активировать кампанию в беседе</label><input type="number" id="bind-peer" value="'+(c.vk_peer_id||'')+'" placeholder="ID беседы VK"></div><button class="btn primary" id="bind-campaign">Активировать кампанию в беседе</button>')+
+      '<hr><h3>Персонажи игроков</h3>'+
+      (archived?'':('<div class="field"><label>Назначить персонажа</label><select id="campaign-character-select"><option value="">Выбери персонажа</option>'+characterOptions+'</select></div><button class="btn" id="assign-character">Добавить персонажа в кампанию</button>'))+
+      assignedHtml+
+      '<hr><h3>Локации</h3>'+
+      (archived?'':('<div class="field"><label>Новая локация</label><input id="new-location-name" maxlength="100" placeholder="Название"></div><div class="field"><label>Описание</label><textarea id="new-location-description"></textarea></div><button class="btn" id="create-location">Добавить локацию</button>'))+
+      locationsHtml+
+      (archived?'':('<hr><h3>Новый NPC</h3><div class="field"><label>Имя NPC</label><input id="new-npc-name" maxlength="100" placeholder="Имя"></div><div class="field"><label>Описание</label><textarea id="new-npc-description"></textarea></div><div class="field"><label>Характер</label><textarea id="new-npc-personality"></textarea></div><button class="btn" id="create-npc">Создать NPC</button>'));
+    const rename=$('rename-campaign');
+    if(rename)rename.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('campaign-rename').value})});status('campaign-status','Название кампании обновлено.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const archive=$('archive-campaign');
+    if(archive)archive.onclick=async()=>{
+      if(!confirm('Переместить кампанию в архив? Все данные и история сохранятся.'))return;
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/archive',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});status('campaign-status','Кампания архивирована, данные сохранены.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const bind=$('bind-campaign');
+    if(bind)bind.onclick=async()=>{
+      try{const result=await api('/api/campaigns/'+encodeURIComponent(id)+'/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_id:$('bind-peer').value})});status('campaign-status',result.context_reset?'Кампания активирована. История каждой кампании сохранена отдельно.':'Эта кампания уже была активна в указанной беседе.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const assign=$('assign-character');
+    if(assign)assign.onclick=async()=>{
+      const characterId=$('campaign-character-select').value;
+      if(!characterId){status('campaign-status','Выбери персонажа.','error');return;}
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/characters/assign',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({character_id:characterId})});status('campaign-status','Персонаж назначен кампании. Его состояние будет отдельным от других кампаний.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    document.querySelectorAll('[data-unassign]').forEach(button=>button.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/characters/unassign',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({character_id:button.dataset.unassign})});status('campaign-status','Персонаж убран из состава кампании.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    });
+    const createLocationButton=$('create-location');
+    if(createLocationButton)createLocationButton.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/locations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('new-location-name').value,description:$('new-location-description').value})});status('campaign-status','Локация создана.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    document.querySelectorAll('[data-save-location]').forEach(button=>button.onclick=async()=>{
+      const i=Number(button.dataset.saveLocation), location=c.locations[i];
+      let connections;
+      try{connections=JSON.parse($('location-connections-'+i).value||'[]');if(!Array.isArray(connections))throw new Error('Переходы должны быть JSON-массивом.');}
+      catch(e){status('campaign-status',e.message,'error');return;}
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/locations/'+encodeURIComponent(location.name),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('location-name-'+i).value,description:$('location-description-'+i).value,arrival_hook:location.arrival_hook||'',connections})});status('campaign-status','Локация обновлена.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    });
+    const createNpcButton=$('create-npc');
+    if(createNpcButton)createNpcButton.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/npcs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('new-npc-name').value,description:$('new-npc-description').value,personality:$('new-npc-personality').value})});status('campaign-status','NPC создан.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    $('npc-list').innerHTML='';
+    c.npcs.forEach(n=>{
+      const b=document.createElement('button');
+      b.className=String(n.id)===String(selectedNpc)?'selected':'';
+      b.textContent=n.name+' · HP '+n.hp+'/'+n.max_hp+' · КД '+n.ac+' · '+n.disposition;
+      b.onclick=()=>openNpc(n);
+      $('npc-list').appendChild(b);
+    });
+  }catch(e){status('campaign-status',e.message,'error');}
 }
 function openNpc(n){
  selectedNpc=n.id;
@@ -645,6 +751,7 @@ def list_campaigns() -> list[dict[str, Any]]:
                 "npc_count": db.query(NPCRow).filter_by(campaign_id=campaign.id).count(),
                 "location_count": db.query(LocationRow).filter_by(campaign_id=campaign.id).count(),
                 "vk_peer_id": bindings.get(str(campaign.id)),
+                "status": getattr(campaign, "status", "active"),
             })
         return result
 
@@ -671,11 +778,61 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                 "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
                 (str(campaign_id),),
             ).fetchone()
+        campaign_characters = []
+        available_characters = list_player_characters()
+        assignment_rows = []
+        with sqlite3.connect(characters.DB_PATH) as vk_db:
+            tables = {
+                row[0] for row in vk_db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if {"campaign_active_characters", "characters"} <= tables:
+                if "campaign_character_states" in tables:
+                    assignment_rows = vk_db.execute(
+                        """SELECT a.vk_user_id, a.character_id, c.name, c.data,
+                                  s.state_json
+                           FROM campaign_active_characters a
+                           JOIN characters c ON c.id = a.character_id
+                             AND c.vk_user_id = a.vk_user_id AND c.active = 1
+                           LEFT JOIN campaign_character_states s
+                             ON s.campaign_id = a.campaign_id
+                            AND s.character_id = a.character_id
+                           WHERE a.campaign_id = ?
+                           ORDER BY c.name""",
+                        (str(campaign_id),),
+                    ).fetchall()
+                else:
+                    assignment_rows = vk_db.execute(
+                        """SELECT a.vk_user_id, a.character_id, c.name, c.data, NULL
+                           FROM campaign_active_characters a
+                           JOIN characters c ON c.id = a.character_id
+                             AND c.vk_user_id = a.vk_user_id AND c.active = 1
+                           WHERE a.campaign_id = ? ORDER BY c.name""",
+                        (str(campaign_id),),
+                    ).fetchall()
+        for owner_id, character_id, character_name, raw_data, raw_state in assignment_rows:
+            data = _safe_json(raw_data, {})
+            state = _safe_json(raw_state, data.get("game_state", {}))
+            campaign_characters.append({
+                "character_id": int(character_id),
+                "vk_user_id": int(owner_id),
+                "name": character_name,
+                "hp": state.get("current_hp", data.get("hp", 0)),
+                "max_hp": state.get("max_hp", data.get("max_hp", 0)),
+                "ac": state.get("armor_class", data.get("armor_class")),
+                "level": state.get("level", data.get("level")),
+                "experience": state.get("experience", data.get("experience")),
+                "gold": state.get("gold"),
+            })
         return {
             "id": campaign.id,
             "name": campaign.name,
+            "status": getattr(campaign, "status", "active"),
             "current_location": campaign.current_location,
             "vk_peer_id": int(binding[0]) if binding else None,
+            "characters": campaign_characters,
+            "available_characters": available_characters,
             "npcs": [{
                 "id": npc.id,
                 "name": npc.name,
@@ -700,6 +857,285 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                 "npcs_present": location.npcs_present or [],
             } for location in locations],
         }
+
+
+def create_campaign(name: object) -> dict[str, Any]:
+    """Create an empty active campaign without changing any existing save."""
+    campaign_name = str(name or "").strip()
+    if not campaign_name or len(campaign_name) > 100:
+        raise ValueError("Название кампании должно содержать от 1 до 100 символов.")
+    if not _realmai_db_exists():
+        raise ValueError("База RealmAI ещё не создана.")
+    campaign = Campaign(name=campaign_name)
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        db.add(CampaignRow(
+            id=campaign.id,
+            name=campaign.name,
+            created_at=campaign.created_at,
+            player_names=[],
+            current_location=None,
+            interaction_count=0,
+            combat_state_json=None,
+            status="active",
+        ))
+        db.commit()
+    return get_campaign_detail(campaign.id) or {"id": campaign.id, "name": campaign.name}
+
+
+def rename_campaign(campaign_id: str, name: object) -> None:
+    campaign_name = str(name or "").strip()
+    if not campaign_name or len(campaign_name) > 100:
+        raise ValueError("Название кампании должно содержать от 1 до 100 символов.")
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None:
+            raise ValueError("Кампания не найдена.")
+        if getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Архивную кампанию нельзя переименовать. Сначала восстанови её.")
+        campaign.name = campaign_name
+        db.commit()
+
+
+def archive_campaign(campaign_id: str) -> dict[str, Any]:
+    """Soft archive a campaign and safely detach its VK peer."""
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None:
+            raise ValueError("Кампания не найдена.")
+        if getattr(campaign, "status", "active") == "archived":
+            return {"ok": True, "already_archived": True, "peer_id": None}
+        campaign.status = "archived"
+        campaign.archived_at = datetime.now()
+        db.commit()
+
+    peer_id = None
+    with sqlite3.connect(characters.DB_PATH) as vk_db:
+        binding = vk_db.execute(
+            "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
+            (str(campaign_id),),
+        ).fetchone() if vk_db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='realm_vk_campaigns'"
+        ).fetchone() else None
+        if binding:
+            peer_id = int(binding[0])
+            from app.campaign_memory import migrate_peer_memory
+            migrate_peer_memory(peer_id, str(campaign_id), str(characters.DB_PATH))
+            vk_db.execute(
+                "DELETE FROM realm_vk_campaigns WHERE campaign_id = ?",
+                (str(campaign_id),),
+            )
+
+    if peer_id is not None:
+        from app import realm_service
+        running_service = getattr(realm_service, "_service", None)
+        if running_service is not None:
+            running_service.invalidate_peer_session(peer_id)
+    return {"ok": True, "already_archived": False, "peer_id": peer_id}
+
+
+def assign_character_to_campaign(campaign_id: str, character_id: object) -> dict[str, Any]:
+    """Select a player's imported character for this campaign."""
+    character_id = _int_value(character_id, "ID персонажа", 1, 2_147_483_647)
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None:
+            raise ValueError("Кампания не найдена.")
+        if getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Нельзя назначить персонажа в архивную кампанию.")
+
+    with sqlite3.connect(characters.DB_PATH) as vk_db:
+        row = vk_db.execute(
+            """SELECT vk_user_id, data FROM characters
+               WHERE id = ? AND active = 1""",
+            (character_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Активный персонаж не найден.")
+        owner_id = int(row[0])
+        data = _safe_json(row[1], {})
+        characters._get_campaign_character_state_db(
+            vk_db, str(campaign_id), owner_id, character_id, data
+        )
+        vk_db.execute(
+            "DELETE FROM campaign_character_exclusions WHERE campaign_id = ? AND vk_user_id = ?",
+            (str(campaign_id), owner_id),
+        )
+        vk_db.execute(
+            """INSERT INTO campaign_active_characters
+               (campaign_id, vk_user_id, character_id)
+               VALUES (?, ?, ?)
+               ON CONFLICT(campaign_id, vk_user_id) DO UPDATE SET
+                 character_id=excluded.character_id,
+                 updated_at=CURRENT_TIMESTAMP""",
+            (str(campaign_id), owner_id, character_id),
+        )
+        binding = vk_db.execute(
+            "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
+            (str(campaign_id),),
+        ).fetchone()
+        if binding:
+            vk_db.execute("""
+                CREATE TABLE IF NOT EXISTS campaign_members (
+                    peer_id INTEGER NOT NULL,
+                    vk_user_id INTEGER NOT NULL,
+                    joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (peer_id, vk_user_id)
+                )
+            """)
+            vk_db.execute(
+                "INSERT OR IGNORE INTO campaign_members(peer_id, vk_user_id) VALUES (?, ?)",
+                (int(binding[0]), owner_id),
+            )
+    return {"ok": True, "campaign_id": str(campaign_id), "character_id": character_id, "vk_user_id": owner_id}
+
+
+def unassign_character_from_campaign(campaign_id: str, character_id: object) -> None:
+    character_id = _int_value(character_id, "ID персонажа", 1, 2_147_483_647)
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Активная кампания не найдена.")
+    with sqlite3.connect(characters.DB_PATH) as vk_db:
+        characters._campaign_state_tables(vk_db)
+        owner = vk_db.execute(
+            "SELECT vk_user_id FROM characters WHERE id = ?",
+            (character_id,),
+        ).fetchone()
+        vk_db.execute(
+            """DELETE FROM campaign_active_characters
+               WHERE campaign_id = ? AND character_id = ?""",
+            (str(campaign_id), character_id),
+        )
+        if owner:
+            vk_db.execute(
+                """INSERT OR REPLACE INTO campaign_character_exclusions
+                   (campaign_id, vk_user_id) VALUES (?, ?)""",
+                (str(campaign_id), int(owner[0])),
+            )
+
+
+def create_location(campaign_id: str, payload: dict[str, Any]) -> None:
+    name = str(payload.get("name") or "").strip()
+    description = str(payload.get("description") or "").strip()
+    if not name or len(name) > 100:
+        raise ValueError("Название локации должно содержать от 1 до 100 символов.")
+    if len(description) > 5000:
+        raise ValueError("Описание локации слишком длинное.")
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Активная кампания не найдена.")
+        exists = db.query(LocationRow).filter_by(campaign_id=str(campaign_id), name=name).first()
+        if exists:
+            raise ValueError("Локация с таким именем уже существует в этой кампании.")
+        db.add(LocationRow(
+            campaign_id=str(campaign_id),
+            name=name,
+            description=description,
+            arrival_hook=str(payload.get("arrival_hook") or "")[:2000],
+            connections=[],
+            exit_aliases={},
+            npcs_present=[],
+            items_available=[],
+            item_descriptions={},
+            state_flags={},
+            unlocked_exits=[],
+            generated=False,
+            combat_zones=[],
+            combat_triggers={},
+            npc_roles={},
+        ))
+        if not campaign.current_location:
+            campaign.current_location = name
+        db.commit()
+
+
+def update_location(campaign_id: str, location_name: str, payload: dict[str, Any]) -> None:
+    new_name = str(payload.get("name") or location_name).strip()
+    description = str(payload.get("description") or "").strip()
+    connections = payload.get("connections", [])
+    if not isinstance(connections, list) or any(
+        not isinstance(item, str) or not item.strip() for item in connections
+    ):
+        raise ValueError("Переходы должны быть списком непустых названий.")
+    connections = list(dict.fromkeys(item.strip()[:100] for item in connections))
+    if not new_name or len(new_name) > 100 or len(description) > 5000:
+        raise ValueError("Проверь название и описание локации.")
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Активная кампания не найдена.")
+        location = db.query(LocationRow).filter_by(
+            campaign_id=str(campaign_id), name=str(location_name)
+        ).first()
+        if location is None:
+            raise ValueError("Локация не найдена в этой кампании.")
+        duplicate = db.query(LocationRow).filter_by(
+            campaign_id=str(campaign_id), name=new_name
+        ).first()
+        if duplicate is not None and duplicate.id != location.id:
+            raise ValueError("Локация с таким именем уже существует.")
+        old_name = location.name
+        location.name = new_name
+        location.description = description
+        location.arrival_hook = str(payload.get("arrival_hook") or "")[:2000]
+        location.connections = connections
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is not None and campaign.current_location == old_name:
+            campaign.current_location = new_name
+        if old_name != new_name:
+            for other in db.query(LocationRow).filter_by(campaign_id=str(campaign_id)).all():
+                if other.id == location.id:
+                    continue
+                other.connections = [
+                    new_name if item == old_name else item
+                    for item in (other.connections or [])
+                ]
+        db.commit()
+
+
+def create_npc(campaign_id: str, payload: dict[str, Any]) -> int:
+    name = str(payload.get("name") or "").strip()
+    if not name or len(name) > 100:
+        raise ValueError("Имя NPC должно содержать от 1 до 100 символов.")
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Активная кампания не найдена.")
+        if db.query(NPCRow).filter_by(campaign_id=str(campaign_id), name=name).first():
+            raise ValueError("NPC с таким именем уже существует.")
+        npc = NPCRow(
+            campaign_id=str(campaign_id),
+            name=name,
+            race="Human",
+            char_class=None,
+            level=1,
+            ability_scores={"STR": 10, "DEX": 10, "CON": 10, "INT": 10, "WIS": 10, "CHA": 10},
+            hp=10,
+            max_hp=10,
+            ac=10,
+            disposition="neutral",
+            is_alive=True,
+            description=str(payload.get("description") or "")[:5000],
+            personality=str(payload.get("personality") or "")[:3000],
+            location_name=str(payload.get("location_name") or "").strip() or None,
+            aliases=[],
+            secrets=[],
+            knowledge=[],
+            dialogue_history=[],
+            stat_block_json=None,
+        )
+        db.add(npc)
+        db.commit()
+        return int(npc.id)
 
 
 def update_npc(npc_id: int, payload: dict[str, Any]) -> None:
@@ -735,6 +1171,9 @@ def update_npc(npc_id: int, payload: dict[str, Any]) -> None:
         row = db.get(NPCRow, npc_id)
         if row is None:
             raise ValueError("NPC не найден.")
+        campaign = db.get(CampaignRow, row.campaign_id)
+        if campaign is None or getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Нельзя редактировать NPC архивной кампании.")
         row.name = str(payload.get("name") or row.name).strip()[:100]
         if not row.name:
             raise ValueError("Имя NPC не может быть пустым.")
@@ -770,6 +1209,8 @@ def list_player_characters() -> list[dict[str, Any]]:
         try:
             data = json.loads(raw)
         except (ValueError, TypeError):
+            data = {}
+        if not isinstance(data, dict):
             data = {}
         state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
         hp = state.get("current_hp")
@@ -2253,6 +2694,8 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
         campaign = db.get(CampaignRow, str(campaign_id))
         if campaign is None:
             raise ValueError("Кампания не найдена.")
+        if getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Нельзя активировать архивную кампанию.")
 
     from app.campaign_memory import bind_peer_to_campaign
     previous_id, displaced_peer_id = bind_peer_to_campaign(
@@ -2677,6 +3120,41 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200, {"model": settings["model"], "answer": answer[:1000]})
             elif path == "/api/adventures":
                 self._upload_adventure()
+            elif path == "/api/campaigns":
+                result = create_campaign(self._read_json().get("name"))
+                self._json(201, result)
+            elif path.startswith("/api/campaigns/") and path.endswith("/rename"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/rename")]).strip("/")
+                rename_campaign(campaign_id, self._read_json().get("name"))
+                self._json(200, {"ok": True})
+            elif path.startswith("/api/campaigns/") and path.endswith("/archive"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/archive")]).strip("/")
+                self._json(200, archive_campaign(campaign_id))
+            elif path.startswith("/api/campaigns/") and path.endswith("/characters/assign"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/characters/assign")]).strip("/")
+                result = assign_character_to_campaign(
+                    campaign_id, self._read_json().get("character_id")
+                )
+                self._json(200, result)
+            elif path.startswith("/api/campaigns/") and path.endswith("/characters/unassign"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/characters/unassign")]).strip("/")
+                unassign_character_from_campaign(
+                    campaign_id, self._read_json().get("character_id")
+                )
+                self._json(200, {"ok": True})
+            elif path.startswith("/api/campaigns/") and path.endswith("/locations"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/locations")]).strip("/")
+                create_location(campaign_id, self._read_json())
+                self._json(201, {"ok": True})
+            elif path.startswith("/api/campaigns/") and "/locations/" in path:
+                prefix, location_name = path.split("/locations/", 1)
+                campaign_id = unquote(prefix[len("/api/campaigns/"):]).strip("/")
+                update_location(campaign_id, unquote(location_name), self._read_json())
+                self._json(200, {"ok": True})
+            elif path.startswith("/api/campaigns/") and path.endswith("/npcs"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/npcs")]).strip("/")
+                npc_id = create_npc(campaign_id, self._read_json())
+                self._json(201, {"ok": True, "npc_id": npc_id})
             elif path.startswith("/api/campaigns/") and path.endswith("/bind"):
                 campaign_id = unquote(path[len("/api/campaigns/"):-len("/bind")]).strip("/")
                 payload = self._read_json()
@@ -2720,25 +3198,6 @@ class AdminHandler(BaseHTTPRequestHandler):
                 payload = self._read_json()
                 result = import_adventure(adventure_id, payload.get("peer_id"))
                 self._json(200, result)
-            elif path.startswith("/api/campaigns/") and path.endswith("/bind"):
-                campaign_id = unquote(path.split("/")[3])
-                payload = self._read_json()
-                peer_id = _int_value(payload.get("peer_id"), "VK peer_id", 1, 2_147_483_647)
-                if not get_campaign_detail(campaign_id):
-                    raise ValueError("Кампания не найдена.")
-                with sqlite3.connect(characters.DB_PATH) as db:
-                    db.execute(
-                        """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
-                            peer_id INTEGER PRIMARY KEY,
-                            campaign_id TEXT NOT NULL UNIQUE,
-                            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                        )"""
-                    )
-                    db.execute(
-                        "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
-                        (peer_id, campaign_id),
-                    )
-                self._json(200, {"ok": True, "peer_id": peer_id})
             else:
                 self._json(404, {"error": "Not found"})
         except ValueError as exc:

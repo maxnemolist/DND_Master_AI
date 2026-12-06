@@ -42,12 +42,12 @@ class CombatTriggerKind(StrEnum):
 
 
 class InitiativeSide(StrEnum):
-    """Which side, if any, has initiative-by-surprise on the first round.
+    """Which side, if any, is surprised during the first round.
 
-    - ``PLAYERS``: the player side catches the NPCs off-guard. PCs act
-      first; each named enemy starts with the SURPRISED condition.
-    - ``NPCS``: the NPCs ambush the party. Each PC starts SURPRISED; the
-      ambusher NPCs act first in initiative order.
+    - ``PLAYERS``: the player side catches the NPCs off-guard. Each named
+      enemy starts SURPRISED, but everyone still acts in rolled initiative order.
+    - ``NPCS``: the NPCs ambush the party. Each PC starts SURPRISED; all
+      combatants still act in rolled initiative order.
     - ``BOTH_READY``: a recognised face-off — no surprise, roll standard
       initiative for everyone.
     """

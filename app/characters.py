@@ -61,6 +61,33 @@ def init_characters():
                 character_id INTEGER NOT NULL
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS campaign_character_states (
+                campaign_id TEXT NOT NULL,
+                vk_user_id INTEGER NOT NULL,
+                character_id INTEGER NOT NULL,
+                state_json TEXT NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (campaign_id, character_id)
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS campaign_active_characters (
+                campaign_id TEXT NOT NULL,
+                vk_user_id INTEGER NOT NULL,
+                character_id INTEGER NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (campaign_id, vk_user_id)
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS campaign_character_exclusions (
+                campaign_id TEXT NOT NULL,
+                vk_user_id INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (campaign_id, vk_user_id)
+            )
+        """)
 
 
 _SKILL_LEGACY_FIELDS = {
@@ -1351,13 +1378,22 @@ def list_characters(vk_user_id):
         ).fetchall()
 
 
-def get_character(vk_user_id, character_id):
+def get_character(vk_user_id, character_id, peer_id=None):
     with connect() as db:
         row = db.execute(
             """SELECT id, name, data FROM characters
                WHERE id = ? AND vk_user_id = ? AND active = 1""",
             (character_id, vk_user_id)
         ).fetchone()
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        if row and campaign_id:
+            data = json.loads(row[2])
+            state = _get_campaign_character_state_db(
+                db, campaign_id, vk_user_id, character_id, data
+            )
+            row = (row[0], row[1], json.dumps(
+                _overlay_campaign_state(data, state), ensure_ascii=False
+            ))
     return row
 
 
@@ -1414,6 +1450,11 @@ def _archive_character_in_db(db, vk_user_id, character_id):
             "DELETE FROM active_characters WHERE vk_user_id = ? AND character_id = ?",
             (vk_user_id, character_id),
         )
+    if "campaign_active_characters" in tables:
+        db.execute(
+            "DELETE FROM campaign_active_characters WHERE vk_user_id = ? AND character_id = ?",
+            (vk_user_id, character_id),
+        )
     db.execute(
         "DELETE FROM pending_deletions WHERE vk_user_id = ? AND character_id = ?",
         (vk_user_id, character_id),
@@ -1465,39 +1506,82 @@ def init_active_characters():
                 character_id INTEGER NOT NULL
             )
         """)
+        _campaign_state_tables(db)
 
 
-def select_character(vk_user_id, character_id):
+def select_character(vk_user_id, character_id, peer_id=None):
     character = get_character(vk_user_id, character_id)
     if not character:
         return False
 
     with connect() as db:
-        db.execute("""
-            INSERT OR REPLACE INTO active_characters
-            (vk_user_id, character_id) VALUES (?, ?)
-        """, (vk_user_id, character_id))
-
+        _campaign_state_tables(db)
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        if campaign_id:
+            db.execute(
+                "DELETE FROM campaign_character_exclusions WHERE campaign_id = ? AND vk_user_id = ?",
+                (campaign_id, int(vk_user_id)),
+            )
+            db.execute(
+                """INSERT INTO campaign_active_characters
+                   (campaign_id, vk_user_id, character_id)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(campaign_id, vk_user_id) DO UPDATE SET
+                     character_id=excluded.character_id,
+                     updated_at=CURRENT_TIMESTAMP""",
+                (campaign_id, int(vk_user_id), int(character_id)),
+            )
+        else:
+            db.execute("""
+                INSERT OR REPLACE INTO active_characters
+                (vk_user_id, character_id) VALUES (?, ?)
+            """, (vk_user_id, character_id))
     return True
 
 
-def get_active_character(vk_user_id):
+def get_active_character(vk_user_id, peer_id=None):
     with connect() as db:
-        row = db.execute("""
-            SELECT c.id, c.name, c.data
-            FROM active_characters a
-            JOIN characters c ON c.id = a.character_id
-            WHERE a.vk_user_id = ? AND c.active = 1
-        """, (vk_user_id,)).fetchone()
+        _campaign_state_tables(db)
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        row = None
+        if campaign_id:
+            excluded = db.execute(
+                """SELECT 1 FROM campaign_character_exclusions
+                   WHERE campaign_id = ? AND vk_user_id = ?""",
+                (campaign_id, int(vk_user_id)),
+            ).fetchone()
+            if excluded:
+                return None
+            row = db.execute("""
+                SELECT c.id, c.name, c.data
+                FROM campaign_active_characters a
+                JOIN characters c ON c.id = a.character_id
+                WHERE a.campaign_id = ? AND a.vk_user_id = ? AND c.active = 1
+            """, (campaign_id, vk_user_id)).fetchone()
+        if row is None:
+            row = db.execute("""
+                SELECT c.id, c.name, c.data
+                FROM active_characters a
+                JOIN characters c ON c.id = a.character_id
+                WHERE a.vk_user_id = ? AND c.active = 1
+            """, (vk_user_id,)).fetchone()
+            if row is not None and campaign_id:
+                db.execute(
+                    """INSERT OR IGNORE INTO campaign_active_characters
+                       (campaign_id, vk_user_id, character_id)
+                       VALUES (?, ?, ?)""",
+                    (campaign_id, int(vk_user_id), int(row[0])),
+                )
+        if not row:
+            return None
+        data = json.loads(row[2])
+        if campaign_id:
+            state = _get_campaign_character_state_db(
+                db, campaign_id, vk_user_id, row[0], data
+            )
+            data = _overlay_campaign_state(data, state)
 
-    if not row:
-        return None
-
-    return {
-        "id": row[0],
-        "name": row[1],
-        "data": json.loads(row[2])
-    }
+    return {"id": row[0], "name": row[1], "data": data}
 
 
 
@@ -1593,6 +1677,240 @@ def get_game_state(character):
         state["extra_inventory"] = []
     return state
 
+def _campaign_id_for_peer_db(db, peer_id):
+    if peer_id is None:
+        return None
+    tables = {
+        row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    if "realm_vk_campaigns" not in tables:
+        return None
+    row = db.execute(
+        "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+        (int(peer_id),),
+    ).fetchone()
+    return str(row[0]) if row else None
+
+
+def has_campaign_binding(peer_id):
+    if peer_id is None:
+        return False
+    with connect() as db:
+        return _campaign_id_for_peer_db(db, peer_id) is not None
+
+
+def _campaign_state_tables(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_character_states (
+            campaign_id TEXT NOT NULL,
+            vk_user_id INTEGER NOT NULL,
+            character_id INTEGER NOT NULL,
+            state_json TEXT NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (campaign_id, character_id)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_active_characters (
+            campaign_id TEXT NOT NULL,
+            vk_user_id INTEGER NOT NULL,
+            character_id INTEGER NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (campaign_id, vk_user_id)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_character_exclusions (
+            campaign_id TEXT NOT NULL,
+            vk_user_id INTEGER NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (campaign_id, vk_user_id)
+        )
+    """)
+
+
+def _table_exists(db, name):
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (name,),
+    ).fetchone() is not None
+
+
+def _get_campaign_character_state_db(
+    db, campaign_id, vk_user_id, character_id, character_data=None
+):
+    """Load or seed one character's mutable state inside the caller's transaction."""
+    _campaign_state_tables(db)
+    row = db.execute(
+        """SELECT state_json FROM campaign_character_states
+           WHERE campaign_id = ? AND character_id = ?""",
+        (str(campaign_id), int(character_id)),
+    ).fetchone()
+    if row:
+        try:
+            state = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Состояние персонажа повреждено: campaign={campaign_id}, character={character_id}."
+            ) from exc
+        if not isinstance(state, dict):
+            raise ValueError(
+                f"Состояние персонажа имеет неверный формат: campaign={campaign_id}, character={character_id}."
+            )
+        return state
+
+    if character_data is None:
+        character_row = db.execute(
+            """SELECT data FROM characters
+               WHERE id = ? AND vk_user_id = ? AND active = 1""",
+            (int(character_id), int(vk_user_id)),
+        ).fetchone()
+        if not character_row:
+            raise ValueError("Персонаж не найден.")
+        try:
+            character_data = json.loads(character_row[0])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("Карточка персонажа повреждена.") from exc
+
+    source = json.loads(json.dumps(character_data, ensure_ascii=False))
+    state = json.loads(json.dumps(
+        source.get("game_state") if isinstance(source.get("game_state"), dict) else {},
+        ensure_ascii=False,
+    ))
+    normalized = get_game_state({"data": source})
+    state.update(normalized)
+    for key in ("armor_class", "level", "experience"):
+        if key not in state and source.get(key) not in (None, ""):
+            state[key] = source[key]
+    if "spells_known" not in state and isinstance(source.get("spells"), list):
+        state["spells_known"] = list(source["spells"])
+
+    # Import old global wallet/inventory once per campaign-character pair.
+    # The legacy tables are deliberately left untouched as a recovery source.
+    if _table_exists(db, "character_wallets"):
+        wallet = db.execute(
+            """SELECT balance_gp FROM character_wallets
+               WHERE character_id = ? AND vk_user_id = ?""",
+            (int(character_id), int(vk_user_id)),
+        ).fetchone()
+        if wallet:
+            state["gold"] = int(wallet[0])
+    if "purchased_inventory" not in state:
+        if _table_exists(db, "character_inventory"):
+            items = db.execute(
+                """SELECT item_name, quantity FROM character_inventory
+                   WHERE character_id = ? ORDER BY item_name""",
+                (int(character_id),),
+            ).fetchall()
+            state["purchased_inventory"] = [
+                {"name": str(item[0]), "quantity": int(item[1])} for item in items
+            ]
+        else:
+            state["purchased_inventory"] = []
+
+    # Legacy pending offers and ledger entries are assigned to the first
+    # campaign that materializes this character state. Later campaigns receive
+    # independent state and do not inherit campaign-specific transactions.
+    if _table_exists(db, "trade_offers"):
+        columns = {item[1] for item in db.execute("PRAGMA table_info(trade_offers)")}
+        if "campaign_id" in columns:
+            db.execute(
+                """UPDATE trade_offers SET campaign_id = ?
+                   WHERE campaign_id IS NULL AND vk_user_id = ? AND character_id = ?""",
+                (str(campaign_id), int(vk_user_id), int(character_id)),
+            )
+    if _table_exists(db, "trade_ledger"):
+        columns = {item[1] for item in db.execute("PRAGMA table_info(trade_ledger)")}
+        if "campaign_id" in columns:
+            db.execute(
+                """UPDATE trade_ledger SET campaign_id = ?
+                   WHERE campaign_id IS NULL AND vk_user_id = ? AND character_id = ?""",
+                (str(campaign_id), int(vk_user_id), int(character_id)),
+            )
+
+    db.execute(
+        """INSERT OR IGNORE INTO campaign_character_states
+           (campaign_id, vk_user_id, character_id, state_json)
+           VALUES (?, ?, ?, ?)""",
+        (
+            str(campaign_id), int(vk_user_id), int(character_id),
+            json.dumps(state, ensure_ascii=False),
+        ),
+    )
+    return state
+
+
+def get_campaign_character_state(peer_id, vk_user_id, character_id):
+    """Return a copy of the active campaign's mutable character state."""
+    with connect() as db:
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        if not campaign_id:
+            return None
+        row = db.execute(
+            """SELECT data FROM characters
+               WHERE id = ? AND vk_user_id = ? AND active = 1""",
+            (int(character_id), int(vk_user_id)),
+        ).fetchone()
+        if not row:
+            return None
+        data = json.loads(row[0])
+        state = _get_campaign_character_state_db(
+            db, campaign_id, vk_user_id, character_id, data
+        )
+        return json.loads(json.dumps(state, ensure_ascii=False))
+
+
+def update_campaign_character_state(peer_id, vk_user_id, character_id, mutate):
+    """Atomically mutate the campaign-owned state, never the source character sheet."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        if not campaign_id:
+            return False, "Для этой беседы ещё не выбрана кампания."
+        row = db.execute(
+            """SELECT data FROM characters
+               WHERE id = ? AND vk_user_id = ? AND active = 1""",
+            (int(character_id), int(vk_user_id)),
+        ).fetchone()
+        if not row:
+            return False, "Персонаж не найден."
+        data = json.loads(row[0])
+        state = _get_campaign_character_state_db(
+            db, campaign_id, vk_user_id, character_id, data
+        )
+        mutate(state)
+        db.execute(
+            """INSERT INTO campaign_character_states
+               (campaign_id, vk_user_id, character_id, state_json, updated_at)
+               VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(campaign_id, character_id) DO UPDATE SET
+                 vk_user_id=excluded.vk_user_id,
+                 state_json=excluded.state_json,
+                 updated_at=CURRENT_TIMESTAMP""",
+            (
+                campaign_id, int(vk_user_id), int(character_id),
+                json.dumps(state, ensure_ascii=False),
+            ),
+        )
+        return True, json.loads(json.dumps(state, ensure_ascii=False))
+
+
+def _overlay_campaign_state(data, state):
+    merged = json.loads(json.dumps(data, ensure_ascii=False))
+    merged["game_state"] = json.loads(json.dumps(state, ensure_ascii=False))
+    if state.get("armor_class") not in (None, ""):
+        merged["armor_class"] = str(state["armor_class"])
+    if state.get("level") not in (None, ""):
+        merged["level"] = state["level"]
+    if state.get("experience") not in (None, ""):
+        merged["experience"] = state["experience"]
+    if isinstance(state.get("spells_known"), list):
+        merged["spells"] = list(state["spells_known"])
+    return merged
+
+
 def update_character_data(vk_user_id, character_id, mutate):
     import json
     with connect() as db:
@@ -1612,7 +1930,7 @@ def update_character_data(vk_user_id, character_id, mutate):
 
 
 
-def set_armor_class(vk_user_id, character_id, value):
+def set_armor_class(vk_user_id, character_id, value, peer_id=None):
     """Set a missing or incorrect AC on an already imported character."""
     try:
         armor_class = int(value)
@@ -1629,16 +1947,24 @@ def set_armor_class(vk_user_id, character_id, value):
             data["fields"] = fields
         fields["text_6agjh"] = str(armor_class)
 
-    try:
-        ok, result = update_character_data(vk_user_id, character_id, mutate)
-    except ValueError as exc:
-        return False, str(exc)
-    if not ok:
-        return False, result
+    if has_campaign_binding(peer_id):
+        ok, result = update_campaign_character_state(
+            peer_id, vk_user_id, character_id,
+            lambda state: state.update({"armor_class": armor_class}),
+        )
+        if not ok:
+            return False, result
+    else:
+        try:
+            ok, result = update_character_data(vk_user_id, character_id, mutate)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
     return True, f"Класс защиты обновлён: {armor_class}."
 
 
-def set_current_hp(vk_user_id, character_id, value):
+def set_current_hp(vk_user_id, character_id, value, peer_id=None):
     def mutate(data):
         state = data.setdefault("game_state", {})
         if not isinstance(state, dict):
@@ -1655,6 +1981,25 @@ def set_current_hp(vk_user_id, character_id, value):
             raise ValueError(f"Хиты должны быть от 0 до {maximum}.")
         state["max_hp"] = maximum
         state["current_hp"] = new_value
+    if has_campaign_binding(peer_id):
+        def update_state(state):
+            try:
+                maximum = int(state.get("max_hp") or 0)
+                new_value = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Не удалось определить числовые значения хитов.") from exc
+            if maximum <= 0:
+                raise ValueError("Максимум хитов не распознан.")
+            if not 0 <= new_value <= maximum:
+                raise ValueError(f"Хиты должны быть от 0 до {maximum}.")
+            state["current_hp"] = new_value
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, update_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, f"Хиты обновлены: {result['current_hp']}/{result['max_hp']}."
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:
@@ -1664,7 +2009,7 @@ def set_current_hp(vk_user_id, character_id, value):
     return True, f"Хиты обновлены: {result['game_state']['current_hp']}/{result['game_state']['max_hp']}."
 
 
-def set_max_hp(vk_user_id, character_id, value):
+def set_max_hp(vk_user_id, character_id, value, peer_id=None):
     def mutate(data):
         state = data.setdefault("game_state", {})
         if not isinstance(state, dict):
@@ -1679,6 +2024,24 @@ def set_max_hp(vk_user_id, character_id, value):
             raise ValueError("Максимум хитов должен быть положительным числом.")
         state["max_hp"] = maximum
         state["current_hp"] = min(max(current, 0), maximum)
+    if has_campaign_binding(peer_id):
+        def update_state(state):
+            try:
+                maximum = int(value)
+                current = int(state.get("current_hp") if state.get("current_hp") is not None else maximum)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Не удалось определить числовые значения хитов.") from exc
+            if maximum < 1:
+                raise ValueError("Максимум хитов должен быть положительным числом.")
+            state["max_hp"] = maximum
+            state["current_hp"] = min(max(current, 0), maximum)
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, update_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, f"Максимум хитов: {result['max_hp']}. Текущие: {result['current_hp']}."
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:
@@ -1688,7 +2051,73 @@ def set_max_hp(vk_user_id, character_id, value):
     return True, f"Максимум хитов: {result['game_state']['max_hp']}. Текущие: {result['game_state']['current_hp']}."
 
 
-def change_gold(vk_user_id, character_id, amount, set_to=False):
+def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
+    """Add or subtract campaign XP without changing the reusable character sheet."""
+    try:
+        amount = int(amount)
+    except (TypeError, ValueError):
+        return False, "Опыт должен быть целым числом."
+
+    if has_campaign_binding(peer_id):
+        def mutate(state):
+            try:
+                current = int(state.get("experience") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Текущий опыт персонажа повреждён.") from exc
+            updated = current + amount
+            if updated < 0:
+                raise ValueError("Опыт не может быть отрицательным.")
+            state["experience"] = updated
+        try:
+            ok, state = update_campaign_character_state(
+                peer_id, vk_user_id, character_id, mutate
+            )
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, state
+        return True, f"Опыт: {state['experience']}."
+
+    def mutate_legacy(data):
+        try:
+            current = int(data.get("experience") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Текущий опыт персонажа повреждён.") from exc
+        updated = current + amount
+        if updated < 0:
+            raise ValueError("Опыт не может быть отрицательным.")
+        data["experience"] = updated
+    try:
+        ok, data = update_character_data(vk_user_id, character_id, mutate_legacy)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, data
+    return True, f"Опыт: {data['experience']}."
+
+
+def set_character_level(vk_user_id, character_id, level, peer_id=None):
+    """Set a confirmed D&D level for this campaign; XP never levels up implicitly."""
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        return False, "Уровень должен быть числом от 1 до 20."
+    if not 1 <= level <= 20:
+        return False, "Уровень должен быть от 1 до 20."
+    if has_campaign_binding(peer_id):
+        ok, state = update_campaign_character_state(
+            peer_id, vk_user_id, character_id,
+            lambda value: value.update({"level": level}),
+        )
+        return (True, f"Уровень: {level}.") if ok else (False, state)
+    ok, data = update_character_data(
+        vk_user_id, character_id,
+        lambda value: value.update({"level": level}),
+    )
+    return (True, f"Уровень: {level}.") if ok else (False, data)
+
+
+def change_gold(vk_user_id, character_id, amount, set_to=False, peer_id=None):
     def mutate(data):
         state = data.get("game_state")
         if not isinstance(state, dict):
@@ -1703,6 +2132,24 @@ def change_gold(vk_user_id, character_id, amount, set_to=False):
         if new_gold < 0:
             raise ValueError("Недостаточно золота.")
         state["gold"] = new_gold
+    if has_campaign_binding(peer_id):
+        def update_state(state):
+            if "gold" not in state and not set_to:
+                raise ValueError("Баланс золота ещё не задан.")
+            try:
+                new_gold = int(amount) if set_to else int(state.get("gold", 0)) + int(amount)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Золото должно быть целым числом.") from exc
+            if new_gold < 0:
+                raise ValueError("Недостаточно золота.")
+            state["gold"] = new_gold
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, update_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, f"Золото: {result['gold']} зм."
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:
@@ -1712,7 +2159,7 @@ def change_gold(vk_user_id, character_id, amount, set_to=False):
     return True, f"Золото: {result['game_state']['gold']} зм."
 
 
-def change_inventory(vk_user_id, character_id, item, remove=False):
+def change_inventory(vk_user_id, character_id, item, remove=False, peer_id=None):
     item = str(item).strip()
     if not item or len(item) > 120:
         return False, "Укажи название предмета (до 120 символов)."
@@ -1741,6 +2188,32 @@ def change_inventory(vk_user_id, character_id, item, remove=False):
             if any(x.casefold() == item.casefold() for x in items):
                 raise ValueError("Этот предмет уже есть в дополнительном инвентаре.")
             items.append(item)
+    if has_campaign_binding(peer_id):
+        def update_state(state):
+            raw_items = state.get("extra_inventory")
+            if not isinstance(raw_items, list):
+                raw_items = []
+            items = [
+                str(value).strip() for value in raw_items
+                if value is not None and str(value).strip()
+            ]
+            if remove:
+                match = next((x for x in items if x.casefold() == item.casefold()), None)
+                if match is None:
+                    raise ValueError("Такого предмета нет в дополнительном инвентаре.")
+                items.remove(match)
+            else:
+                if any(x.casefold() == item.casefold() for x in items):
+                    raise ValueError("Этот предмет уже есть в дополнительном инвентаре.")
+                items.append(item)
+            state["extra_inventory"] = items
+        try:
+            ok, result = update_campaign_character_state(peer_id, vk_user_id, character_id, update_state)
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, result
+        return True, "Предмет удалён." if remove else f"Добавлено: {item}."
     try:
         ok, result = update_character_data(vk_user_id, character_id, mutate)
     except ValueError as exc:

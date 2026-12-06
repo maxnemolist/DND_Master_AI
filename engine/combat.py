@@ -300,8 +300,13 @@ def record_combat_event(state: CombatState, event_text: str) -> None:
 def roll_initiative(combatant: Combatant) -> Combatant:
     """Roll d20 + DEX modifier. Mutates combatant.initiative in place."""
     dex_mod = compute_modifier(combatant.character.ability_scores.get(Ability.DEX))
+    initiative_modifier = (
+        int(combatant.character.initiative_bonus)
+        if combatant.character.initiative_bonus is not None
+        else dex_mod
+    )
     result = roll("1d20")
-    combatant.initiative = result.total + dex_mod
+    combatant.initiative = result.total + initiative_modifier
     return combatant
 
 
@@ -328,10 +333,10 @@ def start_combat(
     if trigger is None or trigger.surprise_side == InitiativeSide.BOTH_READY:
         ordered = _sort_by_initiative(combatants)
     elif trigger.surprise_side == InitiativeSide.PLAYERS:
-        ordered = _order_player_surprise(combatants, trigger)
+        ordered = _sort_by_initiative(combatants)
         _apply_surprise_to_enemies(combatants, trigger)
     elif trigger.surprise_side == InitiativeSide.NPCS:
-        ordered = _order_npc_surprise(combatants, trigger)
+        ordered = _sort_by_initiative(combatants)
         _apply_surprise_to_players(combatants)
     else:  # pragma: no cover — StrEnum exhaustiveness guard
         raise ValueError(f"Unknown surprise_side: {trigger.surprise_side}")

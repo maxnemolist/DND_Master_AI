@@ -158,6 +158,42 @@ class CampaignMemoryTests(unittest.TestCase):
         self.assertEqual(rows, [("user", "Последняя сцена перед передачей")])
         self.assertEqual(binding, (peer_a,))
 
+
+    def test_failed_campaign_switch_rolls_back_memory_migration_and_binding(self) -> None:
+        peer = 2000000001
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                "INSERT INTO messages(peer_id, role, content) VALUES (?, ?, ?)",
+                (peer, "user", "Не должна потеряться последняя сцена"),
+            )
+            db.execute("""
+                CREATE TRIGGER reject_campaign_binding
+                BEFORE INSERT ON realm_vk_campaigns
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated binding failure');
+                END
+            """)
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            bind_peer_to_campaign(peer, "campaign-b", self.db_path)
+
+        with sqlite3.connect(self.db_path) as db:
+            binding = db.execute(
+                "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+                (peer,),
+            ).fetchone()
+            migrated = db.execute(
+                "SELECT COUNT(*) FROM campaign_messages WHERE campaign_id = ?",
+                ("campaign-a",),
+            ).fetchone()[0]
+            legacy = db.execute(
+                "SELECT COUNT(*) FROM messages WHERE peer_id = ?",
+                (peer,),
+            ).fetchone()[0]
+        self.assertEqual(binding, ("campaign-a",))
+        self.assertEqual(migrated, 0)
+        self.assertEqual(legacy, 1)
+
     def test_world_facts_are_campaign_scoped(self) -> None:
         add_world_fact(2000000001, "событие", "Факт кампании А", self.db_path)
         bind_peer_to_campaign(2000000001, "campaign-b", self.db_path)

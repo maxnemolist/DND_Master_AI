@@ -53,6 +53,50 @@ class UnifiedStateAuditTests(unittest.TestCase):
                     "INSERT INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
                     (77, "campaign-1"),
                 )
+                db.execute("""
+                    CREATE TABLE campaign_character_states (
+                        campaign_id TEXT, vk_user_id INTEGER, character_id INTEGER,
+                        state_json TEXT
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE campaign_active_characters (
+                        campaign_id TEXT, vk_user_id INTEGER, character_id INTEGER
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE campaign_messages (
+                        id INTEGER PRIMARY KEY, campaign_id TEXT, peer_id INTEGER,
+                        role TEXT, content TEXT
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE campaign_world_facts (
+                        id INTEGER PRIMARY KEY, campaign_id TEXT, peer_id INTEGER,
+                        category TEXT, fact TEXT
+                    )
+                """)
+                db.execute(
+                    """INSERT INTO campaign_character_states
+                       VALUES (?, ?, ?, ?)""",
+                    ("campaign-1", 123, 4, json.dumps({"current_hp": 9, "max_hp": 20})),
+                )
+                db.execute(
+                    "INSERT INTO campaign_active_characters VALUES (?, ?, ?)",
+                    ("campaign-1", 123, 4),
+                )
+                db.execute(
+                    """INSERT INTO campaign_messages
+                       (campaign_id, peer_id, role, content)
+                       VALUES (?, ?, ?, ?)""",
+                    ("campaign-1", 77, "user", "Привет"),
+                )
+                db.execute(
+                    """INSERT INTO campaign_world_facts
+                       (campaign_id, peer_id, category, fact)
+                       VALUES (?, ?, ?, ?)""",
+                    ("campaign-1", 77, "место", "Маяк"),
+                )
 
             engine = get_engine(f"sqlite:///{realmai_db_path}")
             try:
@@ -105,6 +149,11 @@ class UnifiedStateAuditTests(unittest.TestCase):
         self.assertEqual(report["characters_checked"], 1)
         self.assertEqual(report["campaigns_checked"], 1)
         self.assertEqual(report["entities_with_differences"], 0)
+        self.assertEqual(report["campaign_integrity"]["character_state_rows_checked"], 1)
+        self.assertEqual(report["campaign_integrity"]["active_character_rows_checked"], 1)
+        self.assertEqual(report["campaign_integrity"]["campaign_memory_rows"]["campaign_messages"], 1)
+        self.assertEqual(report["campaign_integrity"]["campaign_memory_rows"]["campaign_world_facts"], 1)
+        self.assertEqual(report["campaign_integrity"]["integrity_errors"], 0)
         self.assertTrue(report["characters"][0]["matches"])
         self.assertTrue(report["campaigns"][0]["matches"])
         self.assertEqual(original_character_count, 1)

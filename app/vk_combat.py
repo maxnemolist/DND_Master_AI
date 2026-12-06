@@ -59,6 +59,7 @@ from engine.conditions import (
     has_disadvantage_on_attacks,
     imposes_disadvantage_on_attackers,
     is_incapacitated,
+    cannot_act_due_to_surprise,
 )
 from engine.dice import parse_dice
 from engine.inventory import (
@@ -399,19 +400,29 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     if current_hp < 0 or current_hp > max_hp:
         current_hp = max_hp
 
-    # Persist corrected PDF-import values, including the legacy case where
-    # AC was copied into HP but maximum HP was already present separately.
-    def persist_hp_state(stored):
-        stored["hp"] = str(current_hp)
-        stored["max_hp"] = str(max_hp)
-        saved_state = stored.setdefault("game_state", {})
-        saved_state["current_hp"] = current_hp
-        saved_state["max_hp"] = max_hp
-        saved_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
+    # Corrected HP belongs to this campaign, not to the reusable PDF/Dice20
+    # source sheet. Keep the original character record immutable.
+    def persist_hp_state(campaign_state):
+        campaign_state["current_hp"] = current_hp
+        campaign_state["max_hp"] = max_hp
+        campaign_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
 
-    characters.update_character_data(
-        int(member["user_id"]), int(member["id"]), persist_hp_state
-    )
+    if member.get("peer_id") is not None and characters.has_campaign_binding(member["peer_id"]):
+        characters.update_campaign_character_state(
+            int(member["peer_id"]), int(member["user_id"]), int(member["id"]),
+            persist_hp_state,
+        )
+    else:
+        def persist_legacy_state(stored):
+            stored["hp"] = str(current_hp)
+            stored["max_hp"] = str(max_hp)
+            saved_state = stored.setdefault("game_state", {})
+            saved_state["current_hp"] = current_hp
+            saved_state["max_hp"] = max_hp
+            saved_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
+        characters.update_character_data(
+            int(member["user_id"]), int(member["id"]), persist_legacy_state
+        )
 
     try:
         ac = _number(data.get("armor_class"), "класс защиты", 1, 40)
@@ -427,6 +438,13 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         race=race,
         char_class=char_class,
         level=level,
+        xp=(
+            _number(
+                state.get("experience", data.get("experience")),
+                "опыт", 0, 2_147_483_647,
+            )
+            if str(state.get("experience", data.get("experience")) or "").strip() else 0
+        ),
         ability_scores=scores,
         hp=current_hp,
         max_hp=max_hp,
@@ -435,6 +453,10 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         ac=ac,
         speed=RACIAL_SPEED[race],
         proficiency_bonus=compute_proficiency_bonus(level),
+        initiative_bonus=(
+            _number(data.get("initiative"), "бонус инициативы", -20, 20)
+            if str(data.get("initiative") or "").strip() else None
+        ),
         saving_throw_proficiencies=CLASS_SAVING_THROWS[char_class],
         hit_die=CLASS_HIT_DIE[char_class],
         size=RACIAL_SIZE[race],
@@ -452,7 +474,12 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         str(attack.get("name") or "") for attack in parsed_attacks
     ).casefold()
     extra_items = state.get("extra_inventory") or []
-    equipment_text += " " + " ".join(str(x) for x in extra_items).casefold()
+    purchased_items = state.get("purchased_inventory") or []
+    purchased_names = [
+        str(item.get("name")) for item in purchased_items
+        if isinstance(item, dict) and item.get("name")
+    ]
+    equipment_text += " " + " ".join(str(x) for x in extra_items + purchased_names).casefold()
     weapons = [
         item for name, item in ITEM_CATALOG.items()
         if isinstance(item, Weapon) and name.casefold() in equipment_text
@@ -767,14 +794,15 @@ def _sync_player_hp(peer_id: int, session) -> None:
 
         spellcaster = getattr(combatant, "spellcaster", None)
 
-        def mutate(data: dict[str, Any], current=combatant.character.hp,
+        def mutate(game_state: dict[str, Any], current=combatant.character.hp,
                    maximum=combatant.character.max_hp,
                    temporary=combatant.character.temporary_hp,
                    spell_state=spellcaster) -> None:
-            game_state = data.setdefault("game_state", {})
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
+            game_state["experience"] = max(0, int(getattr(combatant.character, "xp", 0) or 0))
+            game_state["level"] = int(getattr(combatant.character, "level", 1) or 1)
             if spell_state is not None:
                 game_state["spells_known"] = list(spell_state.spells_known)
                 game_state["spell_slots"] = [
@@ -790,9 +818,19 @@ def _sync_player_hp(peer_id: int, session) -> None:
                     for level in range(1, 10)
                 ]
 
-        characters.update_character_data(
-            int(member["user_id"]), int(member["id"]), mutate
-        )
+        if characters.has_campaign_binding(peer_id):
+            characters.update_campaign_character_state(
+                peer_id, int(member["user_id"]), int(member["id"]), mutate
+            )
+        else:
+            def mutate_legacy(data):
+                data["game_state"] = dict(data.get("game_state") or {})
+                mutate(data["game_state"])
+                data["experience"] = max(0, int(getattr(combatant.character, "xp", 0) or 0))
+                data["level"] = int(getattr(combatant.character, "level", 1) or 1)
+            characters.update_character_data(
+                int(member["user_id"]), int(member["id"]), mutate_legacy
+            )
 
 
 def _combat_state(peer_id: int):
@@ -1072,7 +1110,12 @@ def cast_combat_spell(
 
 
 def _require_action_capable(combatant) -> None:
-    """Reject actions that the D&D incapacitation rules prohibit."""
+    """Reject actions prohibited by incapacitation or first-turn surprise."""
+    if cannot_act_due_to_surprise(combatant.conditions):
+        raise ValueError(
+            f"{combatant.name} застигнут врасплох и пропускает первый ход. "
+            "Используй /бой пропустить."
+        )
     if combatant.character.hp <= 0 or is_incapacitated(combatant.conditions):
         raise ValueError(
             f"{combatant.name} не может совершать действия: персонаж недееспособен."
@@ -1482,6 +1525,12 @@ def _run_npc_turns(session) -> list[str]:
         if current.side == CombatSide.PLAYER:
             break
         guard += 1
+        if cannot_act_due_to_surprise(current.conditions):
+            summary = f"{current.name} застигнут врасплох и пропускает первый ход."
+            record_combat_event(state, summary)
+            messages.append(f"👹 {summary}")
+            advance_turn(state)
+            continue
         if current.stat_block is not None:
             plan = decide_action_for(current, state, session.current_location)
             summary = execute_action_plan(current, plan, state, session.current_location)
