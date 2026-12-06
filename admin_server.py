@@ -94,6 +94,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 .btn.danger{background:#713c35;color:#fff;border:1px solid #9a5849}.btn.danger:hover{background:#8c493d}
 .char-roster .list{margin-top:12px;max-height:68vh;overflow:auto}
 .char-roster .list button{display:flex;flex-direction:column;gap:3px}
+.roster-avatar{width:38px;height:38px;flex:0 0 38px;border-radius:50%;overflow:hidden;display:grid;place-items:center;background:#342b2b;border:1px solid #765144;color:#ffe0c8;font-weight:800}.roster-avatar img{width:100%;height:100%;object-fit:cover}.roster-entry{display:flex;align-items:center;gap:10px}.roster-copy{min-width:0;display:flex;flex-direction:column;gap:3px}
 .char-roster .list button:before{content:"";display:none}
 .char-roster .list button.selected{border-color:#f47d62;background:#2c2422;box-shadow:inset 3px 0 #f47d62}
 .char-roster .roster-sub{font-size:11px;color:#91a0ad}
@@ -293,7 +294,8 @@ async function loadCharacters(){
   r.characters.forEach(c=>{
    const b=document.createElement('button');
    b.className=String(c.id)===String(selectedCharacter)?'selected':'';
-   b.innerHTML='<strong>'+escapeHtml(c.name)+'</strong><span class="roster-sub">'+escapeHtml(c.char_class||'Класс не указан')+' · ур. '+escapeHtml(c.level||'?')+'</span><span class="roster-sub">❤ '+c.hp+'/'+c.max_hp+' · КД '+(c.ac||'—')+'</span>';
+   const avatar=c.portrait_url?'<img src="'+escapeHtml(c.portrait_url)+'" alt="">':escapeHtml((c.name||'?').trim().slice(0,1).toUpperCase());
+   b.innerHTML='<span class="roster-entry"><span class="roster-avatar">'+avatar+'</span><span class="roster-copy"><strong>'+escapeHtml(c.name)+'</strong><span class="roster-sub">'+escapeHtml(c.char_class||'Класс не указан')+' · ур. '+escapeHtml(c.level||'?')+'</span><span class="roster-sub">❤ '+c.hp+'/'+c.max_hp+' · КД '+(c.ac||'—')+'</span></span></span>';
    b.onclick=()=>openCharacter(c);
    $('character-list').appendChild(b);
   });
@@ -755,6 +757,11 @@ def list_player_characters() -> list[dict[str, Any]]:
             "char_class": data.get("class") or "",
             "race": data.get("race") or "",
             "level": data.get("level") or "",
+            "portrait_url": (
+                f"/portraits/{character_id}?v={(PORTRAITS_DIR / f'{character_id}.webp').stat().st_mtime_ns}"
+                if (PORTRAITS_DIR / f"{character_id}.webp").is_file()
+                else ""
+            ),
             "hp": _try_int(hp),
             "max_hp": _try_int(maximum),
             "ac": _try_int(data.get("armor_class")),
@@ -1094,7 +1101,7 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
     portrait_url = str(portrait).strip() if isinstance(portrait, str) else ""
     local_portrait = PORTRAITS_DIR / f"{cid}.webp"
     if local_portrait.is_file():
-        portrait_url = f"/portraits/{cid}"
+        portrait_url = f"/portraits/{cid}?v={local_portrait.stat().st_mtime_ns}"
     elif not portrait_url.startswith(("https://", "http://")):
         portrait_url = ""
 
