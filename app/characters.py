@@ -1370,13 +1370,22 @@ def list_characters(vk_user_id):
         ).fetchall()
 
 
-def get_character(vk_user_id, character_id):
+def get_character(vk_user_id, character_id, peer_id=None):
     with connect() as db:
         row = db.execute(
             """SELECT id, name, data FROM characters
                WHERE id = ? AND vk_user_id = ? AND active = 1""",
             (character_id, vk_user_id)
         ).fetchone()
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        if row and campaign_id:
+            data = json.loads(row[2])
+            state = _get_campaign_character_state_db(
+                db, campaign_id, vk_user_id, character_id, data
+            )
+            row = (row[0], row[1], json.dumps(
+                _overlay_campaign_state(data, state), ensure_ascii=False
+            ))
     return row
 
 
@@ -1433,6 +1442,11 @@ def _archive_character_in_db(db, vk_user_id, character_id):
             "DELETE FROM active_characters WHERE vk_user_id = ? AND character_id = ?",
             (vk_user_id, character_id),
         )
+    if "campaign_active_characters" in tables:
+        db.execute(
+            "DELETE FROM campaign_active_characters WHERE vk_user_id = ? AND character_id = ?",
+            (vk_user_id, character_id),
+        )
     db.execute(
         "DELETE FROM pending_deletions WHERE vk_user_id = ? AND character_id = ?",
         (vk_user_id, character_id),
@@ -1484,39 +1498,62 @@ def init_active_characters():
                 character_id INTEGER NOT NULL
             )
         """)
+        _campaign_state_tables(db)
 
 
-def select_character(vk_user_id, character_id):
+def select_character(vk_user_id, character_id, peer_id=None):
     character = get_character(vk_user_id, character_id)
     if not character:
         return False
 
     with connect() as db:
-        db.execute("""
-            INSERT OR REPLACE INTO active_characters
-            (vk_user_id, character_id) VALUES (?, ?)
-        """, (vk_user_id, character_id))
-
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        if campaign_id:
+            db.execute(
+                """INSERT INTO campaign_active_characters
+                   (campaign_id, vk_user_id, character_id)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(campaign_id, vk_user_id) DO UPDATE SET
+                     character_id=excluded.character_id,
+                     updated_at=CURRENT_TIMESTAMP""",
+                (campaign_id, int(vk_user_id), int(character_id)),
+            )
+        else:
+            db.execute("""
+                INSERT OR REPLACE INTO active_characters
+                (vk_user_id, character_id) VALUES (?, ?)
+            """, (vk_user_id, character_id))
     return True
 
 
-def get_active_character(vk_user_id):
+def get_active_character(vk_user_id, peer_id=None):
     with connect() as db:
-        row = db.execute("""
-            SELECT c.id, c.name, c.data
-            FROM active_characters a
-            JOIN characters c ON c.id = a.character_id
-            WHERE a.vk_user_id = ? AND c.active = 1
-        """, (vk_user_id,)).fetchone()
+        campaign_id = _campaign_id_for_peer_db(db, peer_id)
+        row = None
+        if campaign_id:
+            row = db.execute("""
+                SELECT c.id, c.name, c.data
+                FROM campaign_active_characters a
+                JOIN characters c ON c.id = a.character_id
+                WHERE a.campaign_id = ? AND a.vk_user_id = ? AND c.active = 1
+            """, (campaign_id, vk_user_id)).fetchone()
+        if row is None:
+            row = db.execute("""
+                SELECT c.id, c.name, c.data
+                FROM active_characters a
+                JOIN characters c ON c.id = a.character_id
+                WHERE a.vk_user_id = ? AND c.active = 1
+            """, (vk_user_id,)).fetchone()
+        if not row:
+            return None
+        data = json.loads(row[2])
+        if campaign_id:
+            state = _get_campaign_character_state_db(
+                db, campaign_id, vk_user_id, row[0], data
+            )
+            data = _overlay_campaign_state(data, state)
 
-    if not row:
-        return None
-
-    return {
-        "id": row[0],
-        "name": row[1],
-        "data": json.loads(row[2])
-    }
+    return {"id": row[0], "name": row[1], "data": data}
 
 
 
