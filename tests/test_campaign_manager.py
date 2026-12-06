@@ -4,6 +4,9 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import re
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -129,6 +132,27 @@ class CampaignManagerTests(unittest.TestCase):
             ).fetchone()
         self.assertIsNone(binding)
         self.assertIsNotNone(state)
+
+
+    def test_embedded_admin_panel_javascript_parses(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node.js is not installed in this test environment")
+        source = Path(admin_server.__file__).read_text(encoding="utf-8")
+        page = re.search(r'HTML_PAGE\\s*=\\s*r"""(.*?)"""', source, re.S)
+        self.assertIsNotNone(page)
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", page.group(1), re.S)
+        self.assertTrue(scripts)
+        with tempfile.TemporaryDirectory() as folder:
+            script_path = Path(folder) / "admin-panel.js"
+            script_path.write_text("\\n".join(scripts), encoding="utf-8")
+            result = subprocess.run(
+                [node, "--check", str(script_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_archived_campaign_is_visible_but_not_renamable(self):
         campaign = admin_server.create_campaign("Архивируемая")
