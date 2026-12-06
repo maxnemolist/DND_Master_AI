@@ -30,7 +30,9 @@ class Character(BaseModel):
     char_class: CharacterClass
     level: int = Field(default=1, ge=1, le=20)
     xp: int = Field(default=0, ge=0)
-    initiative_bonus: int = Field(default=0, ge=-20, le=20)
+    initiative_bonus: int | None = Field(default=None, ge=-20, le=20)
+    """Total initiative modifier from the character sheet, when provided.
+    None falls back to the DEX modifier calculated by the rules engine."""
 
     ability_scores: AbilityScores
     hp: int = Field(ge=0)
