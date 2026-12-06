@@ -8,7 +8,7 @@ from engine.combat import Combatant, CombatSide, CombatState, roll_initiative
 from engine.inventory import create_inventory
 
 
-def _combatant(initiative_bonus: int) -> Combatant:
+def _combatant(initiative_bonus: int | None) -> Combatant:
     character = Character(
         name="Тестовый воин",
         race=Race.HUMAN,
@@ -39,12 +39,12 @@ def test_initiative_includes_imported_character_sheet_bonus():
     combatant = _combatant(initiative_bonus=3)
     with patch("engine.combat.roll", return_value=SimpleNamespace(total=10)):
         roll_initiative(combatant)
-    # d20 10 + DEX modifier 2 + character-sheet initiative bonus 3.
-    assert combatant.initiative == 15
+    # The character-sheet value is already the total modifier.
+    assert combatant.initiative == 13
 
 
 def test_initiative_without_sheet_bonus_keeps_legacy_dex_modifier_rule():
-    combatant = _combatant(initiative_bonus=0)
+    combatant = _combatant(initiative_bonus=None)
     with patch("engine.combat.roll", return_value=SimpleNamespace(total=10)):
         roll_initiative(combatant)
     assert combatant.initiative == 12
