@@ -158,6 +158,7 @@ class CampaignManagerTests(unittest.TestCase):
     def test_unassign_overrides_legacy_global_active_character_fallback(self):
         campaign = admin_server.create_campaign("Состав партии")
         campaign_id = campaign["id"]
+        admin_server.bind_campaign_to_peer(campaign_id, 90001)
         self.assertTrue(characters.select_character(200, 1))
         admin_server.assign_character_to_campaign(campaign_id, 1)
         self.assertEqual(characters.get_active_character(200)["id"], 1)
