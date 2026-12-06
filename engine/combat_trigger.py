@@ -42,7 +42,7 @@ class CombatTriggerKind(StrEnum):
 
 
 class InitiativeSide(StrEnum):
-    """Which side, if any, has initiative-by-surprise on the first round.
+    """Which side, if any, is surprised during the first round.
 
     - ``PLAYERS``: the player side catches the NPCs off-guard. Each named
       enemy starts SURPRISED, but everyone still acts in rolled initiative order.
