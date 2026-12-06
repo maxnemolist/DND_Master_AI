@@ -30,6 +30,7 @@ class Character(BaseModel):
     char_class: CharacterClass
     level: int = Field(default=1, ge=1, le=20)
     xp: int = Field(default=0, ge=0)
+    initiative_bonus: int = Field(default=0, ge=-20, le=20)
 
     ability_scores: AbilityScores
     hp: int = Field(ge=0)
