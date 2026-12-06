@@ -1363,6 +1363,77 @@ def find_pdf_attachment(message):
     return None
 
 
+MAX_VK_PORTRAIT_BYTES = 8 * 1024 * 1024
+
+
+def find_photo_attachment(message):
+    """Return the largest available image URL from a VK photo attachment."""
+    for attachment in message.get("attachments", []):
+        if attachment.get("type") != "photo":
+            continue
+        photo = attachment.get("photo") or {}
+        sizes = photo.get("sizes") if isinstance(photo.get("sizes"), list) else []
+        candidates = [
+            item for item in sizes
+            if isinstance(item, dict) and isinstance(item.get("url"), str)
+        ]
+        if candidates:
+            largest = max(
+                candidates,
+                key=lambda item: int(item.get("width") or 0) * int(item.get("height") or 0),
+            )
+            return largest["url"]
+        original = photo.get("orig_photo") if isinstance(photo.get("orig_photo"), dict) else {}
+        for key in ("url", "photo_2560", "photo_1280", "photo_807", "photo_604"):
+            value = original.get(key) or photo.get(key)
+            if isinstance(value, str) and value.startswith("https://"):
+                return value
+    return None
+
+
+def handle_character_photo(user_id, peer_id, message):
+    """Download a VK photo and save it as the selected character's portrait."""
+    active = characters.get_active_character(user_id)
+    if not active:
+        send_message(
+            peer_id,
+            "Сначала выбери персонажа командой /персонаж выбрать ID, "
+            "затем отправь его фотографию.",
+        )
+        return
+    photo_url = find_photo_attachment(message)
+    if not photo_url:
+        send_message(peer_id, "Не удалось получить фотографию из сообщения. Отправь изображение ещё раз.")
+        return
+
+    response = None
+    try:
+        if not photo_url.startswith("https://"):
+            raise ValueError("Ссылка на фотографию должна использовать HTTPS.")
+        response = requests.get(photo_url, timeout=30, stream=True)
+        response.raise_for_status()
+        raw = bytearray()
+        for chunk in response.iter_content(65536):
+            if not chunk:
+                continue
+            raw.extend(chunk)
+            if len(raw) > MAX_VK_PORTRAIT_BYTES:
+                raise ValueError("Фотография больше 8 МБ. Отправь изображение меньшего размера.")
+        from admin_server import save_character_portrait
+        save_character_portrait(int(active["id"]), bytes(raw))
+        send_message(
+            peer_id,
+            f"🖼 Фото персонажа «{active['name']}» обновлено. "
+            "Аватар появится в веб-панели при следующем обновлении карточки.",
+        )
+    except Exception as error:
+        print(f"Ошибка загрузки портрета персонажа из VK: {error}")
+        send_message(peer_id, f"Не удалось сохранить фото персонажа: {error}")
+    finally:
+        if response is not None:
+            response.close()
+
+
 
 MAX_VK_DICE20_JSON_BYTES = 2 * 1024 * 1024
 
@@ -1805,6 +1876,17 @@ def handle_character_command(user_id, peer_id, text):
         send_message(peer_id, "Перемещение персонажа в архив отменено.")
         return
 
+    if command in {"фото", "аватар"}:
+        active = characters.get_active_character(user_id)
+        if not active:
+            send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
+        else:
+            send_message(
+                peer_id,
+                f"Пришли фотографию отдельным сообщением — я установлю её как аватар «{active['name']}»."
+            )
+        return
+
     if command == "импорт":
         send_message(
             peer_id,
@@ -1997,6 +2079,11 @@ def main():
                     PDF_IMPORT_POOL.submit(
                         import_pdf_from_url, pdf_url, user_id, peer_id
                     )
+                    continue
+
+                if find_photo_attachment(msg):
+                    party.register_member(peer_id, user_id)
+                    handle_character_photo(user_id, peer_id, msg)
                     continue
 
                 if not text:
