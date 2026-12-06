@@ -2239,11 +2239,11 @@ def parse_adventure(adventure_id: str) -> dict[str, Any]:
 
 
 def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
-    """Bind a campaign to a VK conversation and start a clean context epoch.
+    """Bind a campaign to a VK conversation without mixing campaign memory.
 
-    Old chat messages and world facts remain stored; offsets hide them from the
-    newly selected campaign. A running RealmVKService drops its cached session
-    so the next turn loads the newly bound campaign.
+    The currently active legacy peer memory is first copied to its old
+    campaign. Campaign-owned dialogue and facts remain available when switching
+    away and later returning. A running RealmVKService drops its cached session.
     """
     if not _realmai_db_exists():
         raise ValueError("База RealmAI ещё не создана.")
