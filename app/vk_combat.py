@@ -1058,6 +1058,8 @@ def cast_combat_spell(
     if caster.spellcaster is None:
         raise ValueError(f"{caster.name} не является заклинателем.")
     pending = _get_pending(peer_id)
+    if pending is not None and not _pending_matches(peer_id, pending, session, state):
+        pending = None
     if pending is not None:
         raise ValueError("Сначала заверши ожидаемый бросок атаки или урона.")
     canonical = _canonical_spell_name(spell_name)
@@ -1146,6 +1148,8 @@ def cast_combat_spell(
                 "damage_expr": damage_expr,
                 "needs_two_rolls": _spell_attack_needs_two_rolls(caster, target),
             },
+            campaign_id=str(session.campaign.id),
+            combat_id=str(state.combat_id),
         )
         dice_hint = "два d20 (преимущество/помеха)" if _spell_attack_needs_two_rolls(caster, target) else "один d20"
         return (
@@ -1193,6 +1197,8 @@ def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: st
     attacker = _require_current_player(peer_id, user_id, state)
     _require_action_capable(attacker)
     pending = _get_pending(peer_id)
+    if pending is not None and not _pending_matches(peer_id, pending, session, state):
+        pending = None
     if pending is not None:
         if pending[0] == int(user_id):
             stage_label = "бросок атаки" if pending[1] == "attack" else "бросок урона"
@@ -1235,6 +1241,8 @@ def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: st
             "weapon": weapon.name,
             "needs_two_rolls": two_rolls,
         },
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
     )
     dice_hint = "два d20 (преимущество/помеха)" if two_rolls else "один d20"
     return (
@@ -1277,6 +1285,8 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     if not pending or pending[0] != int(user_id) or pending[1] != "attack":
         raise ValueError("Нет ожидающего броска атаки для этого игрока.")
     service, session, state = _combat_state(peer_id)
+    if not _pending_matches(peer_id, pending, session, state):
+        raise ValueError("Ожидающий бросок относится к другой кампании или бою. Начни действие заново.")
     payload = pending[2]
     attacker = _require_current_player(peer_id, user_id, state)
     _require_action_capable(attacker)
@@ -1316,6 +1326,8 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
             "attack_total": result.attack_total,
             "damage_expr": damage_expr,
         },
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
     )
     return (
         f"🎯 Попадание по {defender.name}! "
@@ -1329,6 +1341,8 @@ def process_spell_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> s
     if not pending or pending[0] != int(user_id) or pending[1] != "spell_attack":
         raise ValueError("Нет ожидающего броска атаки заклинанием.")
     service, session, state = _combat_state(peer_id)
+    if not _pending_matches(peer_id, pending, session, state):
+        raise ValueError("Ожидающий бросок относится к другой кампании или бою. Начни действие заново.")
     payload = pending[2]
     caster = _require_current_player(peer_id, user_id, state)
     _require_action_capable(caster)
@@ -1388,6 +1402,8 @@ def process_spell_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> s
             "attack_total": total,
             "damage_expr": damage_expr,
         },
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
     )
     return (
         f"🎯 Попадание заклинанием «{payload['spell_name']}» по {target.name}: "
@@ -1423,6 +1439,9 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
             f"Результат {total} невозможен для {payload['damage_expr']} "
             f"(допустимо {minimum}–{maximum})."
         )
+    effective_damage = calculate_effective_damage(
+        target.character, int(total), spell.damage_type, target.stat_block
+    )
     apply_damage(
         target,
         int(total),
@@ -1433,16 +1452,16 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     damage_type = spell.damage_type.value if spell.damage_type else "магического"
     record_combat_event(
         state,
-        f"{caster.name} наносит {target.name} {int(total)} {damage_type} "
-        f"урона заклинанием «{spell.name}».",
+        f"{caster.name} наносит {target.name} {effective_damage} {damage_type} "
+        f"урона заклинанием «{spell.name}» (до защит: {int(total)}).",
     )
     _clear_pending(peer_id)
     return _finish_player_turn(
         peer_id,
         service,
         session,
-        f"✨ «{spell.name}» наносит {target.name} {int(total)} урона. "
-        f"Осталось ХП: {target.character.hp}/{target.character.max_hp}.",
+        f"✨ «{spell.name}»: исходный урон {int(total)}, фактический после защит "
+        f"{effective_damage}. Осталось ХП: {target.character.hp}/{target.character.max_hp}.",
     )
 
 
@@ -1453,6 +1472,8 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     if not pending or pending[0] != int(user_id) or pending[1] != "damage":
         raise ValueError("Нет ожидающего броска урона для этого игрока.")
     service, session, state = _combat_state(peer_id)
+    if not _pending_matches(peer_id, pending, session, state):
+        raise ValueError("Ожидающий бросок относится к другой кампании или бою. Начни действие заново.")
     payload = pending[2]
     attacker = _require_current_player(peer_id, user_id, state)
     _require_action_capable(attacker)
