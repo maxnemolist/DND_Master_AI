@@ -2254,35 +2254,9 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
         if campaign is None:
             raise ValueError("Кампания не найдена.")
 
-    # Migrate the active legacy epoch to its current campaign BEFORE the
-    # peer binding changes. The source rows remain untouched.
-    with sqlite3.connect(characters.DB_PATH) as db:
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
-                peer_id INTEGER PRIMARY KEY,
-                campaign_id TEXT NOT NULL UNIQUE,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )"""
-        )
-        previous = db.execute(
-            "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
-            (peer,),
-        ).fetchone()
-        changed = not previous or str(previous[0]) != str(campaign_id)
-
-    if changed and previous:
-        from app.campaign_memory import migrate_peer_memory
-        migrate_peer_memory(peer, str(previous[0]))
-
-    with sqlite3.connect(characters.DB_PATH) as db:
-        db.execute(
-            "DELETE FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
-            (str(campaign_id), peer),
-        )
-        db.execute(
-            "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
-            (peer, str(campaign_id)),
-        )
+    from app.campaign_memory import bind_peer_to_campaign
+    previous_id = bind_peer_to_campaign(peer, str(campaign_id), str(characters.DB_PATH))
+    changed = previous_id != str(campaign_id)
 
     if changed:
         from app import realm_service
