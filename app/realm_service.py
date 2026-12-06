@@ -327,10 +327,28 @@ class RealmVKService:
         bind_peer_to_campaign(peer_id, campaign_id, str(characters.DB_PATH))
 
     def assert_peer_can_rebind(self, peer_id: int) -> None:
-        """Prevent an interactive campaign switch while a combat is unresolved."""
+        """Prevent a campaign switch while a cached or persisted combat is active."""
         with self._lock:
             session = self._sessions.get(int(peer_id))
             state = getattr(session, "combat_state", None) if session else None
+            if state is None:
+                db = self.db_factory()
+                try:
+                    campaign_id = self._campaign_id_for_peer(int(peer_id))
+                    campaign = (
+                        CampaignRepository(db).get_by_id(campaign_id)
+                        if campaign_id else None
+                    )
+                    if campaign is not None and campaign.combat_state_json:
+                        try:
+                            state = CombatState.model_validate_json(campaign.combat_state_json)
+                        except Exception:
+                            logger.exception(
+                                "Could not inspect persisted combat before campaign switch: peer=%s",
+                                peer_id,
+                            )
+                finally:
+                    db.close()
             if state is not None and state.is_active:
                 raise ValueError(
                     "Нельзя переключить кампанию во время активного боя. "
