@@ -89,8 +89,9 @@ class CampaignMemoryTests(unittest.TestCase):
                 ("событие", "Старый факт А", 2000000001),
             )
 
-        previous = bind_peer_to_campaign(2000000001, "campaign-b", self.db_path)
+        previous, displaced = bind_peer_to_campaign(2000000001, "campaign-b", self.db_path)
         self.assertEqual(previous, "campaign-a")
+        self.assertIsNone(displaced)
         self.assertEqual(
             get_history(2000000001, db_path=self.db_path),
             [],
@@ -125,8 +126,9 @@ class CampaignMemoryTests(unittest.TestCase):
                 "INSERT INTO messages(peer_id, role, content) VALUES (?, ?, ?)",
                 (peer, "user", "Существовавший до первой кампании диалог"),
             )
-        previous = bind_peer_to_campaign(peer, "campaign-first", self.db_path)
+        previous, displaced = bind_peer_to_campaign(peer, "campaign-first", self.db_path)
         self.assertIsNone(previous)
+        self.assertIsNone(displaced)
         self.assertEqual(
             get_history(peer, db_path=self.db_path),
             [("user", "Существовавший до первой кампании диалог")],
@@ -139,6 +141,30 @@ class CampaignMemoryTests(unittest.TestCase):
         save_message(peer_b, "user", "Только для B", self.db_path)
         self.assertEqual(get_history(peer_a, db_path=self.db_path), [("user", "Только для A")])
         self.assertEqual(get_history(peer_b, db_path=self.db_path), [("user", "Только для B")])
+
+
+    def test_campaign_transfer_preserves_displaced_peer_legacy_memory(self) -> None:
+        peer_a, peer_b = 2000000001, 2000000002
+        bind_peer_to_campaign(peer_b, "campaign-b", self.db_path)
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                "INSERT INTO messages(peer_id, role, content) VALUES (?, ?, ?)",
+                (peer_b, "user", "Последняя сцена перед передачей"),
+            )
+        previous, displaced = bind_peer_to_campaign(peer_a, "campaign-b", self.db_path)
+        self.assertEqual(previous, "campaign-a")
+        self.assertEqual(displaced, peer_b)
+        with sqlite3.connect(self.db_path) as db:
+            rows = db.execute(
+                "SELECT role, content FROM campaign_messages WHERE campaign_id = ?",
+                ("campaign-b",),
+            ).fetchall()
+            binding = db.execute(
+                "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ?",
+                ("campaign-b",),
+            ).fetchone()
+        self.assertEqual(rows, [("user", "Последняя сцена перед передачей")])
+        self.assertEqual(binding, (peer_a,))
 
     def test_world_facts_are_campaign_scoped(self) -> None:
         add_world_fact(2000000001, "событие", "Факт кампании А", self.db_path)
