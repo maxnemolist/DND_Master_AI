@@ -159,11 +159,12 @@ def _handle_vk_scene_pickup(
     session: Any,
     *,
     user_id: int,
+    peer_id: int,
     active_character: dict[str, Any] | None,
     player_message: str,
     db_factory: Any,
 ) -> str | None:
-    """Persist VK pickup in the legacy character sheet and remove the scene item.
+    """Persist VK pickup in the active campaign character state and remove the scene item.
 
     The shared RealmAI pickup resolver targets Discord PlayerCharacter rows.
     VK has a separate PDF-backed character store, so its pickup is committed
@@ -188,7 +189,7 @@ def _handle_vk_scene_pickup(
         return "В этой локации сейчас нет доступных для подбора предметов."
 
     ok, detail = characters.change_inventory(
-        user_id, active_character["id"], item_name
+        user_id, active_character["id"], item_name, peer_id=peer_id
     )
     if not ok:
         if "уже есть" in str(detail).casefold():
@@ -205,7 +206,7 @@ def _handle_vk_scene_pickup(
     )
     if moved is None:
         rollback_ok, rollback_detail = characters.change_inventory(
-            user_id, active_character["id"], item_name, remove=True
+            user_id, active_character["id"], item_name, remove=True, peer_id=peer_id
         )
         if not rollback_ok:
             logger.error(
@@ -674,6 +675,7 @@ class RealmVKService:
             pickup_answer = _handle_vk_scene_pickup(
                 session,
                 user_id=user_id,
+                peer_id=peer_id,
                 active_character=active,
                 player_message=player_message,
                 db_factory=self.db_factory,
