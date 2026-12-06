@@ -1190,6 +1190,8 @@ def list_player_characters() -> list[dict[str, Any]]:
             data = json.loads(raw)
         except (ValueError, TypeError):
             data = {}
+        if not isinstance(data, dict):
+            data = {}
         state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
         hp = state.get("current_hp")
         if hp is None:
