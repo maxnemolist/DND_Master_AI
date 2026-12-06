@@ -2666,6 +2666,8 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
         campaign = db.get(CampaignRow, str(campaign_id))
         if campaign is None:
             raise ValueError("Кампания не найдена.")
+        if getattr(campaign, "status", "active") == "archived":
+            raise ValueError("Нельзя активировать архивную кампанию.")
 
     from app.campaign_memory import bind_peer_to_campaign
     previous_id, displaced_peer_id = bind_peer_to_campaign(
