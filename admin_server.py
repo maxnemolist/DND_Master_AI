@@ -2700,10 +2700,16 @@ def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
         # The admin panel may run in a separate process from the VK bot.
         # Inspect the currently bound campaign in SQLite as well as any cache.
         with characters.connect() as vk_db:
-            current = vk_db.execute(
-                "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
-                (peer,),
+            binding_table = vk_db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='realm_vk_campaigns'"
             ).fetchone()
+            current = (
+                vk_db.execute(
+                    "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+                    (peer,),
+                ).fetchone()
+                if binding_table else None
+            )
         if current and str(current[0]) != str(campaign_id):
             active_campaign = db.get(CampaignRow, str(current[0]))
             if active_campaign is not None and active_campaign.combat_state_json:
