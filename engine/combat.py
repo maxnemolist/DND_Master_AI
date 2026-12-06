@@ -15,6 +15,7 @@ from engine.character import Ability, Character, compute_modifier
 from engine.character.features import get_damage_defense
 from engine.combat_trigger import CombatTrigger, InitiativeSide
 from engine.conditions import (
+    CONDITIONS_GRANTING_ADVANTAGE_AGAINST,
     ActiveCondition,
     ConditionType,
     DurationTickTiming,
@@ -725,6 +726,36 @@ def _crit_eligible_helpless(defender: "Combatant") -> bool:
     )
 
 
+def apply_prone_attack_rules(
+    attacker: "Combatant",
+    defender: "Combatant",
+    *,
+    advantage: bool,
+    disadvantage: bool,
+    ranged: bool,
+    caller_advantage: bool = False,
+) -> tuple[bool, bool]:
+    """Apply the SRD prone attack modifier for one attack.
+
+    Within melee range a prone defender grants advantage. A ranged attack,
+    or a melee attack from outside melee range, instead imposes disadvantage
+    and does not grant the prone advantage. Other advantage sources still
+    count, so they cancel the prone disadvantage rather than being erased.
+    """
+    if not has_condition(defender.conditions, ConditionType.PRONE):
+        return advantage, disadvantage
+    other_advantage = caller_advantage or any(
+        has_condition(defender.conditions, condition)
+        for condition in CONDITIONS_GRANTING_ADVANTAGE_AGAINST
+        if condition != ConditionType.PRONE
+    )
+    if ranged or not _in_melee_range(attacker, defender):
+        if not other_advantage:
+            advantage = False
+        return advantage, True
+    return True, disadvantage
+
+
 def resolve_attack(
     attacker: Combatant,
     defender: Combatant,
@@ -746,12 +777,21 @@ def resolve_attack(
     6. Apply damage to defender.
     """
     # Condition-based advantage/disadvantage
+    caller_advantage = advantage
     if has_disadvantage_on_attacks(attacker.conditions):
         disadvantage = True
     if grants_advantage_to_attackers(defender.conditions):
         advantage = True
     if imposes_disadvantage_on_attackers(defender.conditions):
         disadvantage = True
+    advantage, disadvantage = apply_prone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=_is_ranged(weapon),
+        caller_advantage=caller_advantage,
+    )
 
     # Cancel if both
     if advantage and disadvantage:
@@ -831,14 +871,28 @@ def attack_requires_two_d20(
     defender: Combatant,
     advantage: bool = False,
     disadvantage: bool = False,
+    *,
+    weapon: Weapon | None = None,
+    ranged: bool | None = None,
 ) -> bool:
     """Return whether the effective attack has advantage or disadvantage."""
+    caller_advantage = advantage
     if has_disadvantage_on_attacks(attacker.conditions):
         disadvantage = True
     if grants_advantage_to_attackers(defender.conditions):
         advantage = True
     if imposes_disadvantage_on_attackers(defender.conditions):
         disadvantage = True
+    if ranged is None:
+        ranged = _is_ranged(weapon) if weapon is not None else False
+    advantage, disadvantage = apply_prone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=ranged,
+        caller_advantage=caller_advantage,
+    )
     return advantage != disadvantage
 
 
@@ -867,12 +921,21 @@ def resolve_attack_with_rolls(
     if any(not isinstance(value, int) or value < 1 or value > 20 for value in attack_rolls):
         raise ValueError("Attack d20 results must be between 1 and 20.")
 
+    caller_advantage = advantage
     if has_disadvantage_on_attacks(attacker.conditions):
         disadvantage = True
     if grants_advantage_to_attackers(defender.conditions):
         advantage = True
     if imposes_disadvantage_on_attackers(defender.conditions):
         disadvantage = True
+    advantage, disadvantage = apply_prone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=_is_ranged(weapon),
+        caller_advantage=caller_advantage,
+    )
 
     if advantage and disadvantage:
         advantage = False
@@ -1511,12 +1574,21 @@ def resolve_npc_attack(
     Mutates ``defender`` HP in place via :func:`apply_damage` (which
     also runs the concentration hook).
     """
+    caller_advantage = advantage
     if has_disadvantage_on_attacks(attacker.conditions):
         disadvantage = True
     if grants_advantage_to_attackers(defender.conditions):
         advantage = True
     if imposes_disadvantage_on_attackers(defender.conditions):
         disadvantage = True
+    advantage, disadvantage = apply_prone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=str(getattr(npc_attack, "range_type", "melee")).casefold() == "ranged",
+        caller_advantage=caller_advantage,
+    )
     if advantage and disadvantage:
         advantage = False
         disadvantage = False

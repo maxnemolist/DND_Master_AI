@@ -3167,7 +3167,7 @@ class AdminHandler(BaseHTTPRequestHandler):
     def _check_origin(self) -> bool:
         origin = self.headers.get("Origin")
         if not origin:
-            return True
+            return False
         parsed = urlparse(origin)
         host = (parsed.hostname or "").lower()
         return (

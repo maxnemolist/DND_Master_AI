@@ -5,10 +5,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from engine.character import Ability, AbilityScores, Character, CharacterClass, Race, Size
-from engine.combat import CombatSide, Combatant, CombatState
+from engine.combat import CombatSide, Combatant, CombatState, resolve_attack_with_rolls
 from engine.combat_phases import check_phase_transition
-from engine.conditions import ConditionType
-from engine.inventory import DamageType, create_inventory
+from engine.conditions import ActiveCondition, ConditionType, apply_condition
+from engine.inventory import (
+    DamageType,
+    Weapon,
+    WeaponCategory,
+    create_inventory,
+    default_weapon_for_class,
+)
 from engine.npc_ai.elite import _apply_damage_effect
 from engine.npc_ai.scripted import NPCActionPlan, execute_action_plan
 from engine.npc_stat_block import NPCStatBlock, NPCTier, PhaseTransition, SignatureAbilityEffect
@@ -164,6 +170,135 @@ class LegacyTurnCounterTests(unittest.TestCase):
         self.assertEqual(saved, [campaign])
         self.assertTrue(fake_db.committed)
         self.assertTrue(fake_db.closed)
+
+
+class ProneAttackRuleTests(unittest.TestCase):
+    def _prone_defender(self) -> Combatant:
+        defender = _combatant("Victim", CombatSide.PLAYER, hp=20, ac=15)
+        apply_condition(
+            defender.conditions,
+            ActiveCondition(condition_type=ConditionType.PRONE),
+        )
+        return defender
+
+    def _shortbow(self) -> Weapon:
+        return Weapon(
+            name="Shortbow",
+            weight=2.0,
+            damage_dice="1d6",
+            damage_type=DamageType.PIERCING,
+            weapon_category=WeaponCategory.MARTIAL_RANGED,
+        )
+
+    def test_melee_attack_against_prone_in_range_uses_advantage(self):
+        attacker = _combatant("Hero", CombatSide.PLAYER)
+        weapon = default_weapon_for_class(CharacterClass.FIGHTER)
+        result = resolve_attack_with_rolls(
+            attacker, self._prone_defender(), weapon, [15, 5]
+        )
+        self.assertEqual(result.attack_roll, 15)
+
+    def test_ranged_attack_against_prone_uses_disadvantage(self):
+        attacker = _combatant("Hero", CombatSide.PLAYER)
+        result = resolve_attack_with_rolls(
+            attacker, self._prone_defender(), self._shortbow(), [15, 5]
+        )
+        self.assertEqual(result.attack_roll, 5)
+        self.assertFalse(result.hit)
+
+    def test_melee_attack_against_prone_out_of_range_uses_disadvantage(self):
+        attacker = _combatant("Hero", CombatSide.PLAYER)
+        defender = self._prone_defender()
+        attacker.current_zone = "zone-a"  # type: ignore[assignment]
+        defender.current_zone = "zone-b"  # type: ignore[assignment]
+        weapon = default_weapon_for_class(CharacterClass.FIGHTER)
+        result = resolve_attack_with_rolls(attacker, defender, weapon, [15, 5])
+        self.assertEqual(result.attack_roll, 5)
+
+
+class PanelOriginTests(unittest.TestCase):
+    def _handler(self, headers):
+        import admin_server
+
+        handler = admin_server.AdminHandler.__new__(admin_server.AdminHandler)
+        handler.headers = headers  # type: ignore[assignment]
+        return handler
+
+    def test_missing_origin_is_rejected(self):
+        self.assertFalse(self._handler({})._check_origin())
+
+    def test_same_origin_is_accepted(self):
+        handler = self._handler(
+            {"Origin": "http://127.0.0.1:8765", "Host": "127.0.0.1:8765"}
+        )
+        self.assertTrue(handler._check_origin())
+
+    def test_cross_origin_is_rejected(self):
+        handler = self._handler(
+            {"Origin": "https://evil.example", "Host": "127.0.0.1:8765"}
+        )
+        self.assertFalse(handler._check_origin())
+
+
+class LocationSanitizationTests(unittest.TestCase):
+    def test_action_phrase_and_self_connections_are_dropped(self):
+        from world.location import Location
+
+        loc = Location(
+            name="Таверна",
+            connections=[
+                "Таверна",
+                " Открыть дверь и попытаться пройти в залу ",
+                "Рыночная площадь",
+                "Рыночная площадь",
+                "",
+            ],
+            npcs_present=[" Мира ", "Мира", ""],
+            items_available=["Кружка", "Кружка"],
+            unlocked_exits=["Следовать внутрь лавки", "Рыночная площадь"],
+        )
+        self.assertEqual(loc.connections, ["Рыночная площадь"])
+        self.assertEqual(loc.npcs_present, ["Мира"])
+        self.assertEqual(loc.items_available, ["Кружка"])
+        self.assertEqual(loc.unlocked_exits, ["Рыночная площадь"])
+
+    def test_campaign_graph_validation_reports_dangling_refs(self):
+        from db.database import get_engine, get_session_factory, init_db
+        from db.repositories import CampaignRepository, LocationRepository
+        from world.campaign import Campaign
+        from world.location import Location
+
+        engine = get_engine("sqlite:///:memory:")
+        init_db(engine)
+        db = get_session_factory(engine)()
+        try:
+            CampaignRepository(db).save(
+                Campaign(id="camp-1", name="Test", current_location="Nowhere")
+            )
+            db.commit()
+            repo = LocationRepository(db)
+            repo.save(
+                Location(
+                    name="Таверна",
+                    connections=["Площадь", "Призрачная башня"],
+                    npcs_present=["Мира"],
+                ),
+                "camp-1",
+            )
+            repo.save(Location(name="Площадь", connections=["Таверна"]), "camp-1")
+            db.commit()
+
+            issues = repo.validate_campaign_graph("camp-1")
+        finally:
+            db.close()
+            engine.dispose()
+
+        self.assertTrue(any("current_location" in issue for issue in issues))
+        self.assertTrue(any("Призрачная башня" in issue for issue in issues))
+        self.assertTrue(any("Мира" in issue for issue in issues))
+        self.assertFalse(
+            any("connects to missing location 'Площадь'" in issue for issue in issues)
+        )
 
 
 if __name__ == "__main__":

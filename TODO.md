@@ -4,10 +4,10 @@
 
 ## P1 — ближайшее
 
-- [ ] **Фазовый выход global active fallback.** Production-вызовы уже передают `peer_id`, но `get_active_character` всё ещё может подтянуть legacy global active в новую кампанию. План: после миграции данных запретить fallback в campaign-контексте и оставить только явный выбор персонажа в кампании; тест на «новая кампания без выбора = нет активного героя».
-- [ ] **Prone: melee vs ranged.** Сейчас prone всегда даёт преимущество атакующим. Нужно пробросить признак melee/ranged в расчёт advantage и покрыть тестами для weapon/NPC attacks.
-- [ ] **Панель: ужесточить POST.** `_check_origin` пропускает запрос без `Origin`. Для мутирующих endpoint рассмотреть обязательный Origin/CSRF-заголовок; удалённую авторизацию не добавлять, пока панель остаётся localhost-only.
-- [ ] **Валидация графа локаций.** Проверять `connections`, `npcs_present` и `current_location` против существующих строк; запрещать action-phrases в качестве названий локаций на сохранении/генерации.
+- [ ] **Фазовый выход global active fallback (остаток).** Подготовка сделана: fallback больше не записывает глобальный выбор в `campaign_active_characters`. Осталось после миграции данных запретить сам fallback в campaign-контексте и оставить только явный выбор персонажа в кампании; тест на «новая кампания без выбора = нет активного героя».
+- [x] **Prone: melee vs ranged.** Реализовано для weapon/NPC/spell attack в VK: в melee-рынке преимущество, ranged и melee вне зоны — disadvantage; покрыто тестами на supplied rolls.
+- [x] **Панель: ужесточить POST.** Мутирующие запросы без `Origin` теперь отклоняются; same-origin localhost проходит, cross-origin отклоняется.
+- [x] **Валидация графа локаций.** Action-phrase и self-loop выходы отбрасываются при построении `Location`; репозиторий умеет проверять dangling `connections`/`npcs_present`/`current_location`, а `persist_session` пишет предупреждения в лог.
 
 ## P2 — полнота правил и данных
 

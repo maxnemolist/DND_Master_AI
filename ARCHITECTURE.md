@@ -35,13 +35,13 @@ LLM-слой (ai/*): interpreter, narrator, world/NPC/story генераторы
 
 ## Бой
 
-VK-бой — текстовый адаптер поверх `engine/combat.py`: игрок бросает физические d20/урон или жмёт цифровую кнопку; бот ведёт инициативу, ходы NPC, HP/death saves и финализацию. NPC-атаки используют stat block (`resolve_npc_attack`), сигнатуры фильтруются через сопротивления цели, DEFEND накладывает `DODGING`. Состояние персонажа после боя пишется обратно в campaign overlay по стабильным `vk_user_id + character_id`.
+VK-бой — текстовый адаптер поверх `engine/combat.py`: игрок бросает физические d20/урон или жмёт цифровую кнопку; бот ведёт инициативу, ходы NPC, HP/death saves и финализацию. NPC-атаки используют stat block (`resolve_npc_attack`), сигнатуры фильтруются через сопротивления цели, DEFEND накладывает `DODGING`, а prone даёт преимущество только melee-атаке в радиусе 5 футов (ranged и melee вне зоны получают disadvantage). Состояние персонажа после боя пишется обратно в campaign overlay по стабильным `vk_user_id + character_id`.
 
 ## Изоляция кампаний и владение состоянием
 
 - Привязка транспорта к доменной кампании: `campaign.db.realm_vk_campaigns(peer_id -> campaign_id)`, целевой объект живёт в `data/realmai.db.campaigns`.
 - Исходная карточка персонажа глобальна по `vk_user_id`; изменяемое состояние в кампании хранится в `campaign_character_states` и накладывается поверх карточки.
-- Campaign active character хранится в `campaign_active_characters`; legacy `active_characters` остаётся fallback-миграцией для старых выборов.
+- Campaign active character хранится в `campaign_active_characters`; legacy `active_characters` остаётся read-only fallback-миграцией для старых выборов и больше не превращается в campaign selection автоматически.
 - История и факты: legacy peer-таблицы остаются источником совместимости; при первой привязке видимая эпоха копируется в `campaign_messages`/`campaign_world_facts`, дальше кампания владеет своими строками.
 - Экономика в campaign-контексте пишется в overlay (`gold`, inventory, offers/ledger с `campaign_id`), legacy wallet — только recovery/fallback источник.
 

@@ -183,6 +183,28 @@ class CampaignCharacterStateTests(unittest.TestCase):
         self.assertEqual(characters.get_active_character(100, peer_id=9001)["id"], 2)
 
 
+    def test_legacy_global_fallback_does_not_create_campaign_selection(self):
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO characters
+                   (id, vk_user_id, name, data, pdf_hash, active)
+                   VALUES (?, ?, ?, ?, ?, 1)""",
+                (2, 100, "Бран", json.dumps({"hp": "10/10", "max_hp": "10"}), "pdf-2"),
+            )
+        # Legacy global selection only (no peer): still usable as fallback,
+        # but must not silently become a campaign-a/campaign-b selection.
+        self.assertTrue(characters.select_character(100, 2))
+        bind_peer_to_campaign(9001, "campaign-b", self.db_path)
+
+        self.assertEqual(characters.get_active_character(100, peer_id=9001)["id"], 2)
+        with sqlite3.connect(self.db_path) as db:
+            row = db.execute(
+                "SELECT character_id FROM campaign_active_characters "
+                "WHERE campaign_id=? AND vk_user_id=?",
+                ("campaign-b", 100),
+            ).fetchone()
+        self.assertIsNone(row)
+
     def test_legacy_pending_offer_is_attached_to_first_campaign_only(self):
         legacy_offer = economy.create_offer(
             100, 1, "Старый торговец", "Старый амулет", 6

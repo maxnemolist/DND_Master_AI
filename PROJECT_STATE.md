@@ -32,6 +32,7 @@
 - Удалён пустой `app/vk_bot.py` и неиспользуемые хелперы surprise-пересортировки инициативы.
 - Добавлены индексы для legacy hot paths (`characters`, `messages`, `world_facts`).
 - VK NPC-turn guard масштабируется от числа combatants.
+- P1: prone учитывает melee/ranged и дистанцию зоны; POST панели требует корректный Origin; локации отбрасывают action-phrase выходы и валидируются на dangling-ссылки; legacy global fallback больше не создаёт campaign selection автоматически.
 
 ## Проверка
 

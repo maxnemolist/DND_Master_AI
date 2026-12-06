@@ -4,6 +4,7 @@ Represents places in the game world that players can visit.
 """
 
 import logging
+import re
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -11,6 +12,47 @@ from world.combat_trigger_def import CombatTriggerDef
 from world.combat_zone import Zone
 
 logger = logging.getLogger(__name__)
+
+_ACTION_PHRASE_RU_RE = re.compile(
+    r"^(?:открыть|закрыть|следовать|остаться|попытаться|войти|зайти|выйти|идти|"
+    r"пройти|подняться|спуститься|повернуть|направиться|двигаться|осмотреть|"
+    r"проверить|поиск|восхождение|спуск|подъём|подъем)\b",
+    re.IGNORECASE,
+)
+_ACTION_PHRASE_EN_RE = re.compile(
+    r"^(?:open|close|follow|stay|try|enter|go|move|head|search|climb|descend|"
+    r"look|check)\s+(?:the|a|an|to|into|inside|outside|through|door|gate|for)\b",
+    re.IGNORECASE,
+)
+
+
+def _clean_str_list(
+    values: object,
+    *,
+    self_name: str = "",
+    drop_action_phrases: bool = False,
+) -> list[str]:
+    """Strip/dedupe a string list, optionally dropping exits that are actions."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in values or []:
+        if not isinstance(raw, str):
+            continue
+        value = raw.strip()
+        if not value:
+            continue
+        key = value.casefold()
+        if self_name and key == self_name.casefold():
+            continue
+        if drop_action_phrases and (
+            _ACTION_PHRASE_RU_RE.search(value) or _ACTION_PHRASE_EN_RE.search(value)
+        ):
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(value)
+    return cleaned
 
 
 class Location(BaseModel):
@@ -105,6 +147,33 @@ class Location(BaseModel):
             ]
             for name in collisions:
                 self.item_descriptions.pop(name, None)
+        return self
+
+    @model_validator(mode="after")
+    def _sanitize_navigation_lists(self) -> "Location":
+        """Normalize navigation lists and drop action-phrase exits.
+
+        Generated worlds occasionally return instructions ("открыть дверь...")
+        instead of place names. Those must not become connections, unlocked
+        exits or stub locations. Dangling-but-plausible place names are kept:
+        world navigation creates/hydrates stubs for them.
+        """
+        self.connections = _clean_str_list(
+            self.connections, self_name=self.name, drop_action_phrases=True
+        )
+        self.unlocked_exits = _clean_str_list(
+            self.unlocked_exits, self_name=self.name, drop_action_phrases=True
+        )
+        self.npcs_present = _clean_str_list(self.npcs_present)
+        self.items_available = _clean_str_list(self.items_available)
+        aliases: dict[str, list[str]] = {}
+        for key, values in (self.exit_aliases or {}).items():
+            if not isinstance(key, str) or not key.strip():
+                continue
+            cleaned = _clean_str_list(values)
+            if cleaned:
+                aliases[key.strip()] = cleaned
+        self.exit_aliases = aliases
         return self
 
     @model_validator(mode="after")

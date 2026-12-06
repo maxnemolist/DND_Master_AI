@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from db.mappers import location_from_db, location_to_db
-from db.models import LocationRow
+from db.models import CampaignRow, LocationRow, NPCRow
 from world.location import Location
 
 
@@ -61,6 +61,37 @@ class LocationRepository:
         stmt = select(LocationRow).where(LocationRow.campaign_id == campaign_id)
         rows = self._session.execute(stmt).scalars().all()
         return [location_from_db(r) for r in rows]
+
+    def validate_campaign_graph(self, campaign_id: str) -> list[str]:
+        """Return dangling-reference issues for one campaign (read-only check)."""
+        locations = self.list_by_campaign(campaign_id)
+        location_names = {loc.name.casefold(): loc.name for loc in locations}
+        npc_names = {
+            str(name).casefold()
+            for name in self._session.execute(
+                select(NPCRow.name).where(NPCRow.campaign_id == campaign_id)
+            ).scalars().all()
+        }
+        issues: list[str] = []
+        campaign = self._session.get(CampaignRow, campaign_id)
+        if campaign is not None and campaign.current_location:
+            if str(campaign.current_location).casefold() not in location_names:
+                issues.append(
+                    "Campaign current_location "
+                    f"'{campaign.current_location}' has no location row"
+                )
+        for loc in locations:
+            for conn in loc.connections:
+                if conn.casefold() not in location_names:
+                    issues.append(
+                        f"Location '{loc.name}' connects to missing location '{conn}'"
+                    )
+            for npc_name in loc.npcs_present:
+                if npc_name.casefold() not in npc_names:
+                    issues.append(
+                        f"Location '{loc.name}' lists missing NPC '{npc_name}'"
+                    )
+        return issues
 
     def update(self, location: Location, campaign_id: str) -> None:
         """Update an existing location (looked up by campaign_id + name)."""

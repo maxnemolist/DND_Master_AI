@@ -35,6 +35,7 @@ from engine.combat import (
     advance_turn,
     attack_damage_dice,
     attack_requires_two_d20,
+    apply_prone_attack_rules,
     check_combat_end,
     consume_action,
     consume_bonus_action,
@@ -1253,7 +1254,7 @@ def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: st
         weapon = equipped if isinstance(equipped, Weapon) else None
     if weapon is None:
         raise ValueError("Подходящее оружие не экипировано. Пока доступно оружие в основной руке.")
-    two_rolls = attack_requires_two_d20(attacker, target)
+    two_rolls = attack_requires_two_d20(attacker, target, weapon=weapon)
     _set_pending(
         peer_id, user_id, "attack",
         {
@@ -1279,6 +1280,13 @@ def _spell_attack_needs_two_rolls(caster, target) -> bool:
         has_disadvantage_on_attacks(caster.conditions)
         or imposes_disadvantage_on_attackers(target.conditions)
     )
+    advantage, disadvantage = apply_prone_attack_rules(
+        caster,
+        target,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=True,
+    )
     return advantage != disadvantage
 
 
@@ -1287,6 +1295,13 @@ def _spell_attack_roll_mode(caster, target) -> str:
     disadvantage = (
         has_disadvantage_on_attacks(caster.conditions)
         or imposes_disadvantage_on_attackers(target.conditions)
+    )
+    advantage, disadvantage = apply_prone_attack_rules(
+        caster,
+        target,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=True,
     )
     if advantage and disadvantage:
         return "normal"

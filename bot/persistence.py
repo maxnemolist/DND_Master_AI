@@ -45,8 +45,8 @@ def persist_session(db_factory: Callable[[], Any], session: GameSession) -> None
         # exits, state flags, spawned NPCs/items) while the advanced arc is
         # persisted below. Saving both in the same transaction keeps world
         # and story in lockstep across restarts (H5).
+        loc_repo = LocationRepository(db_session)
         if session.current_location is not None:
-            loc_repo = LocationRepository(db_session)
             loc_repo.upsert(session.current_location, session.campaign.id)
 
         # Player characters
@@ -66,6 +66,16 @@ def persist_session(db_factory: Callable[[], Any], session: GameSession) -> None
         if session.story_arc:
             arc_repo = StoryArcRepository(db_session)
             arc_repo.upsert(session.story_arc)
+
+        try:
+            for issue in loc_repo.validate_campaign_graph(session.campaign.id):
+                logger.warning(
+                    "Location graph issue in campaign %s: %s", session.campaign.id, issue
+                )
+        except Exception:
+            logger.exception(
+                "Location graph validation failed for campaign %s", session.campaign.id
+            )
 
         db_session.commit()
     except Exception:

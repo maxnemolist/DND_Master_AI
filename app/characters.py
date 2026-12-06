@@ -1568,13 +1568,9 @@ def get_active_character(vk_user_id, peer_id=None):
                 JOIN characters c ON c.id = a.character_id
                 WHERE a.vk_user_id = ? AND c.active = 1
             """, (vk_user_id,)).fetchone()
-            if row is not None and campaign_id:
-                db.execute(
-                    """INSERT OR IGNORE INTO campaign_active_characters
-                       (campaign_id, vk_user_id, character_id)
-                       VALUES (?, ?, ?)""",
-                    (campaign_id, int(vk_user_id), int(row[0])),
-                )
+            # Legacy fallback is read-only: do not turn a global selection
+            # into a campaign selection implicitly. An explicit campaign
+            # choice is recorded only by select_character(..., peer_id=...).
         if not row:
             return None
         data = json.loads(row[2])
