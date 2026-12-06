@@ -172,11 +172,12 @@ def bind_peer_to_campaign(
     peer_id: int,
     campaign_id: str,
     db_path: str | None = None,
-) -> str | None:
-    """Atomically preserve the old legacy epoch and switch a peer's campaign.
+) -> tuple[str | None, int | None]:
+    """Atomically preserve legacy epochs and switch a peer's campaign.
 
-    Returns the previous campaign ID (or None). The binding and legacy import
-    commit together, so a failed switch cannot leave an epoch half-migrated.
+    Returns (previous_campaign_id, displaced_peer_id). The binding and all
+    legacy imports commit together, so a failed switch cannot leave an epoch
+    half-migrated or silently strand the previous campaign's legacy transcript.
     """
     path = db_path or _db_path()
     peer_id = int(peer_id)
@@ -196,19 +197,27 @@ def bind_peer_to_campaign(
             # to the campaign being activated.
             _migrate_peer_memory_db(db, peer_id, campaign_id)
 
-        # A campaign can be actively bound to only one VK peer. Moving it to
-        # another peer keeps the campaign's already-scoped history intact.
-        db.execute(
-            "DELETE FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
+        # A campaign can be actively bound to only one VK peer. If it is
+        # transferred, first preserve that peer's remaining legacy epoch and
+        # return its ID so the caller can invalidate its cached session.
+        displaced_row = db.execute(
+            "SELECT peer_id FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
             (campaign_id, peer_id),
-        )
+        ).fetchone()
+        displaced_peer_id = int(displaced_row[0]) if displaced_row else None
+        if displaced_peer_id is not None:
+            _migrate_peer_memory_db(db, displaced_peer_id, campaign_id)
+            db.execute(
+                "DELETE FROM realm_vk_campaigns WHERE campaign_id = ? AND peer_id <> ?",
+                (campaign_id, peer_id),
+            )
         db.execute(
             """INSERT INTO realm_vk_campaigns(peer_id, campaign_id)
                VALUES (?, ?)
                ON CONFLICT(peer_id) DO UPDATE SET campaign_id = excluded.campaign_id""",
             (peer_id, campaign_id),
         )
-        return previous_id
+        return previous_id, displaced_peer_id
 
 
 def save_message(peer_id: int, role: str, content: str, db_path: str | None = None) -> None:
