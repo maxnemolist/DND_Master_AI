@@ -241,6 +241,61 @@ def _parse_check_key(value):
     return _saving_throw_key_from_text(value, require_marker=False)
 
 
+def init_pending_portrait_uploads():
+    import sqlite3
+    with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS pending_portrait_uploads (
+                vk_user_id INTEGER NOT NULL,
+                peer_id INTEGER NOT NULL,
+                character_id INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (vk_user_id, peer_id)
+            )
+        """)
+
+
+def save_pending_portrait_upload(user_id, peer_id, character_id):
+    import sqlite3
+    with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute(
+            """INSERT OR REPLACE INTO pending_portrait_uploads
+               (vk_user_id, peer_id, character_id, created_at)
+               VALUES (?, ?, ?, CURRENT_TIMESTAMP)""",
+            (user_id, peer_id, character_id),
+        )
+
+
+def get_pending_portrait_upload(user_id, peer_id):
+    import sqlite3
+    with sqlite3.connect(characters.DB_PATH) as db:
+        row = db.execute(
+            """SELECT character_id,
+                      (strftime('%s','now') - strftime('%s', created_at))
+               FROM pending_portrait_uploads
+               WHERE vk_user_id=? AND peer_id=?""",
+            (user_id, peer_id),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[1] is None or row[1] > 600:
+            db.execute(
+                "DELETE FROM pending_portrait_uploads WHERE vk_user_id=? AND peer_id=?",
+                (user_id, peer_id),
+            )
+            return None
+        return int(row[0])
+
+
+def clear_pending_portrait_upload(user_id, peer_id):
+    import sqlite3
+    with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute(
+            "DELETE FROM pending_portrait_uploads WHERE vk_user_id=? AND peer_id=?",
+            (user_id, peer_id),
+        )
+
+
 def init_pending_checks():
     import sqlite3
     with sqlite3.connect(characters.DB_PATH) as db:
@@ -1391,9 +1446,13 @@ def find_photo_attachment(message):
     return None
 
 
-def handle_character_photo(user_id, peer_id, message):
-    """Download a VK photo and save it as the selected character's portrait."""
-    active = characters.get_active_character(user_id)
+def handle_character_photo(user_id, peer_id, message, character_id=None):
+    """Download a VK photo and save it as the explicitly selected portrait target."""
+    if character_id is None:
+        active = characters.get_active_character(user_id)
+    else:
+        row = characters.get_character(user_id, int(character_id))
+        active = {"id": row[0], "name": row[1]} if row else None
     if not active:
         send_message(
             peer_id,
@@ -1881,9 +1940,11 @@ def handle_character_command(user_id, peer_id, text):
         if not active:
             send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
         else:
+            save_pending_portrait_upload(user_id, peer_id, int(active["id"]))
             send_message(
                 peer_id,
-                f"Пришли фотографию отдельным сообщением — я установлю её как аватар «{active['name']}»."
+                f"Пришли фотографию отдельным сообщением в течение 10 минут — "
+                f"я установлю её как аватар «{active['name']}». Другие изображения не меняют аватар."
             )
         return
 
@@ -2003,6 +2064,7 @@ def main():
     vk_sessions.init_sessions()
     vk_combat.init_combat_storage()
     init_pending_checks()
+    init_pending_portrait_uploads()
     from app import economy
     economy.init_economy()
     party.init_party()
@@ -2081,10 +2143,23 @@ def main():
                     )
                     continue
 
-                if find_photo_attachment(msg):
-                    party.register_member(peer_id, user_id)
-                    handle_character_photo(user_id, peer_id, msg)
-                    continue
+                photo_url = find_photo_attachment(msg)
+                if photo_url:
+                    pending_portrait_id = get_pending_portrait_upload(user_id, peer_id)
+                    explicit_photo_command = text.casefold().strip() in {
+                        "/персонаж фото", "!персонаж фото",
+                        "/персонаж аватар", "!персонаж аватар",
+                    }
+                    if pending_portrait_id or explicit_photo_command:
+                        party.register_member(peer_id, user_id)
+                        try:
+                            handle_character_photo(
+                                user_id, peer_id, msg,
+                                character_id=pending_portrait_id,
+                            )
+                        finally:
+                            clear_pending_portrait_upload(user_id, peer_id)
+                        continue
 
                 if not text:
                     continue

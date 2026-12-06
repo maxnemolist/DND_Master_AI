@@ -30,7 +30,44 @@ from main import (
     make_navigation_keyboard,
     menu_command_from_message,
     find_photo_attachment,
+    init_pending_portrait_uploads,
+    save_pending_portrait_upload,
+    get_pending_portrait_upload,
+    clear_pending_portrait_upload,
 )
+
+
+class VKPortraitUploadIntentTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = self.temp_dir.name + "/campaign.db"
+        self.path_patch = patch("main.characters.DB_PATH", self.db_path)
+        self.path_patch.start()
+        init_pending_portrait_uploads()
+
+    def tearDown(self):
+        self.path_patch.stop()
+        self.temp_dir.cleanup()
+
+    def test_photo_upload_is_scoped_to_user_and_conversation(self):
+        save_pending_portrait_upload(101, 200, 7)
+        self.assertEqual(get_pending_portrait_upload(101, 200), 7)
+        self.assertIsNone(get_pending_portrait_upload(102, 200))
+        self.assertIsNone(get_pending_portrait_upload(101, 201))
+        clear_pending_portrait_upload(101, 200)
+        self.assertIsNone(get_pending_portrait_upload(101, 200))
+
+    def test_pending_photo_upload_expires_after_ten_minutes(self):
+        import sqlite3
+        save_pending_portrait_upload(101, 200, 7)
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                """UPDATE pending_portrait_uploads
+                   SET created_at=datetime('now', '-11 minutes')
+                   WHERE vk_user_id=101 AND peer_id=200"""
+            )
+        self.assertIsNone(get_pending_portrait_upload(101, 200))
 
 
 class VKCharacterPhotoAttachmentTests(unittest.TestCase):

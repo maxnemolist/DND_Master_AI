@@ -121,7 +121,7 @@ The panel stores non-secret model settings in ignored \`data/ai_provider.json\`.
 - `/персонаж` — list characters
 - `/персонаж импорт` — import a PDF sheet
 - `/персонаж выбрать ID` — select a character
-- `/персонаж фото` — request portrait upload; then send the photo as a separate VK message. A photo sent while a character is selected is also saved as that character's avatar.
+- `/персонаж фото` — request portrait upload; then send the photo as a separate VK message. After `/персонаж фото`, the next photo sent within 10 minutes is saved as that character's avatar; ordinary photos in chat do not change portraits. You can also send a photo with `/персонаж фото` as its caption.
 - `/факт список` — show canon facts
 - `/бросок 13` — submit a physical d20 result for an outstanding check
 
