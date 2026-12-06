@@ -1,0 +1,104 @@
+"""Tests for the read-only unified character state adapter."""
+
+import copy
+import json
+import unittest
+
+from app.state_adapter import from_vk_character_data, from_vk_character_row
+
+
+class UnifiedCharacterAdapterTests(unittest.TestCase):
+    def test_pdf_hp_and_ac_are_independent(self):
+        source = {
+            "name": "Магнус",
+            "hp": "42/81",
+            "max_hp": "81",
+            "armor_class": "19",
+            "strength": "20",
+            "fields": {"text_26ccgh": "12"},
+            "game_state": {"current_hp": 37, "max_hp": 81},
+        }
+
+        result = from_vk_character_data(12, source, owner_id=99)
+
+        self.assertEqual(result.source, "vk_pdf")
+        self.assertEqual(result.current_hp, 37)
+        self.assertEqual(result.max_hp, 81)
+        self.assertEqual(result.armor_class, 19)
+        self.assertEqual(result.ability_scores, {"strength": 20, "dexterity": 12})
+
+    def test_hp_parser_never_uses_ac_as_hp(self):
+        result = from_vk_character_data(1, {
+            "name": "Тест",
+            "hp": "",
+            "max_hp": "81",
+            "armor_class": "19",
+            "game_state": {},
+        })
+        self.assertEqual(result.current_hp, 81)
+        self.assertEqual(result.max_hp, 81)
+        self.assertEqual(result.armor_class, 19)
+
+    def test_dice20_runtime_state_and_inventory_are_mapped(self):
+        source = {
+            "name": "Арден",
+            "hp": "72",
+            "max_hp": "81",
+            "armor_class": "19",
+            "dice20_export": {"version": 1, "character": {"inventory": [{"id": "i1", "name": "Молот"}]}},
+            "dice20_sheet": {
+                "level": 7,
+                "current_hp": 72,
+                "max_hp": 81,
+                "temp_hp": 4,
+                "ability_scores": {"strength": 20},
+                "resources": [{"name": "Кости превосходства", "current": 4, "max": 5}],
+                "spell_slots": [2, 1],
+                "used_slots": [1, 0],
+                "currency": {"gold": 507},
+            },
+            "game_state": {"current_hp": 70, "max_hp": 81, "temp_hp": 4},
+        }
+
+        result = from_vk_character_data(5, source)
+
+        self.assertEqual(result.source, "vk_dice20")
+        self.assertEqual(result.current_hp, 70)
+        self.assertEqual(result.max_hp, 81)
+        self.assertEqual(result.temporary_hp, 4)
+        self.assertEqual(result.inventory[0]["name"], "Молот")
+        self.assertEqual(result.resources[0]["current"], 4)
+        self.assertEqual(result.spell_slots, [2, 1])
+        self.assertEqual(result.used_spell_slots, [1, 0])
+        self.assertEqual(result.currency["gold"], 507)
+
+    def test_adapter_does_not_mutate_source_and_preserves_unknown_fields(self):
+        source = {
+            "name": "Лириэль",
+            "hp": "24/30",
+            "armor_class": "15",
+            "game_state": {"current_hp": 20, "max_hp": 30, "extra_inventory": ["Ключ"]},
+            "unknown_future_field": {"keep": True},
+        }
+        original = copy.deepcopy(source)
+
+        result = from_vk_character_data(8, source)
+
+        self.assertEqual(source, original)
+        self.assertEqual(result.raw_source["unknown_future_field"], {"keep": True})
+        self.assertEqual(result.inventory, [{"name": "Ключ", "quantity": 1, "source": "legacy_extra"}])
+
+    def test_json_string_and_sqlite_row_shapes(self):
+        payload = {"name": "Рин", "hp": "9/12", "armor_class": "14"}
+        result = from_vk_character_data("22", json.dumps(payload))
+        self.assertEqual(result.current_hp, 9)
+        self.assertEqual(result.max_hp, 12)
+
+        row = {"id": 22, "vk_user_id": 123, "data": json.dumps(payload)}
+        adapted = from_vk_character_row(row)
+        self.assertEqual(adapted.character_id, "22")
+        self.assertEqual(adapted.owner_id, "123")
+
+
+if __name__ == "__main__":
+    unittest.main()
