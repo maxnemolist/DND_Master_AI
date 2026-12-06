@@ -925,12 +925,13 @@ class VKSpellPersistenceTests(unittest.TestCase):
         )
         stored = {"game_state": {}}
 
-        def update_character_data(user_id, character_id, mutate):
+        def update_campaign_state(peer_id, user_id, character_id, mutate, *, campaign_id_override=None):
+            self.assertEqual(campaign_id_override, "campaign-test")
             mutate(stored)
 
         with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
-            vk_combat.characters, "update_character_data",
-            side_effect=update_character_data,
+            vk_combat.characters, "update_campaign_character_state",
+            side_effect=update_campaign_state,
         ):
             vk_combat._sync_player_hp(100, session)
 
