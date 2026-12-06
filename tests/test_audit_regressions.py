@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -444,6 +445,148 @@ class BestiaryTests(unittest.TestCase):
         self.assertEqual(npc.ac, 15)
         self.assertEqual(npc.ability_scores.DEX, 14)
         self.assertEqual(npc.stat_block.archetype, "goblin")
+
+
+class StageOneSmokeTests(unittest.TestCase):
+    """Fake-VK smoke path: campaign state survives rest/potion and stays isolated."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self.temp.name) / "campaign.db")
+        self.patches = [
+            patch("app.characters.DB_PATH", self.db_path),
+            patch("app.economy.DB_PATH", self.db_path),
+            patch("app.party.DB_PATH", self.db_path),
+        ]
+        for item in self.patches:
+            item.start()
+        from app import economy, party
+
+        characters.init_characters()
+        characters.init_active_characters()
+        party.init_party()
+        economy.init_economy()
+        data = {
+            "name": "Герой",
+            "level": 3,
+            "hit_dice": "3d10",
+            "constitution": 14,
+            "max_hp": "20",
+            "hp": "20",
+            "armor_class": "15",
+            "game_state": {
+                "current_hp": 20,
+                "max_hp": 20,
+                "gold": 10,
+                "extra_inventory": ["зелье лечения"],
+                "spell_slots": [2, 1],
+                "used_slots": [2, 1],
+                "hit_dice_used": {},
+            },
+        }
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO characters (id, vk_user_id, name, data, pdf_hash, active)
+                   VALUES (1, 100, 'Герой', ?, 'hash', 1)""",
+                (json.dumps(data, ensure_ascii=False),),
+            )
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.temp.cleanup()
+
+    def test_campaign_rest_potion_and_isolation_smoke(self):
+        from app.campaign_memory import bind_peer_to_campaign
+
+        bind_peer_to_campaign(9001, "campaign-a", self.db_path)
+        self.assertTrue(characters.select_character(100, 1, peer_id=9001))
+        self.assertTrue(characters.set_current_hp(100, 1, 5, peer_id=9001)[0])
+        with patch("engine.dice.roll", return_value=SimpleNamespace(total=6)):
+            ok, message = characters.short_rest(100, 1, peer_id=9001, dice_count=1)
+        self.assertTrue(ok, message)
+        active = characters.get_active_character(100, peer_id=9001)
+        self.assertEqual(active["data"]["game_state"]["current_hp"], 13)
+
+        self.assertTrue(characters.set_current_hp(100, 1, 5, peer_id=9001)[0])
+        ok, message = characters.use_healing_potion(100, 1, peer_id=9001, heal_total=7)
+        self.assertTrue(ok, message)
+        active = characters.get_active_character(100, peer_id=9001)
+        self.assertEqual(active["data"]["game_state"]["current_hp"], 12)
+        self.assertEqual(active["data"]["game_state"]["extra_inventory"], [])
+
+        ok, message = characters.long_rest(100, 1, peer_id=9001)
+        self.assertTrue(ok, message)
+        active = characters.get_active_character(100, peer_id=9001)
+        self.assertEqual(active["data"]["game_state"]["current_hp"], 20)
+        self.assertEqual(active["data"]["game_state"]["used_slots"], [0, 0])
+
+        bind_peer_to_campaign(9001, "campaign-b", self.db_path)
+        self.assertTrue(characters.select_character(100, 1, peer_id=9001))
+        fresh = characters.get_active_character(100, peer_id=9001)
+        self.assertEqual(fresh["data"]["game_state"]["current_hp"], 20)
+        self.assertEqual(fresh["data"]["game_state"]["used_slots"], [2, 1])
+        self.assertEqual(fresh["data"]["game_state"]["extra_inventory"], ["зелье лечения"])
+
+
+class NewCampaignConfirmationTests(unittest.TestCase):
+    def setUp(self):
+        import main
+
+        self.main = main
+        main._pending_new_campaigns.clear()
+
+    def tearDown(self):
+        self.main._pending_new_campaigns.clear()
+
+    def test_bound_peer_requires_confirmation_then_repeat_confirms(self):
+        with patch.object(self.main, "_campaign_bound_for_peer", return_value=True), patch.object(
+            self.main, "_start_new_campaign_from_prompt", return_value="Новая сцена"
+        ) as start:
+            first = self.main._request_new_campaign(2000000001, 100, "начинаем новую кампанию")
+            self.assertIn("Создать новую кампанию", first)
+            start.assert_not_called()
+            second = self.main._request_new_campaign(2000000001, 100, "начинаем новую кампанию")
+            self.assertEqual(second, "Новая сцена")
+            start.assert_called_once()
+
+    def test_unbound_peer_starts_immediately(self):
+        with patch.object(self.main, "_campaign_bound_for_peer", return_value=False), patch.object(
+            self.main, "_start_new_campaign_from_prompt", return_value="Новая сцена"
+        ) as start:
+            result = self.main._request_new_campaign(2000000001, 100, "начинаем новую кампанию")
+            self.assertEqual(result, "Новая сцена")
+            start.assert_called_once()
+
+    def test_campaign_command_confirm_executes_pending_prompt(self):
+        self.main._pending_new_campaigns[(2000000001, 100)] = {
+            "prompt": "начинаем новую кампанию",
+            "created_at": time.monotonic(),
+        }
+        with patch.object(self.main, "send_message") as send, patch.object(
+            self.main, "_start_new_campaign_from_prompt", return_value="Новая сцена"
+        ) as start:
+            self.main.handle_campaign_command(100, 2000000001, "/кампания новая подтвердить")
+        start.assert_called_once_with(2000000001, "начинаем новую кампанию")
+        send.assert_called_once()
+        self.assertNotIn((2000000001, 100), self.main._pending_new_campaigns)
+
+
+class DisengageTurnTests(unittest.TestCase):
+    def test_disengage_consumes_action_and_sets_flag(self):
+        from app import vk_combat
+
+        actor = _combatant("Hero", CombatSide.PLAYER)
+        target = _combatant("Goblin", CombatSide.ENEMY)
+        state = CombatState(combatants=[actor, target], current_turn_index=0)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_finish_player_turn", return_value="done") as finish:
+            result = vk_combat.disengage_turn(1, 2)
+        self.assertEqual(result, "done")
+        self.assertTrue(actor.action_budget.action_used)
+        self.assertTrue(actor.action_budget.disengaged_this_turn)
+        finish.assert_called_once()
 
 
 if __name__ == "__main__":

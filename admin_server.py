@@ -679,7 +679,7 @@ $('import-dice20').onclick=async()=>{
  if(!selectedCharacter){status('character-status','Сначала выбери персонажа, в карточку которого нужно загрузить экспорт.','error');return;}
  const file=$('dice20-file').files[0];
  if(!file){status('character-status','Выбери JSON-файл, экспортированный из Dice20.','error');return;}
- if(!confirm('Импортировать данные из '+file.name+' в карточку выбранного персонажа? Его VK ID и PDF-запись сохранятся, а параметры листа будут обновлены.'))return;
+ if(!confirm('Импортировать данные из '+file.name+' в карточку выбранного персонажа? Его VK ID и PDF-запись сохранятся, а параметры листа будут обновлены. Текущие HP/золото в запущенных кампаниях будут синхронизированы с экспортом.'))return;
  const form=new FormData();form.append('file',file);
  status('character-status','Проверяю Dice20 JSON и обновляю карточку…');
  try{

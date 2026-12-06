@@ -967,6 +967,7 @@ def handle_help_command(user_id, peer_id, text):
         "/бой статус — очередь, ХП и КЗ участников",
         "/бой атака Гоблин — атаковать противника основным оружием",
         "/бой защита — занять защитную стойку",
+        "/бой отход — отход без атак по возможности (действие)",
         "/бой пропустить — завершить свой ход",
         "/бой завершить — попросить бота завершить бой досрочно",
         "",
@@ -1034,6 +1035,7 @@ def handle_session_command(user_id, peer_id, text):
 # Pending campaign switches are short-lived and scoped to both the VK peer and
 # the administrator who initiated them. A second person cannot confirm them.
 _pending_campaign_switches = {}
+_pending_new_campaigns = {}
 _CAMPAIGN_SWITCH_TTL = 300
 _VK_GROUP_CHAT_PEER_MIN = 2_000_000_000
 
@@ -1091,6 +1093,54 @@ def is_vk_conversation_admin(peer_id, user_id):
     return False
 
 
+def _campaign_bound_for_peer(peer_id) -> bool:
+    try:
+        from app.campaign_memory import current_campaign_id
+
+        return current_campaign_id(peer_id) is not None
+    except Exception:
+        return False
+
+
+def _start_new_campaign_from_prompt(peer_id, prompt: str) -> str:
+    try:
+        from app.realm_service import get_service
+
+        answer = get_service().start_new_campaign(
+            peer_id=peer_id,
+            opening_prompt=prompt,
+            party_context=party.format_party_context(peer_id),
+        )
+    except Exception as error:
+        print(f"Ошибка запуска новой кампании: {error}")
+        answer = "Не удалось запустить новую кампанию. Проверь журнал ошибок и доступность модели."
+    save_history(peer_id, "user", prompt)
+    save_history(peer_id, "assistant", answer)
+    if not answer.startswith("Не удалось"):
+        answer += "\n\nПодсказка: /помощь — команды; /персонаж выбрать ID — выбрать героя; /бой начать Гоблин — бой."
+    return answer
+
+
+def _request_new_campaign(peer_id, user_id, prompt: str) -> str:
+    """Start a new campaign immediately, or arm a confirmation when one exists."""
+    key = (int(peer_id), int(user_id))
+    pending = _pending_new_campaigns.get(key)
+    if pending is not None:
+        if time.monotonic() - pending["created_at"] <= _CAMPAIGN_SWITCH_TTL:
+            _pending_new_campaigns.pop(key, None)
+            return _start_new_campaign_from_prompt(peer_id, prompt)
+        _pending_new_campaigns.pop(key, None)
+    if not _campaign_bound_for_peer(peer_id):
+        return _start_new_campaign_from_prompt(peer_id, prompt)
+    _pending_new_campaigns[key] = {"prompt": prompt, "created_at": time.monotonic()}
+    return (
+        "Создать новую кампанию в этой беседе? Прежняя кампания и её факты "
+        "сохранятся отдельно, но перестанут быть активными.\n"
+        "Подтвердить: /кампания новая подтвердить (или повтори запрос)\n"
+        "Отменить: /кампания новая отмена"
+    )
+
+
 def handle_campaign_command(user_id, peer_id, text):
     """List and safely switch the campaign bound to the current VK conversation."""
     try:
@@ -1109,6 +1159,30 @@ def handle_campaign_command(user_id, peer_id, text):
     parts = str(text or "").strip().split(maxsplit=2)
     subcommand = parts[1].casefold() if len(parts) > 1 else "список"
     argument = parts[2].strip() if len(parts) > 2 else ""
+
+    if subcommand == "новая":
+        action = argument.casefold()
+        key = (conversation_id, int(user_id))
+        if action == "отмена":
+            if _pending_new_campaigns.pop(key, None):
+                send_message(peer_id, "Создание новой кампании отменено.")
+            else:
+                send_message(peer_id, "Нет ожидающего создания новой кампании от тебя.")
+            return
+        if action in {"подтвердить", "да"}:
+            pending = _pending_new_campaigns.get(key)
+            if not pending:
+                send_message(peer_id, "Нет ожидающего создания новой кампании от тебя. Начни через /мастер начинаем новую кампанию.")
+                return
+            if time.monotonic() - pending["created_at"] > _CAMPAIGN_SWITCH_TTL:
+                _pending_new_campaigns.pop(key, None)
+                send_message(peer_id, "Время подтверждения истекло. Запроси новую кампанию заново через /мастер.")
+                return
+            _pending_new_campaigns.pop(key, None)
+            send_message(peer_id, _start_new_campaign_from_prompt(conversation_id, pending["prompt"]))
+            return
+        send_message(peer_id, "Формат: /кампания новая подтвердить или /кампания новая отмена.")
+        return
 
     if subcommand in {"отмена", "нет"}:
         pending = _pending_campaign_switches.get(conversation_id)
@@ -1390,6 +1464,12 @@ def handle_battle_command(user_id, peer_id, text):
                 answer,
                 keyboard=make_digital_roll_keyboard(roll_kind, roll_context, peer_id) if roll_kind else None,
             )
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"отход", "отступить", "disengage"}:
+        try:
+            send_message(peer_id, vk_combat.disengage_turn(peer_id, user_id))
         except Exception as error:
             send_message(peer_id, str(error))
         return
@@ -2494,18 +2574,7 @@ def main():
                 player_message = parts[1].strip()
 
                 if is_new_adventure_request(player_message):
-                    try:
-                        from app.realm_service import get_service
-                        answer = get_service().start_new_campaign(
-                            peer_id=peer_id,
-                            opening_prompt=player_message,
-                            party_context=party.format_party_context(peer_id),
-                        )
-                    except Exception as error:
-                        print(f"Ошибка запуска новой кампании: {error}")
-                        answer = "Не удалось запустить новую кампанию. Проверь журнал ошибок и доступность модели."
-                    save_history(peer_id, "user", player_message)
-                    save_history(peer_id, "assistant", answer)
+                    answer = _request_new_campaign(peer_id, user_id, player_message)
                     send_message(peer_id, answer)
                     continue
 

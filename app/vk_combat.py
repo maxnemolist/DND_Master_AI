@@ -39,6 +39,7 @@ from engine.combat import (
     check_combat_end,
     consume_action,
     consume_bonus_action,
+    disengage,
     apply_damage,
     calculate_effective_damage,
     get_current_combatant,
@@ -809,6 +810,29 @@ def _weapon_summary(session) -> list[str]:
 
 def _initiative_text(state: CombatState, peer_id: int) -> str:
     lines = [f"Раунд {state.round_number}. Очередь инициативы:"]
+    if state.combatants and 0 <= state.current_turn_index < len(state.combatants):
+        current = state.combatants[state.current_turn_index]
+        pending = None
+        try:
+            pending = _get_pending(peer_id)
+        except Exception:
+            pending = None
+        if pending:
+            stage = str(pending[1])
+            if "damage" in stage:
+                expected = "бросок урона: /бросок урон СУММА"
+            elif "spell" in stage:
+                expected = "бросок заклинания по подсказке бота (/бросок атака N или /бросок урон N)"
+            else:
+                expected = "бросок атаки: /бросок атака N"
+            lines.append(f"Сейчас ход: {current.name}. Ожидается: {expected}.")
+        elif current.side == CombatSide.PLAYER:
+            lines.append(
+                f"Сейчас ход: {current.name} (игрок). Ожидается действие: "
+                "/бой атака ИМЯ, /бой заклинание ..., /бой защита, /бой отход или /бой пропустить."
+            )
+        else:
+            lines.append(f"Сейчас ход противника: {current.name}.")
     owner_by_name = {
         item["name"].casefold(): item["user_id"]
         for item in party.get_party(peer_id)
@@ -1590,6 +1614,20 @@ def defend(peer_id: int, user_id: int) -> str:
     )
 
 
+def disengage_turn(peer_id: int, user_id: int) -> str:
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if actor.action_budget.action_used:
+        raise ValueError("Действие уже потрачено в этом ходу.")
+    disengage(actor)
+    record_combat_event(state, f"{actor.name} отходит из боя.")
+    return _finish_player_turn(
+        peer_id, service, session,
+        f"↩ {actor.name} отходит из боя. В этом ходу перемещения не провоцируют атаки по возможности.",
+    )
+
+
 def end_combat(peer_id: int, forced: bool = False) -> str:
     service, session = _service_session(peer_id)
     state = session.combat_state
@@ -1652,7 +1690,7 @@ def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
         turn_text = (
             f"➡️ Следующий ход: {current.name}.\n"
             f"Раунд {state.round_number}.\n"
-            f"Команды: /бой атака ИМЯ_ПРОТИВНИКА, /бой защита, /бой статус."
+            f"Команды: /бой атака ИМЯ_ПРОТИВНИКА, /бой защита, /бой отход, /бой пропустить, /бой статус."
         )
     else:
         turn_text = f"Ожидается ход противника: {current.name}."
