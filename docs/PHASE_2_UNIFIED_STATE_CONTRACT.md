@@ -205,6 +205,8 @@ AI получает только подготовленные проекции (
 - [x] Добавлен read-only campaign/world adapter для Campaign, Location и NPC rows.
 - [x] Знания NPC и приватные секреты представлены раздельными полями.
 - [x] Добавлены тесты привязки VK peer, текущей локации, combat snapshot и NPC knowledge/secrets.
-- [ ] Добавить загрузчик campaign snapshot из VK peer binding + RealmAI session factory и проверить на изолированной паре SQLite-баз.
+- [x] Добавлен read-only загрузчик campaign snapshot из VK peer binding + RealmAI session factory.
+- [x] Загрузчик проверен на изолированной паре SQLite-баз; тест подтверждает, что VK binding не изменяется.
+- [ ] Добавить shadow comparison: параллельно строить legacy и unified read models и сравнивать поля без переключения пользовательского интерфейса.
 
 Текущая реализация остаётся только слоем чтения. Она не переключает бота, боёвку или веб-панель на новую запись и не запускает миграции.
