@@ -4,7 +4,9 @@ import copy
 import json
 import unittest
 
-from app.state_adapter import (\n    from_realmai_character_row, from_vk_character_data, from_vk_character_row,\n)
+from app.state_adapter import (
+    from_realmai_character_row, from_vk_character_data, from_vk_character_row,
+)
 
 
 class UnifiedCharacterAdapterTests(unittest.TestCase):
