@@ -437,12 +437,19 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     if current_hp < 0 or current_hp > max_hp:
         current_hp = max_hp
 
+    # Support both historical temporary-HP field names.
+    temporary_hp = state.get("temporary_hp")
+    if temporary_hp is None:
+        temporary_hp = state.get("temp_hp")
+    temporary_hp = max(0, int(temporary_hp or 0))
+
     # Corrected HP belongs to this campaign, not to the reusable PDF/Dice20
     # source sheet. Keep the original character record immutable.
     def persist_hp_state(campaign_state):
         campaign_state["current_hp"] = current_hp
         campaign_state["max_hp"] = max_hp
-        campaign_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
+        campaign_state["temporary_hp"] = temporary_hp
+        campaign_state["temp_hp"] = temporary_hp
 
     if member.get("peer_id") is not None and characters.has_campaign_binding(member["peer_id"]):
         characters.update_campaign_character_state(
@@ -456,7 +463,8 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
             saved_state = stored.setdefault("game_state", {})
             saved_state["current_hp"] = current_hp
             saved_state["max_hp"] = max_hp
-            saved_state["temporary_hp"] = max(0, int(state.get("temporary_hp") or 0))
+            saved_state["temporary_hp"] = temporary_hp
+            saved_state["temp_hp"] = temporary_hp
         characters.update_character_data(
             int(member["user_id"]), int(member["id"]), persist_legacy_state
         )
@@ -485,7 +493,7 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         ability_scores=scores,
         hp=current_hp,
         max_hp=max_hp,
-        temporary_hp=max(0, int(state.get("temporary_hp") or 0)),
+        temporary_hp=temporary_hp,
         features=[feature.model_copy(deep=True) for feature in RACIAL_FEATURES[race]],
         ac=ac,
         speed=RACIAL_SPEED[race],
@@ -966,7 +974,7 @@ _SPELL_NAME_ALIASES = {
 
 
 def _canonical_spell_name(name: str) -> str | None:
-    normalized = re.sub(r"\\s+", " ", str(name or "").casefold().replace("ё", "е")).strip()
+    normalized = re.sub(r"\s+", " ", str(name or "").casefold().replace("ё", "е")).strip()
     if not normalized:
         return None
     if normalized in _SPELL_NAME_ALIASES:
@@ -1647,7 +1655,7 @@ def _run_npc_turns(session) -> list[str]:
             )
             weapon = current.inventory.equipped.get(EquipmentSlot.MAIN_HAND)
             if target is not None and isinstance(weapon, Weapon) and not current.action_budget.action_used:
-                result = resolve_attack(current, target, weapon)
+                result = resolve_attack(current, target, weapon, state=state)
                 consume_action(current)
                 if result.hit:
                     summary = (
