@@ -1761,17 +1761,18 @@ def _get_campaign_character_state_db(
         ).fetchone()
         if wallet:
             state["gold"] = int(wallet[0])
-    if _table_exists(db, "character_inventory"):
-        items = db.execute(
-            """SELECT item_name, quantity FROM character_inventory
-               WHERE character_id = ? ORDER BY item_name""",
-            (int(character_id),),
-        ).fetchall()
-        state["purchased_inventory"] = [
-            {"name": str(item[0]), "quantity": int(item[1])} for item in items
-        ]
-    else:
-        state.setdefault("purchased_inventory", [])
+    if "purchased_inventory" not in state:
+        if _table_exists(db, "character_inventory"):
+            items = db.execute(
+                """SELECT item_name, quantity FROM character_inventory
+                   WHERE character_id = ? ORDER BY item_name""",
+                (int(character_id),),
+            ).fetchall()
+            state["purchased_inventory"] = [
+                {"name": str(item[0]), "quantity": int(item[1])} for item in items
+            ]
+        else:
+            state["purchased_inventory"] = []
 
     # Legacy pending offers and ledger entries are assigned to the first
     # campaign that materializes this character state. Later campaigns receive
@@ -2012,6 +2013,72 @@ def set_max_hp(vk_user_id, character_id, value, peer_id=None):
     if not ok:
         return False, result
     return True, f"Максимум хитов: {result['game_state']['max_hp']}. Текущие: {result['game_state']['current_hp']}."
+
+
+def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
+    """Add or subtract campaign XP without changing the reusable character sheet."""
+    try:
+        amount = int(amount)
+    except (TypeError, ValueError):
+        return False, "Опыт должен быть целым числом."
+
+    if has_campaign_binding(peer_id):
+        def mutate(state):
+            try:
+                current = int(state.get("experience") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Текущий опыт персонажа повреждён.") from exc
+            updated = current + amount
+            if updated < 0:
+                raise ValueError("Опыт не может быть отрицательным.")
+            state["experience"] = updated
+        try:
+            ok, state = update_campaign_character_state(
+                peer_id, vk_user_id, character_id, mutate
+            )
+        except ValueError as exc:
+            return False, str(exc)
+        if not ok:
+            return False, state
+        return True, f"Опыт: {state['experience']}."
+
+    def mutate_legacy(data):
+        try:
+            current = int(data.get("experience") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Текущий опыт персонажа повреждён.") from exc
+        updated = current + amount
+        if updated < 0:
+            raise ValueError("Опыт не может быть отрицательным.")
+        data["experience"] = updated
+    try:
+        ok, data = update_character_data(vk_user_id, character_id, mutate_legacy)
+    except ValueError as exc:
+        return False, str(exc)
+    if not ok:
+        return False, data
+    return True, f"Опыт: {data['experience']}."
+
+
+def set_character_level(vk_user_id, character_id, level, peer_id=None):
+    """Set a confirmed D&D level for this campaign; XP never levels up implicitly."""
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        return False, "Уровень должен быть числом от 1 до 20."
+    if not 1 <= level <= 20:
+        return False, "Уровень должен быть от 1 до 20."
+    if has_campaign_binding(peer_id):
+        ok, state = update_campaign_character_state(
+            peer_id, vk_user_id, character_id,
+            lambda value: value.update({"level": level}),
+        )
+        return (True, f"Уровень: {level}.") if ok else (False, state)
+    ok, data = update_character_data(
+        vk_user_id, character_id,
+        lambda value: value.update({"level": level}),
+    )
+    return (True, f"Уровень: {level}.") if ok else (False, data)
 
 
 def change_gold(vk_user_id, character_id, amount, set_to=False, peer_id=None):
