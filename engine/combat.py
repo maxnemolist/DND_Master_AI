@@ -365,24 +365,9 @@ def _sort_by_initiative(combatants: list[Combatant]) -> list[Combatant]:
     )
 
 
-def _order_player_surprise(
-    combatants: list[Combatant],
-    trigger: CombatTrigger,
-) -> list[Combatant]:
-    """Place the aggressor PC first, then standard initiative for the rest."""
-    aggressor = [c for c in combatants if c.name == trigger.aggressor_name]
-    others = [c for c in combatants if c.name != trigger.aggressor_name]
-    return aggressor + _sort_by_initiative(others)
-
-
-def _order_npc_surprise(
-    combatants: list[Combatant],
-    trigger: CombatTrigger,
-) -> list[Combatant]:
-    """Place ambusher NPCs first (sorted among themselves), then the rest."""
-    ambushers = [c for c in combatants if c.name in trigger.enemy_names]
-    others = [c for c in combatants if c.name not in trigger.enemy_names]
-    return _sort_by_initiative(ambushers) + _sort_by_initiative(others)
+# NOTE: surprise no longer reorders initiative. start_combat sorts by the
+# rolled initiative and applies SURPRISED conditions instead; the former
+# aggressor-first ordering helpers were removed as dead code.
 
 
 def _apply_surprise_to_enemies(

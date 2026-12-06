@@ -54,13 +54,14 @@ def check_phase_transition(combatant: "Combatant") -> list[PhaseTransition]:
         return []
 
     max_hp = max(1, combatant.character.max_hp)
-    hp_percent = int((combatant.character.hp / max_hp) * 100)
 
     triggered_now: list[PhaseTransition] = []
     for phase in sb.phases:
         if phase.triggered:
             continue
-        if hp_percent <= phase.trigger_hp_percent:
+        # Compare without integer truncation: 50.5% must not satisfy a 50%
+        # threshold merely because int() floors the percentage to 50.
+        if combatant.character.hp * 100 <= phase.trigger_hp_percent * max_hp:
             phase.triggered = True
             _apply_phase_effects(combatant, phase)
             triggered_now.append(phase)

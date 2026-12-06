@@ -637,6 +637,19 @@ class RealmVKService:
             self._sessions[peer_id] = session
             return session
 
+    def _advance_and_persist_interaction_count(self, session: Any) -> None:
+        """Advance the persisted campaign turn counter for a legacy VK turn."""
+        campaign = getattr(session, "campaign", None)
+        if campaign is None:
+            return
+        campaign.interaction_count = int(getattr(campaign, "interaction_count", 0) or 0) + 1
+        db = self.db_factory()
+        try:
+            CampaignRepository(db).update(campaign)
+            db.commit()
+        finally:
+            db.close()
+
     def record_external_turn(
         self,
         *,
@@ -666,6 +679,12 @@ class RealmVKService:
                 self._async_loop,
             )
             future.result(timeout=90)
+            try:
+                self._advance_and_persist_interaction_count(session)
+            except Exception:
+                logger.exception(
+                    "Failed to persist interaction_count for peer %s", peer_id
+                )
         except Exception:
             logger.exception(
                 "Failed to persist legacy VK turn in RealmAI memory for peer %s",

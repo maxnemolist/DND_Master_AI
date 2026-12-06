@@ -873,6 +873,7 @@ def _sync_player_hp(peer_id: int, session) -> None:
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
+            game_state["temp_hp"] = max(0, int(temporary))
             game_state["experience"] = max(0, int(getattr(character, "xp", 0) or 0))
             game_state["level"] = int(getattr(character, "level", 1) or 1)
             if spell_state is not None:
@@ -1629,7 +1630,8 @@ def _run_npc_turns(session) -> list[str]:
     messages: list[str] = []
     state = session.combat_state
     guard = 0
-    while state is not None and state.is_active and guard < 30:
+    guard_limit = max(30, len(state.combatants) + 10) if state is not None else 30
+    while state is not None and state.is_active and guard < guard_limit:
         current = get_current_combatant(state)
         if current.side == CombatSide.PLAYER:
             break

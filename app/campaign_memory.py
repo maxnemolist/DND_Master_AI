@@ -44,6 +44,12 @@ def _ensure_legacy_tables(db: sqlite3.Connection) -> None:
     fact_columns = {row[1] for row in db.execute("PRAGMA table_info(world_facts)").fetchall()}
     if "peer_id" not in fact_columns:
         db.execute("ALTER TABLE world_facts ADD COLUMN peer_id INTEGER")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS ix_messages_peer_id ON messages(peer_id, id)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS ix_world_facts_peer_id ON world_facts(peer_id, id)"
+    )
     db.execute("""
         CREATE TABLE IF NOT EXISTS peer_history_epochs (
             peer_id INTEGER PRIMARY KEY,

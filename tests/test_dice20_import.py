@@ -343,6 +343,33 @@ class Dice20ImportTests(unittest.TestCase):
         self.assertIn("ПЕРСОНАЖ", formatted)
         self.assertIn("Крепкий", formatted)
 
+    def test_import_syncs_existing_campaign_runtime_overlay(self):
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO campaign_character_states
+                   (campaign_id, vk_user_id, character_id, state_json)
+                   VALUES (?, ?, ?, ?)""",
+                ("campaign-a", 7654321, self.character_id, json.dumps({
+                    "current_hp": 40, "max_hp": 81, "temp_hp": 0,
+                    "temporary_hp": 0, "gold": 10,
+                }, ensure_ascii=False)),
+            )
+
+        import_dice20_character(self.character_id, dice20_payload())
+
+        with sqlite3.connect(self.db_path) as db:
+            raw = db.execute(
+                "SELECT state_json FROM campaign_character_states "
+                "WHERE campaign_id=? AND character_id=?",
+                ("campaign-a", self.character_id),
+            ).fetchone()[0]
+        overlay = json.loads(raw)
+        self.assertEqual(overlay["current_hp"], 72)
+        self.assertEqual(overlay["max_hp"], 81)
+        self.assertEqual(overlay["temp_hp"], 4)
+        self.assertEqual(overlay["temporary_hp"], 4)
+        self.assertEqual(overlay["gold"], 507)
+
     def test_web_hit_dice_tracker_marks_used_dice_and_persists_them(self):
         import_dice20_character(self.character_id, dice20_payload())
 

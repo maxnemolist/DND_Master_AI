@@ -1627,11 +1627,21 @@ def find_dice20_attachment(message):
 
 
 def find_pdf_attachment(message):
-    for attachment in message.get("attachments", []):
-        if attachment.get("type") == "doc":
-            doc = attachment.get("doc", {})
-            if doc.get("ext", "").lower() == "pdf" or doc.get("title", "").lower().endswith(".pdf"):
-                return doc.get("url")
+    if not isinstance(message, dict):
+        return None
+    attachments = message.get("attachments") or []
+    if not isinstance(attachments, list):
+        return None
+    for attachment in attachments:
+        if not isinstance(attachment, dict) or attachment.get("type") != "doc":
+            continue
+        doc = attachment.get("doc")
+        if not isinstance(doc, dict):
+            continue
+        ext = str(doc.get("ext") or "").lower()
+        title = str(doc.get("title") or "").lower()
+        if ext == "pdf" or title.endswith(".pdf"):
+            return doc.get("url")
     return None
 
 
@@ -1741,6 +1751,7 @@ def build_dice20_character(payload):
     state = {
         "extra_inventory": [],
         "temp_hp": normalized["temp_hp"],
+        "temporary_hp": normalized["temp_hp"],
         "currency": normalized["currency"],
         "gold": normalized["currency"]["gold"],
         "resources": normalized["resources"],
@@ -1768,6 +1779,7 @@ def build_dice20_character(payload):
         "hp": str(hp) if hp is not None else "",
         "max_hp": str(max_hp) if max_hp is not None else "",
         "temp_hp": normalized["temp_hp"],
+        "temporary_hp": normalized["temp_hp"],
         "armor_class": str(normalized["armor_class"]) if normalized["armor_class"] is not None else "",
         "strength": str(normalized["ability_scores"]["strength"]),
         "dexterity": str(normalized["ability_scores"]["dexterity"]),

@@ -155,6 +155,16 @@ class Dice20AttachmentTests(unittest.TestCase):
         self.assertTrue(character["pdf_hash"].startswith("dice20:"))
         self.assertEqual(character["dice20_sheet"]["inventory"][0]["name"], "Медный ключ")
 
+    def test_build_character_writes_both_temporary_hp_keys(self):
+        payload = minimal_dice20_export()
+        payload["character"]["runtimeState"]["tempHP"] = 4
+        character = build_dice20_character(payload)
+
+        self.assertEqual(character["temp_hp"], 4)
+        self.assertEqual(character["temporary_hp"], 4)
+        self.assertEqual(character["game_state"]["temp_hp"], 4)
+        self.assertEqual(character["game_state"]["temporary_hp"], 4)
+
     def test_preview_includes_core_stats_and_explicit_confirmation(self):
         preview = dice20_preview(build_dice20_character(minimal_dice20_export()))
         self.assertIn("Магнус", preview)

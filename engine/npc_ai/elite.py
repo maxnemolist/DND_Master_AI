@@ -29,6 +29,7 @@ from engine.combat import (
     CombatState,
     apply_damage,
     apply_healing,
+    calculate_effective_damage,
 )
 from engine.conditions import (
     ActiveCondition,
@@ -326,7 +327,9 @@ def _apply_damage_effect(
         if not target.is_alive:
             continue
         rolled = roll(dice_expr).total
-        damage = max(0, rolled)
+        damage = calculate_effective_damage(
+            target.character, max(0, rolled), effect.damage_type, target.stat_block
+        )
         apply_damage(target, damage, state=state)
         summaries.append(f"{target.name} subit {damage} dégâts")
     return summaries

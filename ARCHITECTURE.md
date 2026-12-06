@@ -1,0 +1,65 @@
+# Архитектура D&D Master AI
+
+## Обзор
+
+```text
+VK Long Poll (main.py)
+  -> команды персонажа/сессии/экономики/фактов (app/*)
+  -> исследование: app/realm_service.py -> bot.action_pipeline -> PipelineRunner/orchestrator
+  -> бой VK: app/vk_combat.py -> engine.combat (физические броски игрока)
+  -> legacy fallback / combat-spell turn: record_external_turn -> memory (exchanges)
+
+Локальная панель (admin_server.py, 127.0.0.1)
+  -> кампании/NPC/локации RealmAI (data/realmai.db)
+  -> персонажи/импорт Dice20/портреты (campaign.db)
+  -> настройки AI-провайдера (data/ai_provider.json, ключ только в .env)
+
+Детерминированный движок (engine/*): dice, combat, conditions, character, inventory, spells, npc_ai
+LLM-слой (ai/*): interpreter, narrator, world/NPC/story генераторы, provider client
+Память (memory/*): sliding window/summaries/context assembly; semantic/Chroma опционален
+```
+
+## Процессы
+
+- `run.py` запускает `admin_server.py` и `main.py` как подпроцессы и останавливает оба по `Ctrl+C`.
+- `main.py` держит VK Long Poll, инициализирует таблицы/сессии и маршрутизирует события по attachments и командам.
+- `admin_server.py` — `ThreadingHTTPServer` только на localhost; HTML/JS встроены в `HTML_PAGE`.
+
+## VK runtime
+
+`app/characters.py` хранит исходный лист персонажа и campaign overlay. `app/party.py` собирает состав по `campaign_members` и campaign-specific active character. `app/checks.py` детерминированно определяет skill checks. `app/economy.py` ведёт золото/инвентарь/торговлю: при наличии кампании — в overlay, без кампании — в legacy wallet. `app/vk_sessions.py` хранит флаг игровой сессии по `peer_id`. `app/world.py` и `app/campaign_memory.py` разделяют legacy peer-историю и campaign-owned messages/facts.
+
+## RealmAI pipeline
+
+`app/realm_service.py` кэширует `GameSession` по `peer_id`, но переиспользует кэш только если привязка `realm_vk_campaigns` всё ещё указывает на ту же кампанию. Исследование идёт через `ActionPipeline`/`PipelineRunner`: интерпретатор, детерминированное разрешение, нарратор, beat progression и auto-checkpoint `persist_session`. Ходы вне pipeline (legacy combat/spell) сохраняются через `record_external_turn` в exchanges и обновляют `interaction_count`.
+
+## Бой
+
+VK-бой — текстовый адаптер поверх `engine/combat.py`: игрок бросает физические d20/урон или жмёт цифровую кнопку; бот ведёт инициативу, ходы NPC, HP/death saves и финализацию. NPC-атаки используют stat block (`resolve_npc_attack`), сигнатуры фильтруются через сопротивления цели, DEFEND накладывает `DODGING`. Состояние персонажа после боя пишется обратно в campaign overlay по стабильным `vk_user_id + character_id`.
+
+## Изоляция кампаний и владение состоянием
+
+- Привязка транспорта к доменной кампании: `campaign.db.realm_vk_campaigns(peer_id -> campaign_id)`, целевой объект живёт в `data/realmai.db.campaigns`.
+- Исходная карточка персонажа глобальна по `vk_user_id`; изменяемое состояние в кампании хранится в `campaign_character_states` и накладывается поверх карточки.
+- Campaign active character хранится в `campaign_active_characters`; legacy `active_characters` остаётся fallback-миграцией для старых выборов.
+- История и факты: legacy peer-таблицы остаются источником совместимости; при первой привязке видимая эпоха копируется в `campaign_messages`/`campaign_world_facts`, дальше кампания владеет своими строками.
+- Экономика в campaign-контексте пишется в overlay (`gold`, inventory, offers/ledger с `campaign_id`), legacy wallet — только recovery/fallback источник.
+
+## Базы данных
+
+- `campaign.db`: SQLite ad-hoc таблицы из `app/*` и `main.py`; FK-объявлений нет, есть частичные индексы.
+- `data/realmai.db`: SQLAlchemy-модели (`db/models.py`), репозитории, `schema_version=1`, FK с каскадом при включённой pragma в engine-соединениях.
+- Междокументная связь campaign.db → realmai.db не является настоящим FK; целостность поддерживается кодом и аудитами.
+
+## Конфигурация и провайдеры
+
+- Секреты: локальный `.env` (`VK_TOKEN`, `VK_GROUP_ID`, ключи провайдеров) — не коммитится.
+- Несекретные настройки AI: `data/ai_provider.json` (игнорируется Git).
+- Провайдеры: Ollama по умолчанию; VEGA и generic OpenAI-compatible — через `ai/provider_config.py` и `ai/client.py`. Настройки перечитываются перед запросами модели.
+
+## Legacy и опциональные части
+
+- Discord `bot/bot.py`, `bot/cogs/*`, `bot/views/*`, `bot/embeds/*`, `combat_turn_manager` не стартуют живым VK-ботом; нужен только если поднимать старый Discord frontend.
+- `memory/semantic.py` требует `chromadb`; в VK-интеграции семантика намеренно отключена, импорты защищены.
+- `party_adventure/` не подключён к живому runtime.
+- OCR Tesseract опционален для image-only PDF.

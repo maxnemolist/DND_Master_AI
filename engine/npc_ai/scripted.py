@@ -28,6 +28,7 @@ from engine.combat import (
     move_combatant_to_zone,
     resolve_npc_attack,
 )
+from engine.conditions import ActiveCondition, ConditionType, apply_condition
 from engine.npc_stat_block import NPCAttack, NPCTier, SignatureAbility
 from engine.validators import ActionType
 
@@ -179,6 +180,10 @@ def execute_action_plan(
     if plan.action_type == ActionType.MOVE:
         return _execute_move(combatant, plan, state, location)
     if plan.action_type == ActionType.DEFEND:
+        apply_condition(
+            combatant.conditions,
+            ActiveCondition(condition_type=ConditionType.DODGING, source="npc_defend"),
+        )
         consume_action(combatant)
         return f"{combatant.name} esquive"
     logger.warning(

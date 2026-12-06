@@ -2337,6 +2337,45 @@ def import_dice20_character(character_id: int, payload: object) -> dict[str, Any
             state["extra_inventory"] = []
         data["game_state"] = state
         data["dice20_imported_at"] = str(payload.get("exportedAt") or "")
+        # An explicit Dice20 re-import is a sheet sync: refresh runtime fields
+        # in already-materialized campaign overlays too, otherwise those
+        # campaigns would keep stale HP/gold/temp HP from the first seeding.
+        _tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "campaign_character_states" in _tables:
+            overlay_rows = db.execute(
+                "SELECT campaign_id, state_json FROM campaign_character_states WHERE character_id=?",
+                (character_id,),
+            ).fetchall()
+            for _campaign_id, _raw_state in overlay_rows:
+                try:
+                    _overlay = json.loads(_raw_state or "{}")
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(_overlay, dict):
+                    continue
+                if normalized["current_hp"] is not None:
+                    _overlay["current_hp"] = normalized["current_hp"]
+                if normalized["max_hp"] is not None:
+                    _overlay["max_hp"] = normalized["max_hp"]
+                _overlay["temp_hp"] = normalized["temp_hp"]
+                _overlay["temporary_hp"] = normalized["temp_hp"]
+                _overlay["gold"] = normalized["currency"]["gold"]
+                _overlay["currency"] = normalized["currency"]
+                _overlay["resources"] = normalized["resources"]
+                _overlay["spell_slots"] = normalized["spell_slots"]
+                _overlay["used_slots"] = normalized["used_slots"]
+                _overlay["death_saves"] = normalized["death_saves"]
+                _overlay["hit_dice_used"] = normalized["hit_dice_used"]
+                if normalized["armor_class"] is not None:
+                    _overlay["armor_class"] = normalized["armor_class"]
+                _overlay["level"] = normalized["level"]
+                if normalized["experience"] is not None:
+                    _overlay["experience"] = normalized["experience"]
+                db.execute(
+                    "UPDATE campaign_character_states SET state_json=?, updated_at=CURRENT_TIMESTAMP "
+                    "WHERE campaign_id=? AND character_id=?",
+                    (json.dumps(_overlay, ensure_ascii=False), _campaign_id, character_id),
+                )
         db.execute(
             "UPDATE characters SET name=?, data=? WHERE id=? AND vk_user_id=?",
             (

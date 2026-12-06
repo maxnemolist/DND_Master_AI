@@ -38,6 +38,9 @@ def init_characters():
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS ix_characters_vk_active ON characters(vk_user_id, active)"
+        )
         db.execute("""
             CREATE TABLE IF NOT EXISTS character_archive (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
