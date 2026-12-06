@@ -43,6 +43,9 @@ def _ensure_legacy_tables(db: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    fact_columns = {row[1] for row in db.execute("PRAGMA table_info(world_facts)").fetchall()}
+    if "peer_id" not in fact_columns:
+        db.execute("ALTER TABLE world_facts ADD COLUMN peer_id INTEGER")
     db.execute("""
         CREATE TABLE IF NOT EXISTS peer_history_epochs (
             peer_id INTEGER PRIMARY KEY,
@@ -132,6 +135,18 @@ def migrate_peer_memory(
             (str(campaign_id), int(peer_id), first_message_id),
         )
 
+        has_scoped_facts = db.execute(
+            "SELECT 1 FROM world_facts WHERE peer_id = ? LIMIT 1",
+            (int(peer_id),),
+        ).fetchone()
+        has_any_owner = db.execute(
+            "SELECT 1 FROM world_facts WHERE peer_id IS NOT NULL LIMIT 1"
+        ).fetchone()
+        if not has_scoped_facts and not has_any_owner:
+            db.execute(
+                "UPDATE world_facts SET peer_id = ? WHERE peer_id IS NULL",
+                (int(peer_id),),
+            )
         fact_epoch = db.execute(
             "SELECT first_fact_id FROM world_fact_offsets WHERE peer_id = ?",
             (int(peer_id),),
