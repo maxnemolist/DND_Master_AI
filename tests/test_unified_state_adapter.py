@@ -13,7 +13,7 @@ from app import characters
 from db.database import Base, get_engine, get_session_factory
 from db.models import CampaignRow, LocationRow, NPCRow
 from app.state_adapter import (
-    compare_character_views, from_realmai_character_row, from_realm_campaign_rows,
+    compare_campaign_views, compare_character_views, from_realmai_character_row, from_realm_campaign_rows,
     from_vk_character_data, from_vk_character_row,
     load_vk_campaign_state, load_vk_character_state,
 )
@@ -339,6 +339,48 @@ class UnifiedCharacterAdapterTests(unittest.TestCase):
         self.assertEqual(mismatch.differences[0].field, "ac")
         self.assertEqual(mismatch.differences[0].legacy_value, 18)
         self.assertEqual(mismatch.differences[0].unified_value, 19)
+
+    def test_campaign_shadow_comparison_detects_npc_and_world_differences(self):
+        campaign = {
+            "id": "camp-shadow",
+            "name": "Пепельные земли",
+            "player_names": ["Лириэль"],
+            "current_location": "Маяк",
+            "interaction_count": 8,
+            "combat_state_json": json.dumps({"is_active": False}),
+        }
+        location = {
+            "id": 1, "name": "Маяк", "description": "Старый маяк.",
+            "connections": ["Порт"], "state_flags": {"door_open": True},
+        }
+        npc = {
+            "id": 2, "name": "Смотритель", "race": "Human",
+            "char_class": None, "level": 2, "hp": 9, "max_hp": 9, "ac": 12,
+            "disposition": "neutral", "is_alive": True,
+            "location_name": "Маяк", "aliases": [],
+            "knowledge": ["Видел корабль."], "secrets": ["Скрывает письмо."],
+            "description": "Старик.", "personality": "Молчаливый",
+        }
+        unified = from_realm_campaign_rows(
+            campaign, location_rows=[location], npc_rows=[npc]
+        )
+        legacy = {
+            "name": "Пепельные земли",
+            "player_names": ["Лириэль"],
+            "current_location": "Маяк",
+            "interaction_count": 8,
+            "combat_state_json": campaign["combat_state_json"],
+            "locations": [location],
+            "npcs": [npc],
+        }
+
+        matching = compare_campaign_views(legacy, unified)
+        self.assertTrue(matching.matches)
+
+        legacy["npcs"][0]["hp"] = 8
+        mismatch = compare_campaign_views(legacy, unified)
+        self.assertFalse(mismatch.matches)
+        self.assertIn("npcs.Смотритель.hp", [item.field for item in mismatch.differences])
 
     def test_json_string_and_sqlite_row_shapes(self):
         payload = {"name": "Рин", "hp": "9/12", "armor_class": "14"}
