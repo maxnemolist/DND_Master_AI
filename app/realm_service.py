@@ -307,11 +307,8 @@ class RealmVKService:
         return str(row[0]) if row else None
 
     def _bind_peer(self, peer_id: int, campaign_id: str) -> None:
-        with sqlite3.connect(characters.DB_PATH) as db:
-            db.execute(
-                "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
-                (peer_id, campaign_id),
-            )
+        from app.campaign_memory import bind_peer_to_campaign
+        bind_peer_to_campaign(peer_id, campaign_id, str(characters.DB_PATH))
 
     def invalidate_peer_session(self, peer_id: int) -> None:
         """Drop a peer's cached world after its campaign binding changes."""
@@ -328,12 +325,6 @@ class RealmVKService:
         """Create a fresh campaign while retaining the previous campaign in storage."""
         with self._lock:
             self._sessions.pop(peer_id, None)
-            previous_campaign_id = self._campaign_id_for_peer(peer_id)
-            if previous_campaign_id:
-                # Preserve the currently active legacy peer memory under its
-                # old campaign before changing the binding.
-                from app.campaign_memory import migrate_peer_memory
-                migrate_peer_memory(peer_id, previous_campaign_id)
             db = self.db_factory()
             try:
                 campaign = Campaign(name=f"VK campaign {peer_id}")
@@ -502,10 +493,8 @@ class RealmVKService:
                     campaign = Campaign(name=f"VK campaign {peer_id}")
                     campaign_repo.save(campaign)
                     db.commit()
-                    # Import only the currently visible legacy peer history;
-                    # once bound, future reads/writes are campaign-scoped.
-                    from app.campaign_memory import migrate_peer_memory
-                    migrate_peer_memory(peer_id, campaign.id)
+                    # Atomic bind imports legacy history into this first
+                    # campaign, or preserves it under the previous campaign.
                     self._bind_peer(peer_id, campaign.id)
                 else:
                     from app.campaign_memory import migrate_peer_memory
