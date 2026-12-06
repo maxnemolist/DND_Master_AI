@@ -134,7 +134,7 @@ def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
 
     if dialogue:
         speaker = npc_name or "NPC"
-        dialogue_line = f"**{speaker}:** «{dialogue}»"
+        dialogue_line = f"{speaker}: «{dialogue}»"
         return f"{dialogue_line}\n\n{narrative}" if narrative else dialogue_line
 
     return narrative or None
