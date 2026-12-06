@@ -524,7 +524,7 @@ class TurnManager:
         from engine.combat import consume_action
 
         consume_action(combatant)
-        result = resolve_npc_attack(combatant, target, npc_attack)
+        result = resolve_npc_attack(combatant, target, npc_attack, state=state)
 
         if result.hit:
             summary = (
