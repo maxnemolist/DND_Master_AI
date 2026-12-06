@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 import httpx
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from ai.client import AIClient
+from ai.client import AIClient, LLMParseError
 from ai.provider_config import (
     PROVIDER_DEFAULTS,
     get_provider_api_key,
@@ -51,7 +51,7 @@ PORTRAITS_DIR = DATA_DIR / "character_portraits"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_PORTRAIT_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_PORTRAIT_PIXELS = 40_000_000
-MAX_ADVENTURE_TEXT_CHARS = 55_000
+MAX_ADVENTURE_TEXT_CHARS = 120_000
 DEFAULT_PORT = 8765
 logger = logging.getLogger("dnd_admin")
 
@@ -2588,93 +2588,210 @@ def list_adventures() -> list[dict[str, Any]]:
     return sorted(items, key=lambda x: x["filename"].lower())
 
 
+def _split_adventure_text(text: str, max_chars: int = 6000) -> list[str]:
+    """Split a source document into paragraph-preserving LLM-sized chunks."""
+    chunks: list[str] = []
+    current: list[str] = []
+    current_size = 0
+
+    def flush() -> None:
+        nonlocal current, current_size
+        if current:
+            chunk = "\\n".join(current).strip()
+            if chunk:
+                chunks.append(chunk)
+        current = []
+        current_size = 0
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # A single unusually long paragraph is split into sentence-sized pieces.
+        pieces = re.split(r"(?<=[.!?])\\s+", line)
+        if len(pieces) == 1 and len(line) > max_chars:
+            pieces = [line[i:i + max_chars] for i in range(0, len(line), max_chars)]
+        for piece in pieces:
+            if current and current_size + len(piece) + 1 > max_chars:
+                flush()
+            current.append(piece)
+            current_size += len(piece) + 1
+    flush()
+    return chunks
+
+
 def parse_adventure(adventure_id: str) -> dict[str, Any]:
     source = _read_adventure(adventure_id)
-    text = str(source.get("text") or "")
-    truncated = len(text) > MAX_ADVENTURE_TEXT_CHARS
-    excerpt = text[:MAX_ADVENTURE_TEXT_CHARS]
+    text = str(source.get("text") or "").strip()
+    if not text:
+        raise ValueError("В документе нет текста для анализа.")
+    if len(text) > MAX_ADVENTURE_TEXT_CHARS:
+        raise ValueError(
+            f"Документ слишком большой для безопасного импорта ({len(text)} символов; "
+            f"максимум {MAX_ADVENTURE_TEXT_CHARS}). Раздели его на несколько файлов."
+        )
+
+    chunks = _split_adventure_text(text)
+    if not chunks:
+        raise ValueError("Не удалось выделить текстовые фрагменты для анализа.")
+
     system = (
-        "Ты — аналитик и структурировщик готовых приключений Dungeons & Dragons. "
-        "Извлекай только явно описанные в документе факты. Не выдумывай имена, "
-        "локации, связи, характеристики и способности. Если значение отсутствует, "
-        "оставляй null или пустой список и добавляй пояснение в review_notes. "
-        "Не считай служебные инструкции, примеры и оглавление отдельными NPC. "
-        "Отвечай ТОЛЬКО валидным JSON-объектом без Markdown."
+        "Ты — аналитик приключений Dungeons & Dragons. Извлекай только факты, "
+        "которые прямо присутствуют в переданном фрагменте. Не додумывай имена, "
+        "связи, характеристики, HP, КД, классы или способности. Неизвестные значения "
+        "указывай как null, неизвестные списки — как []. Не создавай NPC из примеров, "
+        "оглавлений и служебных инструкций. Отвечай только валидным JSON-объектом."
     )
     schema = {
-        "name": "Название приключения",
-        "summary": "Краткое описание завязки",
-        "starting_location": "Имя стартовой локации или null",
+        "name": "Название кампании или приключения, если оно явно указано",
+        "summary": "Краткая завязка, только если она есть в этом фрагменте",
+        "starting_location": "Стартовая локация или null",
         "locations": [{
-            "name": "Имя локации",
-            "description": "Описание только из источника",
-            "arrival_hook": "Краткое вступление или пустая строка",
-            "connections": ["Известные выходы"],
-            "npcs_present": ["Известные NPC в этой локации"],
-            "items_available": ["Явно указанные доступные предметы"],
+            "name": "Название локации",
+            "description": "Описание",
+            "arrival_hook": "Вступление или пустая строка",
+            "connections": [],
+            "npcs_present": [],
+            "items_available": [],
         }],
         "npcs": [{
-            "name": "Имя существа",
+            "name": "Имя NPC или противника",
             "category": "npc или enemy",
-            "race": "Известная раса или null, если не указана",
-            "class": "Известный класс или null",
+            "race": None,
+            "class": None,
             "level": None,
             "ability_scores": {"STR": None, "DEX": None, "CON": None, "INT": None, "WIS": None, "CHA": None},
             "hp": None,
             "max_hp": None,
             "ac": None,
             "disposition": "neutral или hostile",
-            "description": "Краткое описание",
-            "personality": "Манера поведения",
-            "location_name": "Известное место или null",
+            "description": "",
+            "personality": "",
+            "location_name": None,
             "aliases": [],
             "secrets": [],
             "knowledge": [],
             "stat_block": None,
-            "review_notes": ["Какие характеристики отсутствуют или требуют проверки"],
+            "review_notes": [],
         }],
-        "review_notes": ["Общие неоднозначности документа"],
+        "review_notes": [],
     }
-    messages = [
-        {"role": "system", "content": system},
-        {
-            "role": "user",
-            "content": (
-                "Разбери приключение в структуру следующей формы. "
-                "Не дополняй пропуски догадками. Статы NPC должны отражать значения источника. "
-                "Для боевых противников stat_block заполняй только если есть конкретные данные "
-                "об атаках/способностях; используй поля схемы NPCStatBlock, не придумывай урон.\n"
-                "ФОРМА JSON:\n" + json.dumps(schema, ensure_ascii=False) +
-                "\n\nТЕКСТ ПРИКЛЮЧЕНИЯ:\n" + excerpt
-            ),
-        },
-    ]
-    draft = AIClient().chat_json(
-        "",
-        messages,
-        temperature=0.1,
-        num_predict=4096,
-        num_ctx=16384,
-        timeout=AIClient.THINKING_TIMEOUT,
-    )
-    if not isinstance(draft, dict) or not str(draft.get("name") or "").strip():
-        raise ValueError("Модель не вернула название приключения в корректном JSON.")
-    locations = draft.get("locations")
-    if not isinstance(locations, list) or not locations:
-        raise ValueError("Модель не выделила ни одной локации. Проверь документ или попробуй другую модель.")
-    npcs = draft.get("npcs")
-    if not isinstance(npcs, list):
-        draft["npcs"] = []
-    draft["locations"] = [x for x in locations if isinstance(x, dict) and str(x.get("name") or "").strip()]
-    draft["npcs"] = [x for x in draft["npcs"] if isinstance(x, dict) and str(x.get("name") or "").strip()]
-    if not isinstance(draft.get("review_notes"), list):
-        draft["review_notes"] = []
-    if truncated:
-        draft["review_notes"].append(
-            f"Для одного запроса использованы первые {MAX_ADVENTURE_TEXT_CHARS} символов из {len(text)}. Остаток документа не анализировался."
+
+    client = AIClient()
+
+    def parse_chunk(fragment: str, label: str) -> dict[str, Any]:
+        messages = [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": (
+                    f"Извлеки сущности только из фрагмента {label}. Это часть одного "
+                    "большого документа. Не пытайся пересказывать весь документ. "
+                    "Верни все явно описанные в этом фрагменте локации, NPC и противников. "
+                    "Если сущностей нет, верни пустые массивы. Не дублируй одну сущность "
+                    "под разными именами без прямого указания источника. "
+                    "Статы и stat_block заполняй только при наличии конкретных данных.\n"
+                    "ФОРМА JSON:\n" + json.dumps(schema, ensure_ascii=False) +
+                    "\n\nФРАГМЕНТ ДОКУМЕНТА:\n" + fragment
+                ),
+            },
+        ]
+        try:
+            return client.chat_json(
+                "",
+                messages,
+                temperature=0.1,
+                num_predict=4096,
+                num_ctx=16384,
+                timeout=AIClient.THINKING_TIMEOUT,
+            )
+        except LLMParseError as exc:
+            # A truncated/malformed answer is retried against smaller source pieces,
+            # rather than discarding the entire campaign import.
+            if len(fragment) <= 1200:
+                raise ValueError(
+                    f"Не удалось разобрать фрагмент {label} даже после уменьшения "
+                    f"размера запроса. Последняя ошибка модели: {exc}"
+                ) from exc
+            smaller = _split_adventure_text(fragment, max_chars=max(600, len(fragment) // 2))
+            if len(smaller) <= 1:
+                midpoint = len(fragment) // 2
+                smaller = [fragment[:midpoint], fragment[midpoint:]]
+            combined: dict[str, Any] = {
+                "name": "", "summary": "", "starting_location": None,
+                "locations": [], "npcs": [], "review_notes": [],
+            }
+            for index, part in enumerate(smaller, start=1):
+                child = parse_chunk(part, f"{label}.{index}")
+                for key in ("name", "summary", "starting_location"):
+                    if not combined[key] and child.get(key):
+                        combined[key] = child[key]
+                for key in ("locations", "npcs", "review_notes"):
+                    values = child.get(key)
+                    if isinstance(values, list):
+                        combined[key].extend(values)
+            return combined
+
+    draft: dict[str, Any] = {
+        "name": Path(str(source.get("filename") or "Приключение")).stem[:160] or "Приключение",
+        "summary": "",
+        "starting_location": None,
+        "locations": [],
+        "npcs": [],
+        "review_notes": [],
+    }
+    seen_locations: set[str] = set()
+    seen_npcs: set[str] = set()
+
+    for index, fragment in enumerate(chunks, start=1):
+        parsed = parse_chunk(fragment, f"{index}/{len(chunks)}")
+        if index == 1:
+            if str(parsed.get("name") or "").strip():
+                draft["name"] = str(parsed["name"]).strip()[:160]
+            draft["summary"] = str(parsed.get("summary") or "").strip()[:5000]
+            draft["starting_location"] = parsed.get("starting_location")
+        notes = parsed.get("review_notes")
+        if isinstance(notes, list):
+            draft["review_notes"].extend(str(note) for note in notes if str(note).strip())
+        locations = parsed.get("locations")
+        if isinstance(locations, list):
+            for item in locations:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                key = name.casefold()
+                if not name or key in seen_locations:
+                    continue
+                item["name"] = name[:120]
+                draft["locations"].append(item)
+                seen_locations.add(key)
+        npcs = parsed.get("npcs")
+        if isinstance(npcs, list):
+            for item in npcs:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                key = name.casefold()
+                if not name or key in seen_npcs:
+                    continue
+                item["name"] = name[:100]
+                draft["npcs"].append(item)
+                seen_npcs.add(key)
+
+    if not draft["locations"]:
+        raise ValueError(
+            "Модель не выделила ни одной локации. Проверь документ или попробуй другую модель."
         )
-    _adventure_dir(adventure_id).mkdir(parents=True, exist_ok=True)
-    (_adventure_dir(adventure_id) / "draft.json").write_text(
+    if not isinstance(draft.get("starting_location"), str) or not draft["starting_location"].strip():
+        draft["starting_location"] = draft["locations"][0]["name"]
+    draft["review_notes"].append(
+        f"Документ обработан частями: {len(chunks)} фрагментов, "
+        f"{len(text)} символов. Повторяющиеся имена объединены."
+    )
+
+    folder = _adventure_dir(adventure_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "draft.json").write_text(
         json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return draft
