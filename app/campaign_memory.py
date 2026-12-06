@@ -37,6 +37,13 @@ def _ensure_legacy_tables(db: sqlite3.Connection) -> None:
         )
     """)
     db.execute("""
+        CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
+            peer_id INTEGER PRIMARY KEY,
+            campaign_id TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    db.execute("""
         CREATE TABLE IF NOT EXISTS peer_history_epochs (
             peer_id INTEGER PRIMARY KEY,
             first_message_id INTEGER NOT NULL
@@ -256,7 +263,7 @@ def get_world_facts(peer_id: int, db_path: str | None = None) -> str:
             ).fetchall()
     if not rows:
         return "Подтверждённых фактов пока нет."
-    return "\\n".join(f"[{row[0]}] {row[1]}: {row[2]}" for row in rows)
+    return "\n".join(f"[{row[0]}] {row[1]}: {row[2]}" for row in rows)
 
 
 def delete_world_fact(peer_id: int, fact_id: int, db_path: str | None = None) -> bool:
