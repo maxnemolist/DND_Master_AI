@@ -853,7 +853,7 @@ class VKCombatSpellCastingTests(unittest.TestCase):
             spell_slots_remaining={1: 2},
         )
         state = CombatState(combatants=[caster, target], current_turn_index=0)
-        session = SimpleNamespace(combat_state=state)
+        session = SimpleNamespace(combat_state=state, campaign=SimpleNamespace(id="campaign-test"))
         service = SimpleNamespace(db_factory=None)
         target.character.hp = 5
         with patch.object(vk_combat, "_combat_state", return_value=(service, session, state)), patch.object(
@@ -1280,6 +1280,38 @@ class VKSpellAttackRollTests(unittest.TestCase):
             result = vk_combat.process_spell_damage_roll(1, 2, 8)
         self.assertEqual(result, "finished")
         self.assertEqual(target.character.hp, 16)
+        finish_message = vk_combat._finish_player_turn.call_args.args[3]
+        self.assertIn("исходный урон 8", finish_message)
+        self.assertIn("фактический после защит 4", finish_message)
+
+    def test_pending_roll_is_rejected_after_campaign_or_encounter_switch(self) -> None:
+        from engine.combat import CombatState
+
+        state = CombatState(combatants=[])
+        pending = (
+            2,
+            "attack",
+            {"_campaign_id": "old-campaign", "_combat_id": state.combat_id},
+        )
+        session = SimpleNamespace(campaign=SimpleNamespace(id="new-campaign"))
+        with patch.object(vk_combat, "_clear_pending") as clear:
+            self.assertFalse(vk_combat._pending_matches(77, pending, session, state))
+        clear.assert_called_once_with(77)
+
+    def test_pending_roll_is_rejected_for_a_different_encounter_in_same_campaign(self) -> None:
+        from engine.combat import CombatState
+
+        old_state = CombatState(combatants=[])
+        new_state = CombatState(combatants=[])
+        pending = (
+            2,
+            "attack",
+            {"_campaign_id": "campaign-test", "_combat_id": old_state.combat_id},
+        )
+        session = SimpleNamespace(campaign=SimpleNamespace(id="campaign-test"))
+        with patch.object(vk_combat, "_clear_pending") as clear:
+            self.assertFalse(vk_combat._pending_matches(77, pending, session, new_state))
+        clear.assert_called_once_with(77)
 
     def test_fire_bolt_rejects_impossible_damage_total(self) -> None:
         caster, target, state, session = self._spell_attack_fixture()
