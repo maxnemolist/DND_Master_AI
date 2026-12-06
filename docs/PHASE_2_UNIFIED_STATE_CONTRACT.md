@@ -202,6 +202,9 @@ AI получает только подготовленные проекции (
 - [x] Добавлен read-only loader для персонажа VK через существующий repository.
 - [x] Добавлены тесты на HP/Max HP/AC, legacy PDF widget fields, Dice20, RealmAI, инвентарь, ресурсы, неизменность источника и изоляцию владельца.
 - [ ] Повторный CI-прогон последней ревизии с финальными тестами loader/legacy widget fields.
-- [ ] Подключение campaign/world adapter.
+- [x] Добавлен read-only campaign/world adapter для Campaign, Location и NPC rows.
+- [x] Знания NPC и приватные секреты представлены раздельными полями.
+- [x] Добавлены тесты привязки VK peer, текущей локации, combat snapshot и NPC knowledge/secrets.
+- [ ] Добавить загрузчик campaign snapshot из VK peer binding + RealmAI session factory и проверить на изолированной паре SQLite-баз.
 
 Текущая реализация остаётся только слоем чтения. Она не переключает бота, боёвку или веб-панель на новую запись и не запускает миграции.
