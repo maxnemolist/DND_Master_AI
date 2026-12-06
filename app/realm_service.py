@@ -326,10 +326,24 @@ class RealmVKService:
         from app.campaign_memory import bind_peer_to_campaign
         bind_peer_to_campaign(peer_id, campaign_id, str(characters.DB_PATH))
 
+    def assert_peer_can_rebind(self, peer_id: int) -> None:
+        """Prevent an interactive campaign switch while a combat is unresolved."""
+        with self._lock:
+            session = self._sessions.get(int(peer_id))
+            state = getattr(session, "combat_state", None) if session else None
+            if state is not None and state.is_active:
+                raise ValueError(
+                    "Нельзя переключить кампанию во время активного боя. "
+                    "Заверши бой командой /бой завершить и повтори переключение."
+                )
+
     def invalidate_peer_session(self, peer_id: int) -> None:
-        """Drop a peer's cached world after its campaign binding changes."""
+        """Drop cached world and any pending physical roll after a campaign rebind."""
+        from app import vk_combat
+
         with self._lock:
             self._sessions.pop(int(peer_id), None)
+            vk_combat.clear_pending_for_peer(int(peer_id))
 
     def start_new_campaign(
         self,
@@ -340,7 +354,10 @@ class RealmVKService:
     ) -> str:
         """Create a fresh campaign while retaining the previous campaign in storage."""
         with self._lock:
+            self.assert_peer_can_rebind(peer_id)
             self._sessions.pop(peer_id, None)
+            from app import vk_combat
+            vk_combat.clear_pending_for_peer(int(peer_id))
             db = self.db_factory()
             try:
                 campaign = Campaign(name=f"VK campaign {peer_id}")
