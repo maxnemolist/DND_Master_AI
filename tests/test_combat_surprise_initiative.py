@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from engine.character import Ability, AbilityScores, Character, CharacterClass, Race, Size
-from engine.combat import Combatant, CombatSide, start_combat
+from engine.combat import Combatant, CombatSide, CombatState, start_combat
 from engine.combat_trigger import CombatTrigger, CombatTriggerKind, InitiativeSide
 from engine.conditions import ActiveCondition, ConditionType, has_condition
 from engine.inventory import create_inventory
@@ -90,7 +90,7 @@ def test_surprised_npc_skips_its_first_turn_in_vk_combat_flow():
     enemy.conditions.append(
         ActiveCondition(condition_type=ConditionType.SURPRISED, source="test")
     )
-    state = __import__("engine.combat", fromlist=["CombatState"]).CombatState(
+    state = CombatState(
         combatants=[enemy, player],
         round_number=1,
         current_turn_index=0,
