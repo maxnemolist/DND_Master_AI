@@ -2963,6 +2963,41 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200, {"model": settings["model"], "answer": answer[:1000]})
             elif path == "/api/adventures":
                 self._upload_adventure()
+            elif path == "/api/campaigns":
+                result = create_campaign(self._read_json().get("name"))
+                self._json(201, result)
+            elif path.startswith("/api/campaigns/") and path.endswith("/rename"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/rename")]).strip("/")
+                rename_campaign(campaign_id, self._read_json().get("name"))
+                self._json(200, {"ok": True})
+            elif path.startswith("/api/campaigns/") and path.endswith("/archive"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/archive")]).strip("/")
+                self._json(200, archive_campaign(campaign_id))
+            elif path.startswith("/api/campaigns/") and path.endswith("/characters/assign"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/characters/assign")]).strip("/")
+                result = assign_character_to_campaign(
+                    campaign_id, self._read_json().get("character_id")
+                )
+                self._json(200, result)
+            elif path.startswith("/api/campaigns/") and path.endswith("/characters/unassign"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/characters/unassign")]).strip("/")
+                unassign_character_from_campaign(
+                    campaign_id, self._read_json().get("character_id")
+                )
+                self._json(200, {"ok": True})
+            elif path.startswith("/api/campaigns/") and path.endswith("/locations"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/locations")]).strip("/")
+                create_location(campaign_id, self._read_json())
+                self._json(201, {"ok": True})
+            elif path.startswith("/api/campaigns/") and "/locations/" in path:
+                prefix, location_name = path.split("/locations/", 1)
+                campaign_id = unquote(prefix[len("/api/campaigns/"):]).strip("/")
+                update_location(campaign_id, unquote(location_name), self._read_json())
+                self._json(200, {"ok": True})
+            elif path.startswith("/api/campaigns/") and path.endswith("/npcs"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/npcs")]).strip("/")
+                npc_id = create_npc(campaign_id, self._read_json())
+                self._json(201, {"ok": True, "npc_id": npc_id})
             elif path.startswith("/api/campaigns/") and path.endswith("/bind"):
                 campaign_id = unquote(path[len("/api/campaigns/"):-len("/bind")]).strip("/")
                 payload = self._read_json()
@@ -3006,25 +3041,6 @@ class AdminHandler(BaseHTTPRequestHandler):
                 payload = self._read_json()
                 result = import_adventure(adventure_id, payload.get("peer_id"))
                 self._json(200, result)
-            elif path.startswith("/api/campaigns/") and path.endswith("/bind"):
-                campaign_id = unquote(path.split("/")[3])
-                payload = self._read_json()
-                peer_id = _int_value(payload.get("peer_id"), "VK peer_id", 1, 2_147_483_647)
-                if not get_campaign_detail(campaign_id):
-                    raise ValueError("Кампания не найдена.")
-                with sqlite3.connect(characters.DB_PATH) as db:
-                    db.execute(
-                        """CREATE TABLE IF NOT EXISTS realm_vk_campaigns (
-                            peer_id INTEGER PRIMARY KEY,
-                            campaign_id TEXT NOT NULL UNIQUE,
-                            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                        )"""
-                    )
-                    db.execute(
-                        "INSERT OR REPLACE INTO realm_vk_campaigns(peer_id, campaign_id) VALUES (?, ?)",
-                        (peer_id, campaign_id),
-                    )
-                self._json(200, {"ok": True, "peer_id": peer_id})
             else:
                 self._json(404, {"error": "Not found"})
         except ValueError as exc:
