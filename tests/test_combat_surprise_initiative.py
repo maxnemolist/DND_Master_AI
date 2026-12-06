@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import unittest
 from unittest.mock import patch
 
-import pytest
 
 from engine.character import Ability, AbilityScores, Character, CharacterClass, Race, Size
 from engine.combat import Combatant, CombatSide, CombatState, start_combat
@@ -114,5 +114,5 @@ def test_surprised_player_is_told_to_skip_first_turn():
     player.conditions.append(
         ActiveCondition(condition_type=ConditionType.SURPRISED, source="test")
     )
-    with pytest.raises(ValueError, match="пропускает первый ход"):
+    with unittest.TestCase().assertRaisesRegex(ValueError, "пропускает первый ход"):
         _require_action_capable(player)
