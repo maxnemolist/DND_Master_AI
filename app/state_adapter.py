@@ -531,3 +531,56 @@ def from_realm_campaign_rows(
         combat_state=combat_state,
         raw_campaign=raw_campaign,
     )
+
+
+
+def load_vk_campaign_state(
+    peer_id: int | str,
+    db_factory: Any,
+    *,
+    vk_db_path: str | None = None,
+) -> UnifiedCampaignState | None:
+    """Load a bound VK campaign and its RealmAI world rows, strictly read-only."""
+    import sqlite3
+    from pathlib import Path
+
+    from app import characters as legacy_characters
+    from db.models import CampaignRow, LocationRow, NPCRow
+    from sqlalchemy import select
+
+    path = vk_db_path or legacy_characters.DB_PATH
+    database_uri = Path(path).resolve().as_uri() + "?mode=ro"
+    try:
+        with sqlite3.connect(database_uri, uri=True) as vk_db:
+            binding = vk_db.execute(
+                "SELECT campaign_id FROM realm_vk_campaigns WHERE peer_id = ?",
+                (peer_id,),
+            ).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return None
+        raise
+
+    if binding is None:
+        return None
+    campaign_id = str(binding[0])
+
+    session = db_factory()
+    try:
+        campaign_row = session.get(CampaignRow, campaign_id)
+        if campaign_row is None:
+            return None
+        location_rows = session.execute(
+            select(LocationRow).where(LocationRow.campaign_id == campaign_id)
+        ).scalars().all()
+        npc_rows = session.execute(
+            select(NPCRow).where(NPCRow.campaign_id == campaign_id)
+        ).scalars().all()
+        return from_realm_campaign_rows(
+            campaign_row,
+            location_rows=location_rows,
+            npc_rows=npc_rows,
+            vk_peer_id=peer_id,
+        )
+    finally:
+        session.close()
