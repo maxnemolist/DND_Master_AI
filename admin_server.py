@@ -1982,6 +1982,8 @@ def save_character_portrait(character_id: int, raw: bytes) -> dict[str, Any]:
             temporary = destination.with_suffix(".tmp")
             image.save(temporary, format="WEBP", quality=86, method=6)
             temporary.replace(destination)
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Изображение имеет опасно большое разрешение.") from exc
     except UnidentifiedImageError as exc:
         raise ValueError("Файл не распознан как изображение.") from exc
     except OSError as exc:
