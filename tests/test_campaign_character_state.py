@@ -102,7 +102,10 @@ class CampaignCharacterStateTests(unittest.TestCase):
         ok, _ = economy.purchase(100, 1, offer_a, peer_id=9001)
         self.assertTrue(ok)
         self.assertEqual(economy.get_balance(100, 1, peer_id=9001), 13)
-        self.assertEqual(economy.inventory(100, 1, peer_id=9001), [("Зелье лечения", 1)])
+        self.assertEqual(
+            economy.inventory(100, 1, peer_id=9001),
+            [("Старое зелье", 2), ("Зелье лечения", 1)],
+        )
 
         bind_peer_to_campaign(9001, "campaign-b", self.db_path)
         self.assertTrue(characters.select_character(100, 1, peer_id=9001))
@@ -140,7 +143,10 @@ class CampaignCharacterStateTests(unittest.TestCase):
         self.assertEqual(state_a_again["gold"], 13)
         self.assertIn("Ключ", state_a_again["extra_inventory"])
         self.assertEqual(state_a_again["spell_slots"], [3, 2, 0])
-        self.assertEqual(economy.inventory(100, 1, peer_id=9001), [("Зелье лечения", 1)])
+        self.assertEqual(
+            economy.inventory(100, 1, peer_id=9001),
+            [("Старое зелье", 2), ("Зелье лечения", 1)],
+        )
         self.assertEqual(
             [offer["id"] for offer in economy.list_offers(100, 1, peer_id=9001)],
             [],
