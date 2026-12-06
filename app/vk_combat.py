@@ -876,7 +876,7 @@ def _sync_player_hp(peer_id: int, session) -> None:
                     for level in range(1, 10)
                 ]
 
-        if characters.has_campaign_binding(peer_id):
+        if campaign_id:
             characters.update_campaign_character_state(
                 peer_id,
                 int(user_id),
@@ -885,6 +885,7 @@ def _sync_player_hp(peer_id: int, session) -> None:
                 campaign_id_override=campaign_id,
             )
         else:
+            # Compatibility only for pre-campaign sessions with no campaign ID.
             def mutate_legacy(data):
                 data["game_state"] = dict(data.get("game_state") or {})
                 mutate(data["game_state"])
@@ -1417,6 +1418,8 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     if not pending or pending[0] != int(user_id) or pending[1] != "spell_damage":
         raise ValueError("Нет ожидающего броска урона заклинанием.")
     service, session, state = _combat_state(peer_id)
+    if not _pending_matches(peer_id, pending, session, state):
+        raise ValueError("Ожидающий бросок относится к другой кампании или бою. Начни действие заново.")
     payload = pending[2]
     caster = _require_current_player(peer_id, user_id, state)
     _require_action_capable(caster)
