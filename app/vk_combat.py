@@ -1663,7 +1663,7 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         critical=bool(payload.get("critical")),
         damage_type=spell.damage_type,
     )
-    damage_type = spell.damage_type.value if spell.damage_type else "магического"
+    damage_type = _damage_type_ru(spell.damage_type) if spell.damage_type else "магического"
     record_combat_event(
         state,
         f"{caster.name} наносит {target.name} {effective_damage} {damage_type} "
@@ -1677,6 +1677,29 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         f"✨ «{spell.name}»: исходный урон {int(total)}, фактический после защит "
         f"{effective_damage}. Осталось ХП: {target.character.hp}/{target.character.max_hp}.",
     )
+
+
+_DAMAGE_TYPE_RU = {
+    "slashing": "режущего",
+    "piercing": "колющего",
+    "bludgeoning": "дробящего",
+    "fire": "огненного",
+    "cold": "холодного",
+    "lightning": "электрического",
+    "thunder": "громового",
+    "poison": "ядовитого",
+    "radiant": "лучистого",
+    "necrotic": "некротического",
+    "force": "силового",
+}
+
+
+def _damage_type_ru(damage_type) -> str:
+    """Player-facing Russian damage-type adjective (engine values are English)."""
+    if damage_type is None:
+        return ""
+    key = str(getattr(damage_type, "value", damage_type)).casefold()
+    return _DAMAGE_TYPE_RU.get(key, str(damage_type))
 
 
 def _validate_physical_damage_total(total: int, damage_expr: str) -> None:
@@ -1739,7 +1762,7 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     consume_action(attacker)
     record_combat_event(
         state,
-        f"{attacker.name} нанёс {defender.name} {result.damage} {result.damage_type.value} урона.",
+        f"{attacker.name} нанёс {defender.name} {result.damage} {_damage_type_ru(result.damage_type)} урона.",
     )
     _clear_pending(peer_id)
     return _finish_player_turn(
@@ -1747,7 +1770,7 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         service,
         session,
         f"⚔️ {attacker.name} наносит {defender.name} {result.damage} "
-        f"{result.damage_type.value} урона. Осталось ХП: {defender.character.hp}/{defender.character.max_hp}.",
+        f"{_damage_type_ru(result.damage_type)} урона. Осталось ХП: {defender.character.hp}/{defender.character.max_hp}.",
     )
 
 

@@ -227,6 +227,14 @@ class LegendaryRoundOneTests(unittest.TestCase):
 
 
 class DamagePromptTests(unittest.TestCase):
+    def test_damage_type_names_are_russian(self):
+        from app import vk_combat
+        from engine.inventory import DamageType
+
+        self.assertEqual(vk_combat._damage_type_ru(DamageType.SLASHING), "режущего")
+        self.assertEqual(vk_combat._damage_type_ru(DamageType.FIRE), "огненного")
+        self.assertEqual(vk_combat._damage_type_ru("cold"), "холодного")
+        self.assertEqual(vk_combat._damage_type_ru(None), "")
     def test_physical_damage_total_bounds_and_hint(self):
         from app import vk_combat
 
