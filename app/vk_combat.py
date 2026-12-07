@@ -166,7 +166,7 @@ _RACE_ALIASES = {
     "три-крин": Race.THRI_KREEN, "thri-kreen": Race.THRI_KREEN, "thri kreen": Race.THRI_KREEN,
     "тритон": Race.TRITON, "triton": Race.TRITON,
     "фирболг": Race.FIRBOLG, "firbolg": Race.FIRBOLG,
-    "фэйри": Race.FAIRY, "фейри": Race.FAIRY, "fairy": Race.FAIRY,
+    "фэйри": Race.FAIRY, "фейри": Race.FAIRY, "фея": Race.FAIRY, "fairy": Race.FAIRY,
     "хадози": Race.HADOZEE, "hadozee": Race.HADOZEE,
     "хобгоблин": Race.HOBGOBLIN, "hobgoblin": Race.HOBGOBLIN,
     "чейнджлинг": Race.CHANGELING, "changeling": Race.CHANGELING,

@@ -158,6 +158,32 @@ class RecomputeAccuracyTests(LevelupChoiceTests):
         self.assertEqual(data["saving_throws"]["СИЛ"], "+6")
 
 
+class FairyAliasTests(unittest.TestCase):
+    def test_combat_builder_accepts_russian_fairy_name(self):
+        from unittest.mock import patch as _patch
+
+        from app import vk_combat
+
+        member = {
+            "id": 6, "user_id": 100, "name": "Лириэль",
+            "peer_id": None,
+            "data": {
+                "race": "Фея", "class": "Варвар",
+                "level": "6",
+                "strength": "20", "dexterity": "14", "constitution": "16",
+                "intelligence": "8", "wisdom": "10", "charisma": "8",
+                "armor_class": "15",
+                "game_state": {"current_hp": 65, "max_hp": 65, "temporary_hp": 0},
+            },
+        }
+        with _patch.object(vk_combat.characters, "get_game_state", return_value=member["data"]["game_state"]), \
+                _patch.object(vk_combat.characters, "update_character_data"):
+            char, _inv, _caster, _weapon = vk_combat._build_player_character(member)
+        self.assertEqual(char.race.value, "Fairy")
+        self.assertEqual(char.char_class.value, "Barbarian")
+        self.assertEqual(char.level, 6)
+
+
 class AdminLevelupWebTests(LevelupChoiceTests):
     """The panel functions behind the sheet banner and apply endpoint."""
 
