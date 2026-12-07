@@ -21,6 +21,8 @@ from engine.conditions import (
     DurationTickTiming,
     apply_condition,
     auto_fails_str_dex_saves,
+    bardic_inspiration_die_expr,
+    consume_bardic_inspiration,
     check_concentration_save,
     consume_surprise_if_present,
     drop_concentration,
@@ -288,6 +290,8 @@ class AttackResult(BaseModel):
     damage: int
     damage_type: DamageType
     defender_hp_remaining: int
+    bardic_die: int = 0
+    """Bardic Inspiration die added to this attack roll (0 = not used)."""
     sneak_attack_applied: bool = False
     """True when Sneak Attack extra dice were included in this hit."""
     sneak_attack_damage: int = 0
@@ -1064,6 +1068,13 @@ def class_resource_max(character: Character, key: str) -> int:
         return int(character.proficiency_bonus)
     if key == "second_wind" and has_feature(character, "Second Wind"):
         return int(character.proficiency_bonus)
+    if key == "bardic_inspiration" and has_feature(character, "Bardic Inspiration"):
+        cha_mod = compute_modifier(
+            character.ability_scores.get(Ability.CHA)
+        )
+        return max(1, cha_mod)
+    if key == "action_surge" and has_feature(character, "Action Surge"):
+        return 2 if int(character.level) >= 17 else 1
     return 0
 
 
@@ -1209,13 +1220,22 @@ def resolve_attack(
     _consume_helped(attacker, defender)
     _consume_shield_reaction(attacker, defender)
 
+    # Bardic Inspiration: spent after seeing the roll, added to the total.
+    bardic_die = 0
+    attack_total_value = check.total
+    bardic_expr = bardic_inspiration_die_expr(attacker.conditions)
+    if bardic_expr is not None and raw_roll != 20:
+        bardic_die = roll(bardic_expr).total
+        consume_bardic_inspiration(attacker.conditions)
+        attack_total_value += bardic_die
+
     # Determine hit (nat 1 always misses; nat 20 always hits; otherwise vs AC)
     if raw_roll == 1:
         hit = False
     elif critical:
         hit = True
     else:
-        hit = check.margin >= 0
+        hit = (attack_total_value - target_ac) >= 0
 
     # SRD 5e: a hit against an unconscious or paralyzed target is a critical
     # hit IF the attacker is within 5 ft of the target. Auto-crit applies
@@ -1261,7 +1281,7 @@ def resolve_attack(
         defender=defender.name,
         weapon_name=weapon.name,
         attack_roll=raw_roll,
-        attack_total=check.total,
+        attack_total=attack_total_value,
         ac=target_ac,
         hit=hit,
         critical=critical,
@@ -1269,6 +1289,7 @@ def resolve_attack(
         damage=damage,
         damage_type=weapon.damage_type,
         defender_hp_remaining=defender.character.hp,
+        bardic_die=bardic_die,
         sneak_attack_applied=sneak_applied,
         sneak_attack_damage=sneak_damage,
         rage_damage=rage_damage,
@@ -1331,6 +1352,7 @@ def resolve_attack_with_rolls(
     state: CombatState | None = None,
     location=None,
     include_sneak_attack: bool = False,
+    bardic_roll_total: int | None = None,
 ) -> AttackResult:
     """Resolve a weapon attack from physical dice results supplied by a player.
 
@@ -1391,6 +1413,20 @@ def resolve_attack_with_rolls(
     _consume_helped(attacker, defender)
     _consume_shield_reaction(attacker, defender)
     attack_total = raw_roll + attack_mod
+    bardic_die = 0
+    if bardic_roll_total is not None:
+        bardic_expr = bardic_inspiration_die_expr(attacker.conditions)
+        if bardic_expr is None:
+            raise ValueError(f"{attacker.name} has no Bardic Inspiration to spend")
+        b_count, b_sides, b_modifier = parse_dice(bardic_expr)
+        if not (b_count + b_modifier <= int(bardic_roll_total) <= b_count * b_sides + b_modifier):
+            raise ValueError(
+                f"Bardic Inspiration total must be between {b_count + b_modifier} "
+                f"and {b_count * b_sides + b_modifier} for {bardic_expr}."
+            )
+        bardic_die = int(bardic_roll_total)
+        consume_bardic_inspiration(attacker.conditions)
+        attack_total += bardic_die
     target_ac = defender.character.ac + zone_cover_ac_bonus(
         defender, ranged=_is_ranged(weapon), location=location
     ) + shield_bonus
@@ -1474,9 +1510,100 @@ def resolve_attack_with_rolls(
         damage=damage,
         damage_type=weapon.damage_type,
         defender_hp_remaining=defender.character.hp,
+        bardic_die=bardic_die,
         sneak_attack_applied=sneak_applied,
         rage_damage=rage_damage,
     )
+
+
+def bardic_inspiration_dice(character: Character) -> str:
+    """Bardic Inspiration die by bard level (2024): d6 → d12."""
+    level = int(character.level)
+    if level >= 15:
+        return "1d12"
+    if level >= 10:
+        return "1d10"
+    if level >= 5:
+        return "1d8"
+    return "1d6"
+
+
+def grant_bardic_inspiration(bard: "Combatant", target: "Combatant") -> str:
+    """Grant Bardic Inspiration (bonus action, CHA-mod uses per long rest).
+
+    Returns the die expression granted. Range is 60 ft, modelled as the
+    same combat zone (or a zone-less encounter), like Counterspell.
+    """
+    if not has_feature(bard.character, "Bardic Inspiration"):
+        raise ValueError(f"{bard.name} has no Bardic Inspiration")
+    if target.side != bard.side or not target.is_alive:
+        raise ValueError("Bardic Inspiration must target a living ally")
+    if (
+        bard.current_zone is not None
+        and target.current_zone is not None
+        and bard.current_zone != target.current_zone
+    ):
+        raise ValueError("Bardic Inspiration target is out of range (60 ft)")
+    if has_condition(target.conditions, ConditionType.BARDIC_INSPIRATION):
+        raise ValueError(f"{target.name} already has Bardic Inspiration")
+    if class_resource_remaining(bard, "bardic_inspiration") <= 0:
+        raise ValueError(f"{bard.name} has no Bardic Inspiration uses remaining")
+    consume_bonus_action(bard)
+    _spend_class_resource(bard, "bardic_inspiration")
+    die_expr = bardic_inspiration_dice(bard.character)
+    apply_condition(
+        target.conditions,
+        ActiveCondition(
+            condition_type=ConditionType.BARDIC_INSPIRATION,
+            source=f"bardic_inspiration:{die_expr}",
+        ),
+    )
+    return die_expr
+
+
+def lay_on_hands_remaining(paladin: "Combatant") -> int:
+    """Remaining Lay on Hands healing pool (5 × paladin level)."""
+    if not has_feature(paladin.character, "Lay on Hands"):
+        return 0
+    pool = 5 * int(paladin.character.level)
+    spent = int(paladin.class_resources_used.get("lay_on_hands", 0))
+    return max(0, pool - spent)
+
+
+def use_lay_on_hands(paladin: "Combatant", target: "Combatant", points: int) -> int:
+    """Spend Lay on Hands pool points to heal ``target`` (Action).
+
+    Returns actual HP restored. Healing a creature at 0 HP revives it
+    via :func:`apply_healing`.
+    """
+    if not has_feature(paladin.character, "Lay on Hands"):
+        raise ValueError(f"{paladin.name} has no Lay on Hands")
+    if not target.is_alive:
+        raise ValueError(f"{target.name} is dead and cannot be healed")
+    points = int(points)
+    if points < 1:
+        raise ValueError("Lay on Hands requires at least 1 point")
+    if points > lay_on_hands_remaining(paladin):
+        raise ValueError(f"{paladin.name} does not have enough Lay on Hands pool")
+    consume_action(paladin)
+    paladin.class_resources_used["lay_on_hands"] = (
+        int(paladin.class_resources_used.get("lay_on_hands", 0)) + points
+    )
+    hp_before = target.character.hp
+    apply_healing(target, points)
+    return target.character.hp - hp_before
+
+
+def use_action_surge(combatant: "Combatant") -> None:
+    """Action Surge: regain the spent Action (1/long rest, 2 at level 17+)."""
+    if not has_feature(combatant.character, "Action Surge"):
+        raise ValueError(f"{combatant.name} has no Action Surge")
+    if not combatant.action_budget.action_used:
+        raise ValueError(f"{combatant.name} still has an Action available")
+    if class_resource_remaining(combatant, "action_surge") <= 0:
+        raise ValueError(f"{combatant.name} has no Action Surge uses remaining")
+    _spend_class_resource(combatant, "action_surge")
+    combatant.action_budget.action_used = False
 
 
 # ---------------------------------------------------------------------------
@@ -1656,6 +1783,12 @@ def resolve_spell(
             save_check = roll_check(save_expr, dc)
             save_total = save_check.total
             save_outcome = save_check.outcome
+            insp_expr = bardic_inspiration_die_expr(target.conditions)
+            if insp_expr is not None and save_total < dc:
+                save_total += roll(insp_expr).total
+                consume_bardic_inspiration(target.conditions)
+                if save_total >= dc:
+                    save_outcome = RollOutcome.SUCCESS
 
         if save_total >= dc:
             target_failed_save = False

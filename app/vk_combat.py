@@ -54,7 +54,11 @@ from engine.combat import (
     resolve_attack_with_rolls,
     activate_rage,
     class_resource_remaining,
+    grant_bardic_inspiration,
+    lay_on_hands_remaining,
     rage_damage_bonus,
+    use_action_surge,
+    use_lay_on_hands,
     sneak_attack_applies,
     sneak_attack_dice,
     use_second_wind,
@@ -73,6 +77,7 @@ from engine.conditions import (
     has_disadvantage_on_attacks,
     imposes_disadvantage_on_attackers,
     is_incapacitated,
+    bardic_inspiration_die_expr,
     cannot_act_due_to_surprise,
     apply_condition,
     remove_condition,
@@ -1688,6 +1693,21 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
         location=getattr(session, "current_location", None),
     )
     if not result.hit:
+        bardic_expr = bardic_inspiration_die_expr(attacker.conditions)
+        if bardic_expr is not None and result.attack_roll != 1:
+            b_count, b_sides, b_modifier = parse_dice(bardic_expr)
+            if result.attack_total + b_count * b_sides + b_modifier >= result.ac:
+                _set_pending(
+                    peer_id, user_id, "bardic_inspiration",
+                    {**payload, "attack_rolls": rolls},
+                    campaign_id=str(session.campaign.id),
+                    combat_id=str(state.combat_id),
+                )
+                return (
+                    f"❌ Промах! {result.attack_total} против КЗ {result.ac}. "
+                    f"Но Bardic Inspiration ({bardic_expr}) может переломить атаку: "
+                    "брось её и отправь /бросок урон 4 — или заверши ход /бой пропустить."
+                )
         consume_action(attacker)
         record_combat_event(
             state,
@@ -1700,6 +1720,15 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
             f"= {result.attack_total} против КЗ {result.ac}.",
         )
 
+    return _damage_pending_after_hit(
+        peer_id, user_id, session, state, payload, attacker, defender, weapon, result, rolls
+    )
+
+
+def _damage_pending_after_hit(
+    peer_id, user_id, session, state, payload, attacker, defender, weapon, result, rolls
+) -> str:
+    """Shared hit path: compute damage dice (incl. Sneak Attack) and pend them."""
     damage_expr = attack_damage_dice(weapon, result.critical)
     sneak_expr = None
     if sneak_attack_applies(
@@ -1722,11 +1751,63 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
         combat_id=str(state.combat_id),
     )
     sneak_hint = f" + Sneak Attack {sneak_expr}" if sneak_expr else ""
+    bardic_hint = f" (с Bardic Inspiration: {result.attack_total})" if result.bardic_die else ""
     return (
         f"🎯 Попадание по {defender.name}! "
-        f"Бросок атаки: {result.attack_total} против КЗ {result.ac}.\n"
+        f"Бросок атаки: {result.attack_total} против КЗ {result.ac}.{bardic_hint}\n"
         f"Теперь брось урон {damage_expr}{sneak_hint} и отправь только сумму костей: /бросок урон 6\n"
         "Модификатор характеристики добавляет бот — прибавлять его к сумме не нужно."
+    )
+
+
+def process_bardic_roll(peer_id: int, user_id: int, total: int) -> str:
+    """Physical Bardic Inspiration die after a missed attack roll."""
+    pending = _get_pending(peer_id)
+    if not pending or pending[0] != int(user_id) or pending[1] != "bardic_inspiration":
+        raise ValueError("Нет ожидающего броска Bardic Inspiration для этого игрока.")
+    service, session, state = _combat_state(peer_id)
+    if not _pending_matches(peer_id, pending, session, state):
+        raise ValueError("Ожидающий бросок относится к другой кампании или бою. Начни действие заново.")
+    payload = pending[2]
+    attacker = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(attacker)
+    if attacker.name != payload["attacker"]:
+        raise ValueError("Активный участник боя изменился. Начни действие заново.")
+    defender = next(c for c in state.combatants if c.name == payload["target"])
+    weapon = next(
+        (
+            item for item in attacker.inventory.equipped.values()
+            if isinstance(item, Weapon) and item.name == payload["weapon"]
+        ),
+        None,
+    )
+    if defender is None or weapon is None:
+        _clear_pending(peer_id)
+        raise ValueError("Цель или оружие больше недоступны. Начни атаку заново.")
+    bardic_expr = bardic_inspiration_die_expr(attacker.conditions)
+    if bardic_expr is None:
+        raise ValueError("Bardic Inspiration больше не активно.")
+    _validate_physical_damage_total(int(total), bardic_expr)
+    rolls = [int(x) for x in payload["attack_rolls"]]
+    result = resolve_attack_with_rolls(
+        attacker, defender, weapon, rolls, state=state,
+        location=getattr(session, "current_location", None),
+        bardic_roll_total=int(total),
+    )
+    if not result.hit:
+        consume_action(attacker)
+        record_combat_event(
+            state,
+            f"{attacker.name} промахнулся по {defender.name} даже с Bardic Inspiration "
+            f"({result.attack_total} против КЗ {result.ac}).",
+        )
+        _clear_pending(peer_id)
+        return _finish_player_turn(
+            peer_id, service, session,
+            f"❌ Промах! С Bardic Inspiration {result.attack_total} против КЗ {result.ac}.",
+        )
+    return _damage_pending_after_hit(
+        peer_id, user_id, session, state, payload, attacker, defender, weapon, result, rolls
     )
 
 
@@ -1934,6 +2015,8 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         return process_spell_damage_roll(peer_id, user_id, total)
     if pending and pending[0] == int(user_id) and pending[1] == "second_wind_roll":
         return process_second_wind_roll(peer_id, user_id, total)
+    if pending and pending[0] == int(user_id) and pending[1] == "bardic_inspiration":
+        return process_bardic_roll(peer_id, user_id, total)
     if not pending or pending[0] != int(user_id) or pending[1] != "damage":
         raise ValueError("Нет ожидающего броска урона для этого игрока.")
     service, session, state = _combat_state(peer_id)
@@ -2393,6 +2476,86 @@ def counterspell_reaction(peer_id: int, user_id: int) -> str:
         f"🔮 {actor.name} держит реакцию Counterspell "
         f"(потрачена ячейка {slot_level} уровня): следующее заклинание врага "
         "по нему будет отменено. Ход продолжается — заверши его /бой пропустить."
+    )
+
+
+def _find_combatant(state, name: str):
+    return next(
+        (
+            c for c in state.combatants
+            if c.name.casefold() == str(name).casefold() and c.is_alive
+        ),
+        None,
+    )
+
+
+def bardic_inspiration_turn(peer_id: int, user_id: int, target_name: str) -> str:
+    """Bonus action: grant Bardic Inspiration to an ally. Turn continues."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if not has_feature(actor.character, "Bardic Inspiration"):
+        raise ValueError("Bardic Inspiration доступно только бардам.")
+    target = _find_combatant(state, target_name)
+    if target is None or target.side != actor.side:
+        raise ValueError(f"Союзник «{target_name}» не найден в бою.")
+    die_expr = grant_bardic_inspiration(actor, target)
+    record_combat_event(
+        state, f"{actor.name} вдохновляет {target.name} ({die_expr})."
+    )
+    _persist(service, session, peer_id)
+    return (
+        f"🎵 {actor.name} вдохновляет {target.name}: кость {die_expr} "
+        "на следующую проверку, атаку или спасбросок. Ход продолжается."
+    )
+
+
+def lay_on_hands_turn(peer_id: int, user_id: int, target_name: str, points: int) -> str:
+    """Action: spend Lay on Hands pool points to heal. Ends the turn."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if not has_feature(actor.character, "Lay on Hands"):
+        raise ValueError("Lay on Hands доступно только паладинам.")
+    if actor.action_budget.action_used:
+        raise ValueError("Действие уже потрачено в этом ходу.")
+    target = _find_combatant(state, target_name)
+    if target is None or target.side != actor.side:
+        raise ValueError(f"Союзник «{target_name}» не найден в бою.")
+    points = int(points)
+    if points < 1:
+        raise ValueError("Укажи число очков Lay on Hands (минимум 1).")
+    if points > lay_on_hands_remaining(actor):
+        raise ValueError(
+            f"В запасе Lay on Hands только {lay_on_hands_remaining(actor)} очков."
+        )
+    healed = use_lay_on_hands(actor, target, points)
+    record_combat_event(
+        state,
+        f"{actor.name} лечит {target.name} Руками на {healed} ХП.",
+    )
+    return _finish_player_turn(
+        peer_id,
+        service,
+        session,
+        f"✋ {actor.name} лечит {target.name} на {healed} ХП "
+        f"(осталось {target.character.hp}/{target.character.max_hp}).",
+    )
+
+
+def action_surge_turn(peer_id: int, user_id: int) -> str:
+    """Regain the spent Action via Action Surge. Turn continues."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if not has_feature(actor.character, "Action Surge"):
+        raise ValueError("Action Surge доступно только бойцам с 2-го уровня.")
+    use_action_surge(actor)
+    record_combat_event(state, f"{actor.name} использует Action Surge.")
+    _persist(service, session, peer_id)
+    return (
+        f"⚡ {actor.name} использует Action Surge и вновь может действовать "
+        "в этом ходу (/бой атака ИМЯ)."
     )
 
 

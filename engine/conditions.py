@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from engine.character import Ability, compute_modifier
-from engine.dice import D20CheckResult, roll_check
+from engine.dice import D20CheckResult, RollOutcome, roll, roll_check
 
 if TYPE_CHECKING:
     from engine.combat import Combatant
@@ -59,6 +59,7 @@ class ConditionType(StrEnum):
     HELPED = "Helped"
     SHIELD_REACTION = "Shield Reaction"
     COUNTERSPELL_READY = "Counterspell Ready"
+    BARDIC_INSPIRATION = "Bardic Inspiration"
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +340,29 @@ def is_concentrating(conditions: list[ActiveCondition]) -> bool:
     return has_condition(conditions, ConditionType.CONCENTRATING)
 
 
+def bardic_inspiration_die_expr(conditions: list[ActiveCondition]) -> str | None:
+    """Dice expression of a pending Bardic Inspiration, if any.
+
+    The die size is encoded in the condition source (``bardic_inspiration:1d6``)
+    at grant time, since the die scales with bard level.
+    """
+    for condition in conditions:
+        if condition.condition_type == ConditionType.BARDIC_INSPIRATION:
+            source = str(condition.source or "")
+            if source.startswith("bardic_inspiration:"):
+                return source.split(":", 1)[1] or None
+            return "1d6"
+    return None
+
+
+def consume_bardic_inspiration(conditions: list[ActiveCondition]) -> str | None:
+    """Remove a pending Bardic Inspiration; returns its dice expression."""
+    expr = bardic_inspiration_die_expr(conditions)
+    if expr is not None:
+        remove_condition(conditions, ConditionType.BARDIC_INSPIRATION)
+    return expr
+
+
 def check_concentration_save(
     combatant: Combatant,
     incoming_damage: int,
@@ -364,7 +388,33 @@ def check_concentration_save(
     con_mod = compute_modifier(combatant.character.ability_scores.get(Ability.CON))
     dc = max(10, incoming_damage // 2)
     sign = "+" if con_mod >= 0 else "-"
-    return roll_check(f"1d20{sign}{abs(con_mod)}", dc)
+    result = roll_check(f"1d20{sign}{abs(con_mod)}", dc)
+    # Bardic Inspiration may be spent after seeing the roll.
+    die_expr = bardic_inspiration_die_expr(combatant.conditions)
+    if die_expr is not None and result.total < dc:
+        bonus = roll(die_expr).total
+        consume_bardic_inspiration(combatant.conditions)
+        new_total = result.total + bonus
+        if new_total >= dc:
+            return D20CheckResult(
+                expression=result.expression,
+                rolls=result.rolls,
+                modifier=result.modifier,
+                total=new_total,
+                dc=dc,
+                outcome=RollOutcome.SUCCESS,
+                margin=new_total - dc,
+            )
+        return D20CheckResult(
+            expression=result.expression,
+            rolls=result.rolls,
+            modifier=result.modifier,
+            total=new_total,
+            dc=dc,
+            outcome=result.outcome,
+            margin=new_total - dc,
+        )
+    return result
 
 
 def drop_concentration(

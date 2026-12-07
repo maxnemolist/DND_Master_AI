@@ -637,5 +637,236 @@ class CounterspellTests(unittest.TestCase):
         )
 
 
+class BardicInspirationTests(unittest.TestCase):
+    def _bard(self, level=1):
+        bard, _ = make_combatant("Бард", CharacterClass.BARD, level=level)
+        bard.side = CombatSide.PLAYER
+        return bard
+
+    def test_grant_consumes_bonus_action_and_cha_limited_uses(self):
+        from engine.combat import grant_bardic_inspiration
+
+        bard = self._bard()
+        bard.character.ability_scores.CHA = 14  # +2 uses per long rest
+        allies = []
+        for idx in range(3):
+            ally, _ = make_combatant(f"Союзник{idx}", CharacterClass.FIGHTER)
+            ally.side = CombatSide.PLAYER
+            allies.append(ally)
+        die = grant_bardic_inspiration(bard, allies[0])
+        self.assertEqual(die, "1d6")
+        self.assertTrue(bard.action_budget.bonus_action_used)
+        bard.action_budget.reset_for_new_turn(bard.character.speed)
+        grant_bardic_inspiration(bard, allies[1])  # CHA 14 -> +2 uses
+        bard.action_budget.reset_for_new_turn(bard.character.speed)
+        with self.assertRaises(ValueError):
+            grant_bardic_inspiration(bard, allies[2])
+
+    def test_dice_scaling_by_bard_level(self):
+        from engine.combat import bardic_inspiration_dice
+
+        bard = self._bard(level=1)
+        for level, expected in [(1, "1d6"), (5, "1d8"), (10, "1d10"), (15, "1d12")]:
+            bard.character.level = level
+            self.assertEqual(bardic_inspiration_dice(bard.character), expected)
+
+    def test_physical_attack_bardic_roll_turns_miss_into_hit(self):
+        from engine.conditions import ActiveCondition, ConditionType
+
+        fighter, weapon = make_combatant("Fighter", CharacterClass.FIGHTER)
+        fighter.side = CombatSide.PLAYER
+        fighter.conditions.append(
+            ActiveCondition(
+                condition_type=ConditionType.BARDIC_INSPIRATION,
+                source="bardic_inspiration:1d6",
+            )
+        )
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        goblin.character.ac = 20
+        with self.assertRaises(ValueError):
+            resolve_attack_with_rolls(
+                fighter, goblin, weapon, [13], bardic_roll_total=7
+            )
+        result = resolve_attack_with_rolls(
+            fighter, goblin, weapon, [13],
+            damage_roll_total=3, bardic_roll_total=4,
+        )
+        self.assertTrue(result.hit)
+        self.assertEqual(result.bardic_die, 4)
+        self.assertEqual(result.attack_total, 22)
+        self.assertFalse(
+            any(c.condition_type == ConditionType.BARDIC_INSPIRATION for c in fighter.conditions)
+        )
+
+    def test_saving_throw_spends_inspiration(self):
+        from engine.conditions import ActiveCondition, ConditionType
+
+        caster, _ = make_combatant("Вражеский маг", CharacterClass.WIZARD, level=5)
+        caster.side = CombatSide.ENEMY
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Fireball"],
+            spell_slots_max={3: 1},
+            spell_slots_remaining={3: 1},
+        )
+        target, _ = make_combatant("Жертва", CharacterClass.FIGHTER)
+        target.side = CombatSide.PLAYER
+        target.conditions.append(
+            ActiveCondition(
+                condition_type=ConditionType.BARDIC_INSPIRATION,
+                source="bardic_inspiration:1d6",
+            )
+        )
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        with patch(
+            "engine.combat.roll_check",
+            return_value=SimpleNamespace(total=5, outcome=None),
+        ), patch(
+            "engine.combat.roll", return_value=SimpleNamespace(total=6)
+        ):
+            result = resolve_spell(
+                caster, SPELL_CATALOG["Fireball"], target, slot_level=3, state=state
+            )
+        self.assertFalse(result.target_failed_save)
+        self.assertFalse(
+            any(c.condition_type == ConditionType.BARDIC_INSPIRATION for c in target.conditions)
+        )
+
+    def test_vk_bardic_rescue_roll_flow(self):
+        from engine.conditions import ActiveCondition, ConditionType
+
+        fighter, weapon = make_combatant("Fighter", CharacterClass.FIGHTER)
+        fighter.side = CombatSide.PLAYER
+        fighter.conditions.append(
+            ActiveCondition(
+                condition_type=ConditionType.BARDIC_INSPIRATION,
+                source="bardic_inspiration:1d6",
+            )
+        )
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        goblin.character.ac = 20
+        state = CombatState(combatants=[fighter, goblin], current_turn_index=0)
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=None,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
+        base_payload = {
+            "attacker": "Fighter",
+            "target": "Goblin",
+            "weapon": weapon.name,
+            "needs_two_rolls": False,
+            "_campaign_id": "campaign-test",
+            "_combat_id": state.combat_id,
+        }
+        attack_pending = (2, "attack", dict(base_payload))
+        with patch.object(vk_combat, "_get_pending", return_value=attack_pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(
+            vk_combat, "_require_current_player", return_value=fighter
+        ), patch.object(vk_combat, "_set_pending") as set_pending:
+            prompt = vk_combat.process_attack_roll(1, 2, [13])
+        self.assertIn("Bardic Inspiration", prompt)
+        self.assertEqual(set_pending.call_args.args[2], "bardic_inspiration")
+
+        bardic_pending = (
+            2,
+            "bardic_inspiration",
+            {**base_payload, "attack_rolls": [13]},
+        )
+        with patch.object(vk_combat, "_get_pending", return_value=bardic_pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(
+            vk_combat, "_require_current_player", return_value=fighter
+        ), patch.object(vk_combat, "_set_pending") as set_pending2:
+            answer = vk_combat.process_bardic_roll(1, 2, 4)
+        self.assertIn("Попадание", answer)
+        self.assertEqual(set_pending2.call_args.args[2], "damage")
+        self.assertEqual(set_pending2.call_args.args[3]["attack_total"], 22)
+
+
+class LayOnHandsAndSurgeTests(unittest.TestCase):
+    def _paladin(self, level=2):
+        paladin, _ = make_combatant("Паладин", CharacterClass.PALADIN, level=level)
+        paladin.side = CombatSide.PLAYER
+        return paladin
+
+    def test_lay_on_hands_heals_and_consumes_action_and_pool(self):
+        from engine.combat import lay_on_hands_remaining, use_lay_on_hands
+
+        paladin = self._paladin(level=2)  # pool 10
+        ally, _ = make_combatant("Союзник", CharacterClass.FIGHTER)
+        ally.side = CombatSide.PLAYER
+        ally.character.hp = 5
+        healed = use_lay_on_hands(paladin, ally, 4)
+        self.assertEqual(healed, 4)
+        self.assertEqual(ally.character.hp, 9)
+        self.assertTrue(paladin.action_budget.action_used)
+        self.assertEqual(lay_on_hands_remaining(paladin), 6)
+
+    def test_lay_on_hands_overspend_rejected_without_spending_action(self):
+        from engine.combat import use_lay_on_hands
+
+        paladin = self._paladin(level=1)  # pool 5
+        ally, _ = make_combatant("Союзник", CharacterClass.FIGHTER)
+        ally.side = CombatSide.PLAYER
+        ally.character.hp = 5
+        with self.assertRaises(ValueError):
+            use_lay_on_hands(paladin, ally, 6)
+        self.assertFalse(paladin.action_budget.action_used)
+        self.assertEqual(ally.character.hp, 5)
+
+    def test_lay_on_hands_revives_from_zero_hp(self):
+        from engine.combat import use_lay_on_hands
+        from engine.conditions import apply_condition, ActiveCondition, ConditionType
+
+        paladin = self._paladin(level=2)
+        ally, _ = make_combatant("Союзник", CharacterClass.FIGHTER)
+        ally.side = CombatSide.PLAYER
+        ally.character.hp = 0
+        ally.death_saves.failures = 1
+        apply_condition(
+            ally.conditions,
+            ActiveCondition(condition_type=ConditionType.UNCONSCIOUS, source="damage"),
+        )
+        healed = use_lay_on_hands(paladin, ally, 5)
+        self.assertGreater(healed, 0)
+        self.assertGreater(ally.character.hp, 0)
+        self.assertFalse(
+            any(c.condition_type == ConditionType.UNCONSCIOUS for c in ally.conditions)
+        )
+
+    def test_action_surge_restores_action_once(self):
+        from engine.combat import use_action_surge
+
+        fighter, _ = make_combatant("Fighter", CharacterClass.FIGHTER, level=2)
+        fighter.side = CombatSide.PLAYER
+        with self.assertRaises(ValueError):
+            use_action_surge(fighter)  # action still available
+        fighter.action_budget.action_used = True
+        use_action_surge(fighter)
+        self.assertFalse(fighter.action_budget.action_used)
+        fighter.action_budget.action_used = True
+        with self.assertRaises(ValueError):
+            use_action_surge(fighter)  # exhausted at level 2
+
+    def test_vk_action_surge_command(self):
+        fighter, _ = make_combatant("Fighter", CharacterClass.FIGHTER, level=2)
+        fighter.side = CombatSide.PLAYER
+        fighter.action_budget.action_used = True
+        enemy, _ = make_combatant("Гоблин", CharacterClass.FIGHTER)
+        enemy.side = CombatSide.ENEMY
+        state = CombatState(combatants=[fighter, enemy], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=fighter
+        ), patch.object(vk_combat, "_persist"):
+            text = vk_combat.action_surge_turn(1, 2)
+        self.assertIn("Action Surge", text)
+        self.assertFalse(fighter.action_budget.action_used)
+
+
 if __name__ == "__main__":
     unittest.main()

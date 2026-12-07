@@ -135,6 +135,14 @@ CLASS_FEATURES: dict[CharacterClass, list[Feature]] = {
             description="Bonus action to regain 1d10 + fighter level HP, proficiency bonus times per long rest (2024).",
             effects=[MechanicalEffect(effect_type="second_wind", value="1d10")],
         ),
+        Feature(
+            name="Action Surge",
+            source=_CS,
+            source_name="Fighter",
+            description="Once per long rest (twice at level 17), surge to regain one spent Action.",
+            effects=[MechanicalEffect(effect_type="action_surge", value=1)],
+            level_requirement=2,
+        ),
     ],
     CharacterClass.WIZARD: [
         Feature(

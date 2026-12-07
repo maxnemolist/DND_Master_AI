@@ -1201,6 +1201,9 @@ def handle_help_command(user_id, peer_id, text):
         "/бой готовность [меня|атака|каст|вход|любая] — готовое действие: атака по триггеру до следующего хода",
         "/бой ярость — варвар: Rage бонусным действием (+урон, сопротивление физическому)",
         "/бой дыхание — боец: Второе дыхание бонусным действием (бросок 1d10 через /бросок урон)",
+        "/бой вдохновение ИМЯ — бард: Bardic Inspiration союзнику (бонусное действие)",
+        "/бой руки ИМЯ|ОЧКИ — паладин: Lay on Hands лечит на выбранное число очков (действие)",
+        "/бой рывок — боец: Action Surge возвращает потраченное действие",
         "/бой пропустить — завершить свой ход",
         "/бой завершить — попросить бота завершить бой досрочно",
         "",
@@ -1843,6 +1846,34 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"дыхание", "втордыхание", "second_wind"}:
         try:
             send_message(peer_id, vk_combat.second_wind(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"вдохновение", "bardic"}:
+        if not argument:
+            send_message(peer_id, "Формат: /бой вдохновение ИМЯ_СОЮЗНИКА.")
+            return
+        try:
+            send_message(peer_id, vk_combat.bardic_inspiration_turn(peer_id, user_id, argument))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"руки", "lay_on_hands"}:
+        target_name, separator, points_text = argument.partition("|")
+        if not separator or not target_name.strip() or not points_text.strip().isdigit():
+            send_message(peer_id, "Формат: /бой руки ИМЯ|ОЧКИ (пример: /бой руки Гном|10).")
+            return
+        try:
+            send_message(
+                peer_id,
+                vk_combat.lay_on_hands_turn(peer_id, user_id, target_name.strip(), int(points_text)),
+            )
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"рывок", "action_surge"}:
+        try:
+            send_message(peer_id, vk_combat.action_surge_turn(peer_id, user_id))
         except Exception as error:
             send_message(peer_id, str(error))
         return
