@@ -161,6 +161,46 @@ class AIClient:
         timeout: float | None,
         think: bool,
     ) -> tuple[str, dict[str, Any]]:
+        """One provider call, plus a single retry when the model burned its
+        whole budget on reasoning and returned empty content
+        (``done=length`` with zero visible text — seen in live playtests
+        with reasoning models on long prompts). The retry doubles the
+        token budget (floor 4096) instead of failing the turn."""
+        content, data = self._post_chat_once(payload, messages, model, timeout, think)
+        if content.strip():
+            return content, data
+        options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+        current = options.get("num_predict")
+        bumped = (
+            max(4096, int(current) * 2)
+            if isinstance(current, int) and current > 0
+            else 4096
+        )
+        if isinstance(current, int) and bumped <= current:
+            return content, data
+        finish = ""
+        if isinstance(data, dict):
+            finish = str(data.get("done_reason") or "")
+            if not finish:
+                choices = data.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    finish = str(choices[0].get("finish_reason") or "")
+        logger.warning(
+            "AI returned empty content (done=%s); retrying with num_predict=%s",
+            finish or "unknown",
+            bumped,
+        )
+        retry_payload = {**payload, "options": {**options, "num_predict": bumped}}
+        return self._post_chat_once(retry_payload, messages, model, timeout, think)
+
+    def _post_chat_once(
+        self,
+        payload: dict[str, Any],
+        messages: list[dict[str, Any]],
+        model: str,
+        timeout: float | None,
+        think: bool,
+    ) -> tuple[str, dict[str, Any]]:
         settings = load_provider_settings()
         provider = settings["provider"]
         base_url = settings["base_url"].rstrip("/")

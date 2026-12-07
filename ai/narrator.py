@@ -65,7 +65,8 @@ them verbatim from prompt examples (observed in prod, H13)."""
 
 _DAMAGE_KEYWORD_RE = re.compile(
     r"\b(dégâts?|dommages?|damage|blessures?|santé|vies?|hp|pv"
-    r"|hit\s+points?|health|wounds?)\b",
+    r"|hit\s+points?|health|wounds?"
+    r"|урон\w*|здоровь\w*|хитов|хп|жизн\w*|повреждени\w*|ранен\w*)\b",
     re.IGNORECASE,
 )
 """Words signalling that a nearby number is a damage/HP claim."""
@@ -83,6 +84,12 @@ _NUMBER_WORDS: dict[str, int] = {
     "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
     "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
     "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+    # Russian 2-20 ("один" excluded — mostly a pronoun/article)
+    "два": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7,
+    "восемь": 8, "девять": 9, "десять": 10, "одиннадцать": 11,
+    "двенадцать": 12, "тринадцать": 13, "четырнадцать": 14,
+    "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17,
+    "восемнадцать": 18, "девятнадцать": 19, "двадцать": 20,
 }
 # Longest alternatives first so "dix-sept" wins over "dix".
 _NUMBER_WORD_RE = re.compile(
