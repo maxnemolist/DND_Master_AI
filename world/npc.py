@@ -48,6 +48,8 @@ class NPC(BaseModel):
     is_alive: bool = True
     description: str = ""
     personality: str = ""
+    goal: str = ""
+    """What this NPC personally wants right now (steers dialogue)."""
     location_name: str | None = None
     aliases: list[str] = Field(default_factory=list)
     secrets: list[str] = Field(default_factory=list)

@@ -218,6 +218,8 @@ class NPCAgent:
             npc_sheet_lines.append("Knowledge (share if asked appropriately):")
             for fact in npc.knowledge:
                 npc_sheet_lines.append(f"  - {fact}")
+        if (npc.goal or "").strip():
+            npc_sheet_lines.append(f"Goal: {npc.goal}")
         return "\n".join(npc_sheet_lines)
 
     def _build_user_message(
@@ -233,13 +235,22 @@ class NPCAgent:
                 history_lines.append(f"You: {ex.npc_said}")
             already_revealed = [
                 r for ex in npc.dialogue_history for r in ex.revealed
-            ]
+            ][-10:]
             if already_revealed:
                 history_lines.append("")
                 history_lines.append("Already revealed (do NOT repeat verbatim):")
                 for r in already_revealed:
                     history_lines.append(f"  - {r}")
             sections.append("\n".join(history_lines))
+
+        if (npc.goal or "").strip():
+            sections.append(
+                "## Your goal\n"
+                f"You personally want: {npc.goal}\n"
+                "Steer the conversation toward your goal when it is natural: "
+                "mention what you need, hint at what you can offer in return, "
+                "and remember what the player promised or refused."
+            )
 
         sections.append(f"## Player says\n{delimited_player_block(player_input)}")
 

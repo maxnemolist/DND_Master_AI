@@ -93,3 +93,5 @@ class NPCSheet(BaseModel):
     description: str = Field(..., min_length=1)
     secrets: list[str] = Field(default_factory=list, min_length=1)
     knowledge: list[str] = Field(default_factory=list, min_length=1)
+    goal: str = ""
+    """The NPC's current personal goal, in their own terms."""

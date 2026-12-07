@@ -629,6 +629,7 @@ def resolve_talk(
             npc.personality = sheet.personality
             npc.description = sheet.description
             npc.secrets = list(sheet.secrets)
+            npc.goal = sheet.goal
             npc.knowledge = list(sheet.knowledge)
             logger.info(
                 "NPC lazy-generated name=%s secrets=%d knowledge=%d",

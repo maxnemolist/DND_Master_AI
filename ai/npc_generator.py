@@ -111,6 +111,7 @@ class NPCGenerator:
             description=str(data.get("description", "")).strip(),
             secrets=secrets,
             knowledge=knowledge,
+            goal=str(data.get("goal", "")).strip(),
         )
         logger.info(
             "NPCGEN name=%r secrets=%d knowledge=%d",

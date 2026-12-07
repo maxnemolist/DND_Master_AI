@@ -115,6 +115,7 @@ async def prefetch_npc_sheets(
             npc.personality = sheet.personality
             npc.description = sheet.description
             npc.secrets = list(sheet.secrets)
+            npc.goal = sheet.goal
             npc.knowledge = list(sheet.knowledge)
             generated += 1
             _persist_sheet(npc, campaign_id, db_factory)

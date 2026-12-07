@@ -24,12 +24,14 @@ Output schema (the only valid format):
   "personality": "<2-3 sentences: temperament, speech style, fears, desires — USE the dialogue pattern from the archetype>",
   "description": "<2-3 sentences: physical appearance, clothing, demeanor — specific, unusual details>",
   "secrets": ["<1-3 things connecting to the campaign theme — narrative hooks>"],
-  "knowledge": ["<2-4 specific pieces of local lore, rumors, or relationships>"]
+  "knowledge": ["<2-4 specific pieces of local lore, rumors, or relationships>"],
+  "goal": "<1-2 sentences: what this NPC personally wants right now and is trying to achieve in this place>"
 }
 
 Rules:
 - Personality MUST reflect the contradictory traits from the archetype
 - Secrets MUST connect to the campaign theme
 - Knowledge must be SPECIFIC (names, places, events), not vague
+- Goal must be a concrete personal want tied to this place/theme, not a trait ("wants the stolen grain back before winter")
 - All fields in the requested language
 - Return valid JSON only. Any text outside the JSON breaks the system.

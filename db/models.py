@@ -50,6 +50,7 @@ class NPCRow(Base):
     is_alive: Mapped[bool] = mapped_column(nullable=False, default=True)
     description: Mapped[str] = mapped_column(String, default="")
     personality: Mapped[str] = mapped_column(String, default="")
+    goal: Mapped[str] = mapped_column(String, default="")
     location_name: Mapped[str | None] = mapped_column(String, nullable=True)
     aliases: Mapped[list] = mapped_column(JSON, default=list)
     secrets: Mapped[list] = mapped_column(JSON, default=list)
