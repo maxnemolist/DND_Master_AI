@@ -313,6 +313,12 @@ class AttackResult(BaseModel):
     colossus_slayer_applied: bool = False
     colossus_damage: int = 0
     """Extra Colossus Slayer damage (auto-rolled path only; 0 in physical)."""
+    giant_damage: int = 0
+    """Path of the Giant elemental damage added while raging (post-resistance)."""
+    giant_damage_type: str | None = None
+    cleave_damage: int = 0
+    """Elemental Cleaver damage splashed onto a second nearby enemy."""
+    cleave_target: str | None = None
 
 
 class SpellCastResult(BaseModel):
@@ -1110,6 +1116,58 @@ def _apply_dark_ones_blessing(
         grant_temporary_hp(attacker, amount)
 
 
+def giant_element(character: Character) -> DamageType | None:
+    """Chosen primordial damage type for Path of the Giant, if any.
+
+    The Giant's Power feature effect carries the element chosen on the
+    sheet (builder writes it into the feature copy); default Fire.
+    """
+    effects = get_feature_effects(character, "giant_power")
+    if not effects:
+        return None
+    value = str(effects[0].value or "").strip()
+    if not value:
+        return DamageType.FIRE
+    try:
+        return DamageType(value)
+    except ValueError:
+        return DamageType.FIRE
+
+
+def _apply_giant_damage(state, attacker, defender, amount):
+    """Path of the Giant: elemental bonus damage + Elemental Cleaver splash.
+
+    Returns (giant_effective, element, cleave_effective, cleave_target_name).
+    The cleave splash is applied to the first living enemy of the defender
+    in the defender's zone (zone-less fights: first living enemy).
+    """
+    element = giant_element(attacker.character)
+    if element is None or amount <= 0 or not attacker.raging:
+        return 0, None, 0, None
+    giant_effective = calculate_effective_damage(
+        defender.character, amount, element, defender.stat_block,
+        raging=defender.raging,
+    )
+    cleave_effective = 0
+    cleave_name = None
+    if get_feature_effects(attacker.character, "elemental_cleaver"):
+        for other in state.combatants:
+            if other is defender or other is attacker or not other.is_alive:
+                continue
+            if other.side != defender.side or other.character.hp <= 0:
+                continue
+            if defender.current_zone is not None and other.current_zone != defender.current_zone:
+                continue
+            cleave_effective = calculate_effective_damage(
+                other.character, amount, element, other.stat_block,
+                raging=other.raging,
+            )
+            cleave_name = other.name
+            apply_damage(other, cleave_effective, state=state)
+            break
+    return giant_effective, element, cleave_effective, cleave_name
+
+
 def rage_damage_bonus(character: Character) -> int:
     """Rage damage bonus by barbarian level (2024): +2, +3 at 9th, +4 at 16th."""
     level = int(character.level)
@@ -1337,12 +1395,24 @@ def resolve_attack(
             damage += rage_damage
             attacker.rage_attacked_this_turn = True
 
+    giant_damage = 0
+    giant_damage_type = None
+    cleave_damage = 0
+    cleave_target = None
+    if hit and attacker.raging and not _is_ranged(weapon):
+        giant_damage, giant_element_used, cleave_damage, cleave_target = _apply_giant_damage(
+            state, attacker, defender, rage_damage_bonus(attacker.character)
+        )
+        if giant_element_used is not None:
+            giant_damage_type = giant_element_used.value
+
     # Apply damage
-    if damage > 0:
-        damage = calculate_effective_damage(
+    if damage > 0 or giant_damage > 0:
+        weapon_damage = calculate_effective_damage(
             defender.character, damage, weapon.damage_type, defender.stat_block,
             raging=defender.raging,
-        )
+        ) if damage > 0 else 0
+        damage = weapon_damage + giant_damage
         apply_damage(defender, damage, state=state, critical=critical)
         _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
 
@@ -1366,6 +1436,10 @@ def resolve_attack(
         rage_damage=rage_damage,
         colossus_slayer_applied=colossus_applied,
         colossus_damage=colossus_damage,
+        giant_damage=giant_damage,
+        giant_damage_type=giant_damage_type,
+        cleave_damage=cleave_damage,
+        cleave_target=cleave_target,
     )
 
 
@@ -1530,6 +1604,10 @@ def resolve_attack_with_rolls(
     sneak_applied = False
     rage_damage = 0
     colossus_applied = False
+    giant_damage = 0
+    giant_damage_type = None
+    cleave_damage = 0
+    cleave_target = None
     defender_hp_before = defender.character.hp
     if hit and attacker.raging and not _is_ranged(weapon):
         attacker.rage_attacked_this_turn = True
@@ -1576,11 +1654,18 @@ def resolve_attack_with_rolls(
             + compute_damage_modifier(attacker, weapon)
             + rage_damage,
         )
-        if damage > 0:
-            damage = calculate_effective_damage(
+        if hit and attacker.raging and not _is_ranged(weapon):
+            giant_damage, giant_element_used, cleave_damage, cleave_target = _apply_giant_damage(
+                state, attacker, defender, rage_damage_bonus(attacker.character)
+            )
+            if giant_element_used is not None:
+                giant_damage_type = giant_element_used.value
+        if damage > 0 or giant_damage > 0:
+            weapon_damage = calculate_effective_damage(
                 defender.character, damage, weapon.damage_type, defender.stat_block,
                 raging=defender.raging,
-            )
+            ) if damage > 0 else 0
+            damage = weapon_damage + giant_damage
             apply_damage(defender, damage, state=state, critical=critical)
             _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
 
@@ -1602,6 +1687,10 @@ def resolve_attack_with_rolls(
         sneak_attack_applied=sneak_applied,
         rage_damage=rage_damage,
         colossus_slayer_applied=colossus_applied,
+        giant_damage=giant_damage,
+        giant_damage_type=giant_damage_type,
+        cleave_damage=cleave_damage,
+        cleave_target=cleave_target,
     )
 
 

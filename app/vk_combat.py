@@ -688,6 +688,14 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
                 char.features.append(feature.model_copy(deep=True))
         if subclass_key == "draconic":
             char.ac += 1
+        if subclass_key == "giant":
+            from engine.character import resolve_giant_element
+
+            element = resolve_giant_element(str(data.get("subclass") or ""))
+            for feature in char.features:
+                for effect in feature.effects:
+                    if effect.effect_type == "giant_power":
+                        effect.value = element
 
     inventory = create_inventory()
     equipment_text = str(
@@ -2116,6 +2124,10 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         notes += " (Colossus Slayer)"
     if result.rage_damage:
         notes += f" (+{result.rage_damage} ярость)"
+    if result.giant_damage:
+        notes += f" (+{result.giant_damage} {result.giant_damage_type or ''} великана)"
+    if result.cleave_damage and result.cleave_target:
+        notes += f" (раскалывание по {result.cleave_target}: {result.cleave_damage})"
     record_combat_event(
         state,
         f"{attacker.name} нанёс {defender.name} {result.damage} {_damage_type_ru(result.damage_type)} урона{notes}.",

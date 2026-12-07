@@ -1,7 +1,7 @@
 """Character creation for the character system."""
 
 from .abilities import compute_modifier
-from .classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING_THROWS, SUBCLASS_FEATURES, resolve_subclass_key
+from .classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING_THROWS, SUBCLASS_FEATURES, resolve_giant_element, resolve_subclass_key
 from .enums import Ability, CharacterClass, Race, Skill
 from .models import AbilityScores, Character
 from .progression import compute_max_hp, compute_proficiency_bonus
@@ -35,11 +35,18 @@ def create_character(
     features = list(racial_features) + list(class_features)
     subclass_key = resolve_subclass_key(char_class, subclass) if subclass else None
     if subclass_key:
-        features += [
-            f
+        subclass_features = [
+            f.model_copy(deep=True)
             for f in SUBCLASS_FEATURES.get((char_class, subclass_key), [])
             if f.level_requirement <= 1
         ]
+        if subclass_key == "giant":
+            element = resolve_giant_element(subclass)
+            for feature in subclass_features:
+                for effect in feature.effects:
+                    if effect.effect_type == "giant_power":
+                        effect.value = element
+        features += subclass_features
     if subclass_key == "draconic":
         max_hp += 1
 

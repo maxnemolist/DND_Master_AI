@@ -20,6 +20,7 @@ from .classes import (
     CLASS_SKILL_CHOICES,
     SUBCLASS_FEATURES,
     ClassSkillConfig,
+    resolve_giant_element,
     resolve_subclass_key,
 )
 from .creation import create_character
@@ -78,6 +79,7 @@ __all__ = [
     "CLASS_FEATURES",
     "CLASS_SKILL_CHOICES",
     "SUBCLASS_FEATURES",
+    "resolve_giant_element",
     "resolve_subclass_key",
     # Progression tables
     "XP_THRESHOLDS",

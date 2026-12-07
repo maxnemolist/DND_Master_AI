@@ -245,6 +245,63 @@ class GiantSubclassTests(unittest.TestCase):
         self.assertEqual(data["builder"]["ruleset"], "5e")
 
 
+class GiantMechanicsTests(unittest.TestCase):
+    def test_giant_elemental_damage_and_cleave(self):
+        from unittest.mock import patch as _patch
+
+        from app import vk_combat
+        from engine.character import Ability, AbilityScores, Character, CharacterClass, Race, Size
+        from engine.combat import (
+            CombatSide,
+            CombatState,
+            Combatant,
+            activate_rage,
+            resolve_attack_with_rolls,
+        )
+        from engine.inventory import ITEM_CATALOG, create_inventory
+
+        spec = {
+            "name": "Фея-Варвар", "race": "FAIRY", "class": "BARBARIAN",
+            "subclass": "Путь великана", "background": "outlander", "ruleset": "5e",
+            "ability_method": "standard",
+            "ability_scores": {"STR": 15, "DEX": 13, "CON": 14, "INT": 8, "WIS": 12, "CHA": 10},
+            "racial_bonuses": {"STR": 2, "CON": 1},
+            "skills": ["Athletics", "Nature"],
+            "armor": "unarmored_barbarian", "weapon": "Greataxe",
+        }
+        data = build_character_data(spec)
+        data["level"] = "7"
+        data["game_state"].update({"current_hp": 68, "max_hp": 68})
+        member = {"id": 5, "user_id": 100, "name": data["name"], "data": data, "peer_id": None}
+        with _patch.object(vk_combat.characters, "get_game_state", return_value=data["game_state"]), \
+                _patch.object(vk_combat.characters, "update_character_data"):
+            char, _inv, _caster, _weapon = vk_combat._build_player_character(member)
+        self.assertEqual(char.subclass, "giant")
+
+        def enemy(name):
+            c = Character(
+                name=name, race=Race.HUMAN, char_class=CharacterClass.FIGHTER, level=3,
+                ability_scores=AbilityScores(STR=12, DEX=12, CON=12, INT=10, WIS=10, CHA=10),
+                hp=60, max_hp=60, ac=12, speed=30, proficiency_bonus=2,
+                saving_throw_proficiencies=(Ability.STR, Ability.CON),
+                hit_die="1d10", size=Size.MEDIUM,
+            )
+            return Combatant(name=name, character=c, side=CombatSide.ENEMY, inventory=create_inventory())
+
+        axe = ITEM_CATALOG["Greataxe"]
+        hero = Combatant(name=char.name, character=char, side=CombatSide.PLAYER, inventory=create_inventory())
+        gob1, gob2 = enemy("Гоблин1"), enemy("Гоблин2")
+        state = CombatState(combatants=[hero, gob1, gob2])
+        activate_rage(hero)
+        result = resolve_attack_with_rolls(hero, gob1, axe, [20], damage_roll_total=24, state=state)
+        self.assertEqual(result.giant_damage, 2)
+        self.assertEqual(result.giant_damage_type, "Fire")
+        self.assertEqual(result.cleave_damage, 2)
+        self.assertEqual(result.cleave_target, "Гоблин2")
+        self.assertEqual(gob2.character.hp, 58)
+        self.assertEqual(hero.character.hp, 68)
+
+
 class PersistenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

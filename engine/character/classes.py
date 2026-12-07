@@ -541,8 +541,8 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
     # Bigby's Path of the Giant: registered as flavor features (no dedicated
     # mechanics yet, like the other non-PHB flavor subclasses).
     (CharacterClass.BARBARIAN, "giant"): [
-        _subclass_feature("Giant's Power", "Barbarian", 3, "subclass_flavor"),
-        _subclass_feature("Elemental Cleaver", "Barbarian", 6, "subclass_flavor"),
+        _subclass_feature("Giant's Power", "Barbarian", 3, "giant_power", ""),
+        _subclass_feature("Elemental Cleaver", "Barbarian", 6, "elemental_cleaver", 1),
         _subclass_feature("Mighty Impel", "Barbarian", 10, "subclass_flavor"),
         _subclass_feature("Giant's Stature", "Barbarian", 14, "subclass_flavor"),
     ],
@@ -585,6 +585,24 @@ _SUBCLASS_ALIASES: dict[tuple[CharacterClass, str], tuple[str, ...]] = {
     (CharacterClass.WIZARD, "evoker"): ("разрушен", "evoker", "исступлен"),
     (CharacterClass.ARTIFICER, "alchemist"): ("алхимик", "alchemist"),
 }
+
+
+_GIANT_ELEMENT_ALIASES = {
+    "огонь": "Fire", "fire": "Fire", "пламя": "Fire",
+    "холод": "Cold", "cold": "Cold", "лёд": "Cold", "лед": "Cold",
+    "кислота": "Acid", "acid": "Acid",
+    "молни": "Lightning", "lightning": "Lightning", "гроза": "Lightning",
+    "гром": "Thunder", "thunder": "Thunder",
+}
+
+
+def resolve_giant_element(text: str | None) -> str:
+    """Primeval damage type chosen for Path of the Giant ("" = default Fire)."""
+    normalized = str(text or "").casefold()
+    for alias, damage_type in _GIANT_ELEMENT_ALIASES.items():
+        if alias in normalized:
+            return damage_type
+    return ""
 
 
 def resolve_subclass_key(char_class: CharacterClass, text: str | None) -> str | None:
