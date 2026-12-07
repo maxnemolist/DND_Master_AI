@@ -467,6 +467,130 @@ CLASS_FEATURES.update({
     ],
 })
 
+# ── Subclasses (2024 PHB) ────────────────────────────────────────────────
+# Keyed by (class, normalized subclass key). Features with real engine
+# mechanics are marked in their effect_type; the rest are registered flavor
+# features so the subclass identity is known to the engine/sheet builders.
+
+
+def _subclass_feature(name: str, source_name: str, level: int, effect_type: str, value=1):
+    return Feature(
+        name=name,
+        source=_CS,
+        source_name=source_name,
+        description=f"{source_name} subclass feature.",
+        effects=[MechanicalEffect(effect_type=effect_type, value=value)],
+        level_requirement=level,
+    )
+
+
+SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
+    (CharacterClass.FIGHTER, "champion"): [
+        Feature(
+            name="Improved Critical",
+            source=_CS,
+            source_name="Fighter",
+            description="Weapon attacks crit on a d20 roll of 19 or 20.",
+            effects=[MechanicalEffect(effect_type="improved_critical", value=19)],
+            level_requirement=3,
+        )
+    ],
+    (CharacterClass.CLERIC, "life"): [
+        Feature(
+            name="Disciple of Life",
+            source=_CS,
+            source_name="Cleric",
+            description="Healing spells restore 2 + spell level extra HP.",
+            effects=[MechanicalEffect(effect_type="disciple_of_life", value=2)],
+            level_requirement=3,
+        )
+    ],
+    (CharacterClass.RANGER, "hunter"): [
+        Feature(
+            name="Colossus Slayer",
+            source=_CS,
+            source_name="Ranger",
+            description="Once per turn, +1d8 damage to an already-damaged target.",
+            effects=[MechanicalEffect(effect_type="colossus_slayer", value="1d8")],
+            level_requirement=3,
+        )
+    ],
+    (CharacterClass.SORCERER, "draconic"): [
+        Feature(
+            name="Draconic Resilience",
+            source=_CS,
+            source_name="Sorcerer",
+            description="AC +1; hit point maximum increases by 1 per sorcerer level.",
+            effects=[MechanicalEffect(effect_type="draconic_resilience", value=1)],
+            level_requirement=1,
+        )
+    ],
+    (CharacterClass.WARLOCK, "fiend"): [
+        Feature(
+            name="Dark One's Blessing",
+            source=_CS,
+            source_name="Warlock",
+            description="Reducing a hostile creature to 0 HP grants temporary HP equal to Charisma modifier + warlock level.",
+            effects=[MechanicalEffect(effect_type="dark_ones_blessing", value=1)],
+            level_requirement=1,
+        )
+    ],
+    (CharacterClass.BARBARIAN, "berserker"): [
+        _subclass_feature("Path of the Berserker", "Barbarian", 3, "subclass_flavor")
+    ],
+    (CharacterClass.BARD, "lore"): [
+        _subclass_feature("College of Lore", "Bard", 3, "subclass_flavor")
+    ],
+    (CharacterClass.DRUID, "land"): [
+        _subclass_feature("Circle of the Land", "Druid", 3, "subclass_flavor")
+    ],
+    (CharacterClass.MONK, "open_hand"): [
+        _subclass_feature("Way of the Open Hand", "Monk", 3, "subclass_flavor")
+    ],
+    (CharacterClass.PALADIN, "devotion"): [
+        _subclass_feature("Oath of Devotion", "Paladin", 3, "subclass_flavor")
+    ],
+    (CharacterClass.ROGUE, "thief"): [
+        _subclass_feature("Thief", "Rogue", 3, "subclass_flavor")
+    ],
+    (CharacterClass.WIZARD, "evoker"): [
+        _subclass_feature("School of Evocation", "Wizard", 3, "subclass_flavor")
+    ],
+    (CharacterClass.ARTIFICER, "alchemist"): [
+        _subclass_feature("Alchemist", "Artificer", 3, "subclass_flavor")
+    ],
+}
+
+_SUBCLASS_ALIASES: dict[tuple[CharacterClass, str], tuple[str, ...]] = {
+    (CharacterClass.FIGHTER, "champion"): ("чемпион", "champion"),
+    (CharacterClass.CLERIC, "life"): ("жизни", "life"),
+    (CharacterClass.RANGER, "hunter"): ("охотник", "hunter", "следопыт"),
+    (CharacterClass.SORCERER, "draconic"): ("дракон", "draconic"),
+    (CharacterClass.WARLOCK, "fiend"): ("изверг", "fiend", "исчадие", "демон"),
+    (CharacterClass.BARBARIAN, "berserker"): ("берсерк", "berserker"),
+    (CharacterClass.BARD, "lore"): ("мудрость", "lore"),
+    (CharacterClass.DRUID, "land"): ("земли", "land"),
+    (CharacterClass.MONK, "open_hand"): ("открытой ладони", "open hand"),
+    (CharacterClass.PALADIN, "devotion"): ("преданност", "devotion"),
+    (CharacterClass.ROGUE, "thief"): ("вор", "thief"),
+    (CharacterClass.WIZARD, "evoker"): ("разрушен", "evoker", "исступлен"),
+    (CharacterClass.ARTIFICER, "alchemist"): ("алхимик", "alchemist"),
+}
+
+
+def resolve_subclass_key(char_class: CharacterClass, text: str | None) -> str | None:
+    """Resolve free-form sheet subclass text to a normalized key, if known."""
+    normalized = str(text or "").strip().casefold()
+    if not normalized:
+        return None
+    for (cls, key), aliases in _SUBCLASS_ALIASES.items():
+        if cls is not char_class:
+            continue
+        if normalized == key or any(alias in normalized for alias in aliases):
+            return key
+    return None
+
+
 # Keep the derived hit-die lookup in sync with all catalogued classes.
 for _class, _die in CLASS_HIT_DIE.items():
     _HIT_DIE_MAX.setdefault(_class, int(_die.split("d", 1)[1]))

@@ -18,7 +18,9 @@ from .classes import (
     CLASS_HIT_DIE,
     CLASS_SAVING_THROWS,
     CLASS_SKILL_CHOICES,
+    SUBCLASS_FEATURES,
     ClassSkillConfig,
+    resolve_subclass_key,
 )
 from .creation import create_character
 from .enums import Ability, CharacterClass, Race, Size, Skill, SKILL_ABILITY
@@ -75,6 +77,8 @@ __all__ = [
     "CLASS_SAVING_THROWS",
     "CLASS_FEATURES",
     "CLASS_SKILL_CHOICES",
+    "SUBCLASS_FEATURES",
+    "resolve_subclass_key",
     # Progression tables
     "XP_THRESHOLDS",
     "PROFICIENCY_BONUS_BY_LEVEL",

@@ -30,6 +30,7 @@ from engine.combat import (
     advance_turn,
     apply_damage,
     end_rage,
+    resolve_attack,
     resolve_attack_with_rolls,
     resolve_spell,
     sneak_attack_applies,
@@ -994,6 +995,171 @@ class ExhaustionTests(unittest.TestCase):
             main_module.characters, "get_game_state", return_value={"exhaustion": 3}
         ):
             self.assertTrue(main_module._pending_check_disadvantage(active, "save:dex"))
+
+
+class SubclassTests(unittest.TestCase):
+    def _with_subclass(self, combatant, char_class, key):
+        from engine.character.classes import SUBCLASS_FEATURES
+
+        combatant.character.char_class = char_class
+        combatant.character.subclass = key
+        combatant.character.features.extend(
+            f.model_copy(deep=True)
+            for f in SUBCLASS_FEATURES.get((char_class, key), [])
+        )
+        return combatant
+
+    def test_resolve_subclass_key_from_russian_sheet_text(self):
+        from engine.character.classes import resolve_subclass_key
+
+        self.assertEqual(
+            resolve_subclass_key(CharacterClass.FIGHTER, "Чемпион"), "champion"
+        )
+        self.assertEqual(
+            resolve_subclass_key(CharacterClass.CLERIC, "Жрец жизни"), "life"
+        )
+        self.assertEqual(
+            resolve_subclass_key(CharacterClass.SORCERER, "Драконья кровь"), "draconic"
+        )
+        self.assertIsNone(resolve_subclass_key(CharacterClass.FIGHTER, "Нечто иное"))
+        self.assertIsNone(resolve_subclass_key(CharacterClass.FIGHTER, ""))
+
+    def test_creation_applies_draconic_resilience(self):
+        from engine.character.creation import create_character
+
+        scores = AbilityScores(STR=10, DEX=14, CON=12, INT=15, WIS=10, CHA=16)
+        plain = create_character("A", Race.HUMAN, CharacterClass.SORCERER, scores)
+        draconic = create_character(
+            "B", Race.HUMAN, CharacterClass.SORCERER, scores, subclass="Драконья кровь"
+        )
+        self.assertEqual(draconic.subclass, "draconic")
+        self.assertEqual(draconic.ac, plain.ac + 1)
+        self.assertEqual(draconic.max_hp, plain.max_hp + 1)
+
+    def test_champion_improved_critical_on_19(self):
+        fighter, weapon = make_combatant("Fighter", CharacterClass.FIGHTER, level=3)
+        fighter.side = CombatSide.PLAYER
+        self._with_subclass(fighter, CharacterClass.FIGHTER, "champion")
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        result = resolve_attack_with_rolls(
+            fighter, goblin, weapon, [19], damage_roll_total=10
+        )
+        self.assertTrue(result.critical)
+        self.assertTrue(result.hit)
+
+    def test_life_cleric_disciple_of_life_healing_bonus(self):
+        cleric, _ = make_combatant("Cleric", CharacterClass.CLERIC, level=3)
+        cleric.side = CombatSide.PLAYER
+        self._with_subclass(cleric, CharacterClass.CLERIC, "life")
+        cleric.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.WIS,
+            spells_known=["Cure Wounds"],
+            spell_slots_max={1: 2},
+            spell_slots_remaining={1: 2},
+        )
+        target, _ = make_combatant("Ally", CharacterClass.FIGHTER)
+        target.side = CombatSide.PLAYER
+        target.character.hp = 5
+        state = CombatState(combatants=[cleric, target], current_turn_index=0)
+        with patch(
+            "engine.combat.roll", return_value=SimpleNamespace(total=4)
+        ):
+            result = resolve_spell(
+                cleric, SPELL_CATALOG["Cure Wounds"], target, slot_level=1, state=state
+            )
+        self.assertEqual(result.healing, 7)  # rolled 4 + (2 + spell level 1)
+        self.assertEqual(target.character.hp, 12)
+
+    def test_colossus_slayer_auto_and_physical_once_per_turn(self):
+        ranger, weapon = make_combatant("Ranger", CharacterClass.RANGER, level=3)
+        ranger.side = CombatSide.PLAYER
+        self._with_subclass(ranger, CharacterClass.RANGER, "hunter")
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        goblin.character.hp = 15
+        state = start_combat([ranger, goblin])
+        crit = SimpleNamespace(total=20, rolls=[20], outcome=None)
+        from engine.dice import RollOutcome
+
+        crit.outcome = RollOutcome.CRITICAL_SUCCESS
+        with patch("engine.combat.roll_check", return_value=crit):
+            first = resolve_attack(ranger, goblin, weapon, state=state)
+            second = resolve_attack(ranger, goblin, weapon, state=state)
+        self.assertTrue(first.colossus_slayer_applied)
+        self.assertFalse(second.colossus_slayer_applied)
+
+    def test_colossus_slayer_physical_combined_roll(self):
+        ranger, weapon = make_combatant("Ranger", CharacterClass.RANGER, level=3)
+        ranger.side = CombatSide.PLAYER
+        self._with_subclass(ranger, CharacterClass.RANGER, "hunter")
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        goblin.character.hp = 15
+        result = resolve_attack_with_rolls(
+            ranger, goblin, weapon, [15],
+            damage_roll_total=9, include_colossus_slayer=True,
+        )
+        self.assertTrue(result.colossus_slayer_applied)
+        self.assertTrue(ranger.action_budget.colossus_slayer_used)
+
+    def test_dark_ones_blessing_temp_hp_on_kill(self):
+        warlock, weapon = make_combatant("Warlock", CharacterClass.WARLOCK, level=5)
+        warlock.side = CombatSide.PLAYER
+        warlock.character.ability_scores.CHA = 14
+        self._with_subclass(warlock, CharacterClass.WARLOCK, "fiend")
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        goblin.character.hp = 3
+        # Default warlock weapon dice range varies; use a plain longsword roll
+        # within 1d8+colossus-free range via the returned weapon's own dice:
+        from engine.dice import parse_dice
+
+        count, sides, modifier = parse_dice(weapon.damage_dice)
+        total = min(count * sides + modifier, 4) if sides >= 4 else count * sides + modifier
+        result = resolve_attack_with_rolls(
+            warlock, goblin, weapon, [15], damage_roll_total=max(total, count + modifier)
+        )
+        self.assertTrue(result.hit)
+        self.assertEqual(goblin.character.hp, 0)
+        self.assertEqual(warlock.character.temporary_hp, 7)  # CHA +2 + level 5
+
+    def test_vk_builder_resolves_subclass_and_draconic_ac(self):
+        def build(char_class, subclass_text, level="1"):
+            member = {
+                "id": 7,
+                "user_id": 42,
+                "name": "Герой",
+                "data": {
+                    "race": "human",
+                    "class": char_class,
+                    "subclass": subclass_text,
+                    "level": level,
+                    "strength": "10",
+                    "dexterity": "14",
+                    "constitution": "12",
+                    "intelligence": "15",
+                    "wisdom": "10",
+                    "charisma": "16",
+                    "hp": "20",
+                    "max_hp": "20",
+                    "armor_class": "15",
+                },
+            }
+            with patch.object(
+                vk_combat.characters, "get_game_state",
+                return_value={"current_hp": 20, "max_hp": 20},
+            ), patch.object(vk_combat.characters, "update_character_data"):
+                character, _, _, _ = vk_combat._build_player_character(member)
+            return character
+
+        champion = build("fighter", "Чемпион", "3")
+        self.assertEqual(champion.subclass, "champion")
+        self.assertIn("Improved Critical", [f.name for f in champion.features])
+
+        draconic = build("sorcerer", "Драконья кровь", "1")
+        self.assertEqual(draconic.subclass, "draconic")
+        self.assertEqual(draconic.ac, 16)
 
 
 if __name__ == "__main__":

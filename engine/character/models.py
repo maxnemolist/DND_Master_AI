@@ -28,6 +28,9 @@ class Character(BaseModel):
     concept: str = Field(default="", max_length=200)
     race: Race
     char_class: CharacterClass
+    subclass: str | None = None
+    """Normalized subclass key (see SUBCLASS_FEATURES), resolved from the
+    character sheet's subclass text at build/import time."""
     level: int = Field(default=1, ge=1, le=20)
     xp: int = Field(default=0, ge=0)
     initiative_bonus: int | None = Field(default=None, ge=-20, le=20)

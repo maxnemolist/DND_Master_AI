@@ -123,6 +123,8 @@ class ActionBudget(BaseModel):
     """Set by EQUIP free action (once per turn). Prevents a second swap."""
     sneak_attack_used: bool = False
     """Sneak Attack is once per turn; reset at the rogue's turn start."""
+    colossus_slayer_used: bool = False
+    """Colossus Slayer is once per turn; reset at the ranger's turn start."""
 
     def reset_for_new_turn(self, base_speed_feet: int) -> None:
         """Refill Move/Action/Bonus pools. Reaction persists across turns."""
@@ -132,6 +134,7 @@ class ActionBudget(BaseModel):
         self.disengaged_this_turn = False
         self.weapon_swapped_this_turn = False
         self.sneak_attack_used = False
+        self.colossus_slayer_used = False
 
 
 class PhaseTransitionEvent(BaseModel):
@@ -301,6 +304,9 @@ class AttackResult(BaseModel):
     path, where weapon and sneak dice arrive as one combined total)."""
     rage_damage: int = 0
     """Flat Rage bonus damage included in this hit (0 when not raging)."""
+    colossus_slayer_applied: bool = False
+    colossus_damage: int = 0
+    """Extra Colossus Slayer damage (auto-rolled path only; 0 in physical)."""
 
 
 class SpellCastResult(BaseModel):
@@ -1062,6 +1068,42 @@ def sneak_attack_applies(
     )
 
 
+def _crit_threshold(attacker: "Combatant") -> int:
+    """D20 result that crits: 19 with Improved Critical (Champion), else 20."""
+    effect = _feature_effect(attacker.character, "improved_critical")
+    if effect is not None:
+        try:
+            return min(20, int(effect.value))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 20
+    return 20
+
+
+def colossus_slayer_applies(attacker: "Combatant", defender: "Combatant") -> bool:
+    """Whether a hit would trigger Colossus Slayer (damaged target, 1/turn)."""
+    if not has_feature(attacker.character, "Colossus Slayer"):
+        return False
+    if attacker.action_budget.colossus_slayer_used:
+        return False
+    return 0 < defender.character.hp < effective_max_hp(defender)
+
+
+def _apply_dark_ones_blessing(
+    attacker: "Combatant", defender: "Combatant", defender_hp_before: int
+) -> None:
+    """Fiend warlock: temp HP when reducing a hostile creature to 0 HP."""
+    if defender.side == attacker.side or defender_hp_before <= 0:
+        return
+    if defender.character.hp > 0:
+        return
+    if not has_feature(attacker.character, "Dark One's Blessing"):
+        return
+    cha_mod = compute_modifier(attacker.character.ability_scores.get(Ability.CHA))
+    amount = max(0, cha_mod) + int(attacker.character.level)
+    if amount > 0:
+        grant_temporary_hp(attacker, amount)
+
+
 def rage_damage_bonus(character: Character) -> int:
     """Rage damage bonus by barbarian level (2024): +2, +3 at 9th, +4 at 16th."""
     level = int(character.level)
@@ -1239,6 +1281,10 @@ def resolve_attack(
         consume_bardic_inspiration(attacker.conditions)
         attack_total_value += bardic_die
 
+    if raw_roll >= _crit_threshold(attacker):
+        critical = True
+        outcome = RollOutcome.CRITICAL_SUCCESS
+
     # Determine hit (nat 1 always misses; nat 20 always hits; otherwise vs AC)
     if raw_roll == 1:
         hit = False
@@ -1261,6 +1307,9 @@ def resolve_attack(
     sneak_damage = 0
     sneak_applied = False
     rage_damage = 0
+    colossus_damage = 0
+    colossus_applied = False
+    defender_hp_before = defender.character.hp
     if hit:
         damage_dice = weapon.damage_dice
         if critical:
@@ -1272,6 +1321,11 @@ def resolve_attack(
             attacker.action_budget.sneak_attack_used = True
             sneak_damage = roll(sneak_attack_dice(attacker.character, critical)).total
             damage += sneak_damage
+        if colossus_slayer_applies(attacker, defender):
+            colossus_applied = True
+            attacker.action_budget.colossus_slayer_used = True
+            colossus_damage = roll("2d8" if critical else "1d8").total
+            damage += colossus_damage
         if attacker.raging and not _is_ranged(weapon):
             rage_damage = rage_damage_bonus(attacker.character)
             damage += rage_damage
@@ -1284,6 +1338,7 @@ def resolve_attack(
             raging=defender.raging,
         )
         apply_damage(defender, damage, state=state, critical=critical)
+        _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
 
     _queue_ready_triggers(state, "attack", attacker, defender)
     return AttackResult(
@@ -1303,6 +1358,8 @@ def resolve_attack(
         sneak_attack_applied=sneak_applied,
         sneak_attack_damage=sneak_damage,
         rage_damage=rage_damage,
+        colossus_slayer_applied=colossus_applied,
+        colossus_damage=colossus_damage,
     )
 
 
@@ -1363,6 +1420,7 @@ def resolve_attack_with_rolls(
     location=None,
     include_sneak_attack: bool = False,
     bardic_roll_total: int | None = None,
+    include_colossus_slayer: bool = False,
 ) -> AttackResult:
     """Resolve a weapon attack from physical dice results supplied by a player.
 
@@ -1455,8 +1513,8 @@ def resolve_attack_with_rolls(
     else:
         outcome = RollOutcome.SUCCESS
 
-    hit = raw_roll != 1 and (raw_roll == 20 or margin >= 0)
-    critical = raw_roll == 20
+    hit = raw_roll != 1 and (raw_roll >= _crit_threshold(attacker) or margin >= 0)
+    critical = raw_roll >= _crit_threshold(attacker)
 
     if hit and _crit_eligible_helpless(defender) and _in_melee_range(attacker, defender):
         critical = True
@@ -1465,6 +1523,8 @@ def resolve_attack_with_rolls(
     damage = 0
     sneak_applied = False
     rage_damage = 0
+    colossus_applied = False
+    defender_hp_before = defender.character.hp
     if hit and attacker.raging and not _is_ranged(weapon):
         attacker.rage_attacked_this_turn = True
     if hit and damage_roll_total is not None:
@@ -1484,6 +1544,15 @@ def resolve_attack_with_rolls(
             minimum += s_count + s_modifier
             maximum += s_count * s_sides + s_modifier
             display_expr = f"{damage_expr}+{sneak_expr}"
+        if include_colossus_slayer:
+            if not colossus_slayer_applies(attacker, defender):
+                raise ValueError("Colossus Slayer is not available for this attack.")
+            colossus_applied = True
+            colossus_expr = "2d8" if critical else "1d8"
+            c_count, c_sides, c_modifier = parse_dice(colossus_expr)
+            minimum += c_count + c_modifier
+            maximum += c_count * c_sides + c_modifier
+            display_expr = f"{display_expr}+{colossus_expr}"
         if damage_roll_total < minimum or damage_roll_total > maximum:
             raise ValueError(
                 f"Damage total must be between {minimum} and {maximum} "
@@ -1491,6 +1560,8 @@ def resolve_attack_with_rolls(
             )
         if sneak_applied:
             attacker.action_budget.sneak_attack_used = True
+        if colossus_applied:
+            attacker.action_budget.colossus_slayer_used = True
         if attacker.raging and not _is_ranged(weapon):
             rage_damage = rage_damage_bonus(attacker.character)
         damage = max(
@@ -1505,6 +1576,7 @@ def resolve_attack_with_rolls(
                 raging=defender.raging,
             )
             apply_damage(defender, damage, state=state, critical=critical)
+            _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
 
     _queue_ready_triggers(state, "attack", attacker, defender)
     return AttackResult(
@@ -1523,6 +1595,7 @@ def resolve_attack_with_rolls(
         bardic_die=bardic_die,
         sneak_attack_applied=sneak_applied,
         rage_damage=rage_damage,
+        colossus_slayer_applied=colossus_applied,
     )
 
 
@@ -1821,6 +1894,9 @@ def resolve_spell(
     if spell.healing_dice is not None:
         heal_result = roll(spell.healing_dice)
         healing = heal_result.total
+        # Disciple of Life (Life Cleric): +2 + spell level on healing spells.
+        if healing > 0 and has_feature(caster.character, "Disciple of Life"):
+            healing += 2 + int(spell.level)
 
         heal_target = target if target is not None else caster
         apply_healing(heal_target, healing)

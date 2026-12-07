@@ -1,7 +1,7 @@
 """Character creation for the character system."""
 
 from .abilities import compute_modifier
-from .classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING_THROWS
+from .classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING_THROWS, SUBCLASS_FEATURES, resolve_subclass_key
 from .enums import Ability, CharacterClass, Race, Skill
 from .models import AbilityScores, Character
 from .progression import compute_max_hp, compute_proficiency_bonus
@@ -15,6 +15,7 @@ def create_character(
     ability_scores: AbilityScores,
     skill_proficiencies: list[Skill] | None = None,
     concept: str = "",
+    subclass: str | None = None,
 ) -> Character:
     """Create a new level-1 character with derived stats, features, and skills.
 
@@ -28,20 +29,32 @@ def create_character(
     max_hp = compute_max_hp(char_class, 1, con_mod)
 
     racial_features = RACIAL_FEATURES[race]
-    class_features = CLASS_FEATURES[char_class]
+    class_features = [
+        f for f in CLASS_FEATURES[char_class] if f.level_requirement <= 1
+    ]
     features = list(racial_features) + list(class_features)
+    subclass_key = resolve_subclass_key(char_class, subclass) if subclass else None
+    if subclass_key:
+        features += [
+            f
+            for f in SUBCLASS_FEATURES.get((char_class, subclass_key), [])
+            if f.level_requirement <= 1
+        ]
+    if subclass_key == "draconic":
+        max_hp += 1
 
     return Character(
         name=name,
         concept=concept,
         race=race,
         char_class=char_class,
+        subclass=subclass_key,
         level=1,
         xp=0,
         ability_scores=ability_scores,
         hp=max_hp,
         max_hp=max_hp,
-        ac=10 + dex_mod,
+        ac=10 + dex_mod + (1 if subclass_key == "draconic" else 0),
         speed=RACIAL_SPEED[race],
         proficiency_bonus=compute_proficiency_bonus(1),
         saving_throw_proficiencies=CLASS_SAVING_THROWS[char_class],

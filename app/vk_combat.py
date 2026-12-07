@@ -27,7 +27,7 @@ from engine.character import (
     RACIAL_SPEED,
     RACIAL_FEATURES,
 )
-from engine.character.classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING_THROWS
+from engine.character.classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING_THROWS, SUBCLASS_FEATURES, resolve_subclass_key
 from engine.character.features import has_feature
 from engine.combat import (
     CombatEndReason,
@@ -46,6 +46,7 @@ from engine.combat import (
     disengage,
     apply_damage,
     calculate_effective_damage,
+    colossus_slayer_applies,
     effective_max_hp,
     get_current_combatant,
     move_combatant_to_zone,
@@ -678,6 +679,14 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         hit_die=CLASS_HIT_DIE[char_class],
         size=RACIAL_SIZE[race],
     )
+    subclass_key = resolve_subclass_key(char_class, str(data.get("subclass") or ""))
+    if subclass_key:
+        char.subclass = subclass_key
+        for feature in SUBCLASS_FEATURES.get((char_class, subclass_key), []):
+            if feature.level_requirement <= level:
+                char.features.append(feature.model_copy(deep=True))
+        if subclass_key == "draconic":
+            char.ac += 1
 
     inventory = create_inventory()
     equipment_text = str(
@@ -1754,6 +1763,9 @@ def _damage_pending_after_hit(
         location=getattr(session, "current_location", None),
     ):
         sneak_expr = sneak_attack_dice(attacker.character, result.critical)
+    colossus_expr = None
+    if colossus_slayer_applies(attacker, defender):
+        colossus_expr = "2d8" if result.critical else "1d8"
     _set_pending(
         peer_id, user_id, "damage",
         {
@@ -1764,11 +1776,15 @@ def _damage_pending_after_hit(
             "damage_expr": damage_expr,
             "sneak_damage_expr": sneak_expr,
             "include_sneak_attack": sneak_expr is not None,
+            "colossus_damage_expr": colossus_expr,
+            "include_colossus_slayer": colossus_expr is not None,
         },
         campaign_id=str(session.campaign.id),
         combat_id=str(state.combat_id),
     )
     sneak_hint = f" + Sneak Attack {sneak_expr}" if sneak_expr else ""
+    if colossus_expr:
+        sneak_hint += f" + Colossus Slayer {colossus_expr}"
     bardic_hint = f" (с Bardic Inspiration: {result.attack_total})" if result.bardic_die else ""
     return (
         f"🎯 Попадание по {defender.name}! "
@@ -2057,13 +2073,15 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     if defender is None or weapon is None:
         _clear_pending(peer_id)
         raise ValueError("Цель или оружие больше недоступны. Начни атаку заново.")
+    _damage_exprs = [str(payload.get("damage_expr") or "")]
     if payload.get("sneak_damage_expr"):
-        _validate_combined_damage_total(
-            int(total),
-            [str(payload.get("damage_expr") or ""), str(payload["sneak_damage_expr"])],
-        )
+        _damage_exprs.append(str(payload["sneak_damage_expr"]))
+    if payload.get("colossus_damage_expr"):
+        _damage_exprs.append(str(payload["colossus_damage_expr"]))
+    if len(_damage_exprs) > 1:
+        _validate_combined_damage_total(int(total), _damage_exprs)
     else:
-        _validate_physical_damage_total(int(total), str(payload.get("damage_expr") or ""))
+        _validate_physical_damage_total(int(total), _damage_exprs[0])
     result = resolve_attack_with_rolls(
         attacker,
         defender,
@@ -2073,11 +2091,14 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         state=state,
         location=getattr(session, "current_location", None),
         include_sneak_attack=bool(payload.get("include_sneak_attack")),
+        include_colossus_slayer=bool(payload.get("include_colossus_slayer")),
     )
     consume_action(attacker)
     notes = ""
     if result.sneak_attack_applied:
         notes += " (Sneak Attack)"
+    if result.colossus_slayer_applied:
+        notes += " (Colossus Slayer)"
     if result.rage_damage:
         notes += f" (+{result.rage_damage} ярость)"
     record_combat_event(
