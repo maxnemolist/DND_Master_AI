@@ -35,7 +35,7 @@ def narrate_phase_transition(
     event: PhaseTransitionEvent,
     boss: Combatant,
     state: CombatState,
-    language: str = "fr",
+    language: str = "ru",
 ) -> str:
     """Generate a short cinematic narration for a boss phase transition.
 

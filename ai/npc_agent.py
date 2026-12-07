@@ -65,7 +65,7 @@ class NPCAgent:
         npc: NPC,
         player_input: str,
         context_prompt: str,
-        language: str = "fr",
+        language: str = "ru",
     ) -> NPCResponse:
         """Generate an in-character response from an NPC.
 

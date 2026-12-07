@@ -162,6 +162,7 @@ def campaign_to_db(campaign: Campaign) -> CampaignRow:
         current_location=campaign.current_location,
         interaction_count=campaign.interaction_count,
         combat_state_json=campaign.combat_state_json,
+        combat_state_version=int(getattr(campaign, "combat_state_version", 0) or 0),
         status=campaign.status,
     )
 
@@ -176,6 +177,7 @@ def campaign_from_db(row: CampaignRow) -> Campaign:
         current_location=row.current_location,
         interaction_count=row.interaction_count,
         combat_state_json=row.combat_state_json,
+        combat_state_version=int(getattr(row, "combat_state_version", 0) or 0),
         status=getattr(row, "status", "active") or "active",
     )
 

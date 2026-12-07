@@ -56,7 +56,7 @@ class WorldGenerator:
         campaign_context: str,
         location_type: str,
         location_name: str | None = None,
-        language: str = "fr",
+        language: str = "ru",
         location_hints: list[str] | None = None,
         atmosphere: str | None = None,
         beat_context: str | None = None,

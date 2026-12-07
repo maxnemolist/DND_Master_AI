@@ -69,7 +69,7 @@ class Interpreter:
         player_text: str,
         actor_name: str,
         scene_context: SceneContext,
-        language: str = "fr",
+        language: str = "ru",
     ) -> InterpretedAction:
         """Classify player text as a structured action.
 
@@ -200,7 +200,7 @@ class Interpreter:
         self,
         raw_reference: str,
         candidates: list[tuple[str, list[str]]],
-        language: str = "fr",
+        language: str = "ru",
     ) -> str | None:
         """Ask the 4B model which candidate the player meant.
 

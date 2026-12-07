@@ -176,14 +176,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 
 <section id="tab-ai" class="panel active">
 <h2>Провайдер и модель</h2>
-<p class="muted">Выбранная модель применяется ко всем игровым ролям RealmAI при следующем запросе. Перезапуск VK-бота не требуется.</p>
+<p class="muted">Выбранная модель применяется ко всем игровым ролям RealmAI при следующем запросе. Перезапуск VK-бота не требуется. Модель выбирается из списка провайдера (список загружается автоматически); если нужной модели нет в каталоге — выбери «Свой ID модели…» и укажи ID вручную.</p>
 <div class="grid">
 <div class="field"><label for="provider">Провайдер</label><select id="provider"><option value="ollama">Ollama — локально</option><option value="vega">ВЕГА API</option><option value="openai_compatible">Другой OpenAI-совместимый API</option></select></div>
-<div class="field"><label for="model">Модель (ID API)</label><input id="model" list="model-list" placeholder="Например, baidu/ernie-5.5-flash-preview:free"><datalist id="model-list"></datalist></div>
+<div class="field"><label for="model">Модель</label><select id="model"><option value="">Загружаю список моделей…</option></select><input id="model-filter" type="search" placeholder="Фильтр моделей: например, qwen или ernie" autocomplete="off"><input id="model-custom" style="display:none" placeholder="ID модели вручную" autocomplete="off"><div id="model-hint" class="muted small"></div></div>
 <div class="field"><label for="base-url">Адрес API</label><input id="base-url" placeholder="http://localhost:11434"></div>
 <div class="field"><label for="api-key">API-ключ</label><input id="api-key" type="password" autocomplete="new-password" placeholder="Оставь пустым, чтобы не менять сохранённый ключ"><div id="key-state" class="muted small"></div></div>
 </div>
-<div class="row"><button class="btn" id="load-models">Получить список моделей</button><button class="btn primary" id="save-ai">Сохранить настройки</button><button class="btn" id="test-ai">Проверить модель</button></div>
+<div class="row"><button class="btn" id="load-models">Обновить список моделей</button><button class="btn primary" id="save-ai">Сохранить настройки</button><button class="btn" id="test-ai">Проверить модель</button></div>
 <div id="ai-status" class="notice">Настройки загружаются…</div>
 <div id="provider-health" class="muted small"></div>
 <div class="notice small">Ключ API сохраняется только в локальном .env с ограниченными правами доступа. Он не передаётся обратно в браузер и не попадает в Git.</div>
@@ -251,28 +251,80 @@ document.querySelectorAll('nav button').forEach(button => button.addEventListene
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='tab-'+button.dataset.tab));
 }));
 function defaultBase(provider){return provider==='vega'?'https://api.vega.chat/api/v1':provider==='ollama'?'http://localhost:11434':'';}
-$('provider').addEventListener('change', () => { const p=$('provider').value; $('base-url').value=defaultBase(p); $('model').value=p==='ollama'?'qwen3.5:4b':p==='vega'?'baidu/ernie-5.5-flash-preview:free':''; $('model-list').innerHTML=''; });
+let availableModels=[]; let modelsLoaded=false; let modelLoadSeq=0;
+const CUSTOM_MODEL='__custom__';
+function preferredModel(provider){return provider==='ollama'?'qwen3.5:4b':provider==='vega'?'baidu/ernie-5.5-flash-preview:free':'';}
+function currentModel(){
+  return $('model').value===CUSTOM_MODEL ? $('model-custom').value.trim() : ($('model').value||'');
+}
+function setCustomModelVisible(visible){ $('model-custom').style.display=visible?'':'none'; if(visible)$('model-custom').focus(); }
+function renderModelOptions(wanted){
+  const sel=$('model');
+  if(!modelsLoaded){
+    sel.innerHTML=''; const o=document.createElement('option'); o.value=wanted||''; o.textContent=wanted||'Загружаю список моделей…'; sel.appendChild(o);
+    setCustomModelVisible(false); $('model-hint').textContent=''; return;
+  }
+  const filter=($('model-filter').value||'').trim().toLowerCase();
+  const filtered=availableModels.filter(m=>!filter||m.id.toLowerCase().includes(filter)||(m.label||'').toLowerCase().includes(filter));
+  sel.innerHTML='';
+  if(wanted && wanted!==CUSTOM_MODEL && availableModels.length && !availableModels.some(m=>m.id===wanted)){
+    const o=document.createElement('option'); o.value=wanted; o.textContent=wanted+' (текущая)'; sel.appendChild(o);
+  }
+  filtered.forEach(m=>{const o=document.createElement('option'); o.value=m.id; o.textContent=(m.label&&m.label!==m.id)?m.label+' — '+m.id:m.id; sel.appendChild(o);});
+  const custom=document.createElement('option'); custom.value=CUSTOM_MODEL; custom.textContent='Свой ID модели…'; sel.appendChild(custom);
+  const values=[...sel.options].map(o=>o.value);
+  if(wanted && values.includes(wanted)) sel.value=wanted;
+  else if(wanted===CUSTOM_MODEL || !availableModels.length) sel.value=CUSTOM_MODEL;
+  else if(filtered.length) sel.value=filtered[0].id;
+  setCustomModelVisible(sel.value===CUSTOM_MODEL);
+  $('model-hint').textContent=availableModels.length?('Моделей: '+availableModels.length+(filter?' · показано: '+filtered.length+' · сохранённая модель может быть скрыта фильтром':'')):'Список пуст — укажи ID модели вручную.';
+}
+async function loadModelList(wanted){
+  const seq=++modelLoadSeq;
+  const provider=$('provider').value;
+  const selected=wanted!==undefined?wanted:currentModel();
+  modelsLoaded=false; renderModelOptions(selected);
+  $('load-models').disabled=true;
+  try{
+    const r=await api('/api/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:provider,base_url:$('base-url').value,api_key:$('api-key').value})});
+    if(seq!==modelLoadSeq)return;
+    availableModels=r.models||[]; modelsLoaded=true;
+    let chosen=selected;
+    if(!chosen) chosen=availableModels.some(m=>m.id===preferredModel(provider))?preferredModel(provider):'';
+    renderModelOptions(chosen);
+    status('ai-status','Получено моделей: '+availableModels.length+(r.note?' · '+r.note:''),'ok');
+  }catch(e){
+    if(seq!==modelLoadSeq)return;
+    availableModels=[]; modelsLoaded=true;
+    if(selected && selected!==CUSTOM_MODEL)$('model-custom').value=selected;
+    renderModelOptions(CUSTOM_MODEL);
+    status('ai-status',e.message+' Можно указать ID модели вручную.','error');
+  }finally{
+    if(seq===modelLoadSeq)$('load-models').disabled=false;
+  }
+}
+$('model').addEventListener('change',()=>setCustomModelVisible($('model').value===CUSTOM_MODEL));
+$('model-filter').addEventListener('input',()=>renderModelOptions(currentModel()));
+$('provider').addEventListener('change',async () => {
+  const p=$('provider').value; $('base-url').value=defaultBase(p);
+  availableModels=[]; modelsLoaded=false; $('model-filter').value=''; $('model-custom').value='';
+  await loadModelList(preferredModel(p));
+});
 async function loadConfig(){
   try{
-    const c=await api('/api/config'); $('provider').value=c.provider; $('model').value=c.model; $('base-url').value=c.base_url;
+    const c=await api('/api/config'); $('provider').value=c.provider; $('base-url').value=c.base_url; $('model-custom').value=c.model||'';
     $('key-state').textContent=c.has_api_key?'Ключ уже сохранён на сервере.':'Для этого провайдера ключ пока не сохранён.';
     status('ai-status','Текущая конфигурация: '+c.provider+' · '+c.model,'ok');
+    await loadModelList(c.model);
     try{const h=await api('/api/health');$('provider-health').textContent='Здоровье провайдера: '+(h.reachable?'доступно':'недоступно')+' ('+h.detail+') · campaign.db: '+(h.campaign_db?'есть':'нет')+' · realmai.db: '+(h.realmai_db?'есть':'нет');}catch(e){}
   }catch(e){status('ai-status',e.message,'error');}
 }
-$('load-models').onclick=async()=>{
-  status('ai-status','Запрашиваю список моделей выбранного провайдера…');
-  try{
-    const r=await api('/api/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:$('provider').value,base_url:$('base-url').value,api_key:$('api-key').value})});
-    $('model-list').innerHTML='';
-    r.models.forEach(m=>{const o=document.createElement('option');o.value=m.id;o.label=m.label||m.id;$('model-list').appendChild(o);});
-    if(r.models.length && !$('model').value)$('model').value=r.models[0].id;
-    status('ai-status','Получено моделей: '+r.models.length+(r.note?' · '+r.note:''),'ok');
-  }catch(e){status('ai-status',e.message,'error');}
-};
+$('load-models').onclick=()=>loadModelList(currentModel());
 $('save-ai').onclick=async()=>{
+  const model=currentModel();
+  if(!model){status('ai-status','Выбери модель из списка или укажи ID вручную.','error');return;}
   status('ai-status','Сохраняю настройки…');
-  try{const r=await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:$('provider').value,model:$('model').value,base_url:$('base-url').value,api_key:$('api-key').value})});$('api-key').value='';$('key-state').textContent=r.has_api_key?'Ключ сохранён.':'Ключ не задан.';status('ai-status','Настройки сохранены. Новые запросы бота используют выбранного провайдера.','ok');}
+  try{const r=await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:$('provider').value,model:model,base_url:$('base-url').value,api_key:$('api-key').value})});$('api-key').value='';$('key-state').textContent=r.has_api_key?'Ключ сохранён.':'Ключ не задан.';status('ai-status','Настройки сохранены: '+r.provider+' · '+r.model+'. Новые запросы бота используют выбранного провайдера.','ok');}
   catch(e){status('ai-status',e.message,'error');}
 };
 $('test-ai').onclick=async()=>{
@@ -2486,8 +2538,8 @@ def import_dice20_character(character_id: int, payload: object) -> dict[str, Any
             state["current_hp"] = normalized["current_hp"]
         if normalized["max_hp"] is not None:
             state["max_hp"] = normalized["max_hp"]
-        state["temp_hp"] = normalized["temp_hp"]
         state["temporary_hp"] = normalized["temp_hp"]
+        state.pop("temp_hp", None)
         state["gold"] = normalized["currency"]["gold"]
         state["currency"] = normalized["currency"]
         state["resources"] = normalized["resources"]
@@ -2519,8 +2571,8 @@ def import_dice20_character(character_id: int, payload: object) -> dict[str, Any
                     _overlay["current_hp"] = normalized["current_hp"]
                 if normalized["max_hp"] is not None:
                     _overlay["max_hp"] = normalized["max_hp"]
-                _overlay["temp_hp"] = normalized["temp_hp"]
                 _overlay["temporary_hp"] = normalized["temp_hp"]
+                _overlay.pop("temp_hp", None)
                 _overlay["gold"] = normalized["currency"]["gold"]
                 _overlay["currency"] = normalized["currency"]
                 _overlay["resources"] = normalized["resources"]

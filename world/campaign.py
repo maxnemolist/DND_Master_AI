@@ -19,4 +19,5 @@ class Campaign(BaseModel):
     current_location: str | None = None
     interaction_count: int = 0
     combat_state_json: str | None = None
+    combat_state_version: int = 0
     status: str = "active"

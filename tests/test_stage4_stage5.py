@@ -542,7 +542,7 @@ class SchemaAuditTests(_DbTestCase):
         self.assertIn("ix_character_inventory_character", indexes)
 
         report = characters.audit_character_db(self.db_path)
-        self.assertEqual(report["schema_version"], "1")
+        self.assertEqual(report["schema_version"], str(characters.SCHEMA_VERSION))
         self.assertEqual(report["orphans"]["character_wallets"], 1)
         self.assertFalse(report["ok"])
 
@@ -550,7 +550,7 @@ class SchemaAuditTests(_DbTestCase):
         backup_database(self.db_path, backup_path)
         copy_report = characters.audit_character_db(backup_path)
         self.assertEqual(copy_report["orphans"]["character_wallets"], 1)
-        self.assertEqual(copy_report["schema_version"], "1")
+        self.assertEqual(copy_report["schema_version"], str(characters.SCHEMA_VERSION))
 
 
 class EnemyFirstCombatStatusTests(unittest.TestCase):

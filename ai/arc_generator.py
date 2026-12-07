@@ -62,7 +62,7 @@ class ArcGenerator:
         self,
         theme: str,
         player_count: int,
-        language: str = "fr",
+        language: str = "ru",
         recipe: ArcRecipe | None = None,
         campaign_id: str = "",
     ) -> StoryArc:

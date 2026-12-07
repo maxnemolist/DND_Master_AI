@@ -39,7 +39,13 @@ def persist_session(db_factory: Callable[[], Any], session: GameSession) -> None
             else None
         )
         camp_repo = CampaignRepository(db_session)
-        camp_repo.update(session.campaign)
+        # Compare-and-swap on the loaded version: a stale session (e.g. a
+        # second process saved combat meanwhile) must fail loudly here
+        # instead of overwriting the newer combat_state_json.
+        camp_repo.update(
+            session.campaign,
+            expected_version=int(getattr(session.campaign, "combat_state_version", 0) or 0),
+        )
 
         # Current location — beat effects mutate it in memory (unlocked
         # exits, state flags, spawned NPCs/items) while the advanced arc is

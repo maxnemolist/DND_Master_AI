@@ -89,7 +89,7 @@ class EntityResolver:
         combat_state: CombatState | None = None,
         inventory: Inventory | None = None,
         interpreter: "Interpreter | None" = None,
-        language: str = "fr",
+        language: str = "ru",
     ) -> ResolutionResult:
         """Resolve the raw entity references in ``action`` to canonical names.
 
@@ -317,7 +317,7 @@ def _resolve_npc(
     npcs: dict[str, NPC],
     *,
     interpreter: "Interpreter | None" = None,
-    language: str = "fr",
+    language: str = "ru",
 ) -> ResolutionResult:
     raw = action.target_name or ""
     if not raw:
@@ -612,7 +612,7 @@ def _resolve_combatant(
     location: Location | None = None,
     npcs: dict[str, NPC] | None = None,
     interpreter: "Interpreter | None" = None,
-    language: str = "fr",
+    language: str = "ru",
 ) -> ResolutionResult:
     """Resolve an ATTACK / CAST_SPELL target.
 

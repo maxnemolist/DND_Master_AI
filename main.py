@@ -2188,7 +2188,6 @@ def build_dice20_character(payload):
     max_hp = normalized["max_hp"]
     state = {
         "extra_inventory": [],
-        "temp_hp": normalized["temp_hp"],
         "temporary_hp": normalized["temp_hp"],
         "currency": normalized["currency"],
         "gold": normalized["currency"]["gold"],
@@ -2216,7 +2215,6 @@ def build_dice20_character(payload):
         "alignment": normalized["alignment"],
         "hp": str(hp) if hp is not None else "",
         "max_hp": str(max_hp) if max_hp is not None else "",
-        "temp_hp": normalized["temp_hp"],
         "temporary_hp": normalized["temp_hp"],
         "armor_class": str(normalized["armor_class"]) if normalized["armor_class"] is not None else "",
         "strength": str(normalized["ability_scores"]["strength"]),

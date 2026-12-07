@@ -47,7 +47,7 @@ class NPCGenerator:
         npc_name: str,
         location_context: str,
         campaign_theme: str,
-        language: str = "fr",
+        language: str = "ru",
         archetype: NPCArchetype | None = None,
         campaign_id: str = "",
     ) -> NPCSheet:

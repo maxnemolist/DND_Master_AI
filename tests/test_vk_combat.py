@@ -508,7 +508,7 @@ class VKCharacterStateHydrationTests(unittest.TestCase):
         self.assertEqual(stored["game_state"]["current_hp"], 12)
         self.assertEqual(stored["game_state"]["max_hp"], 20)
         self.assertEqual(stored["game_state"]["temporary_hp"], 4)
-        self.assertEqual(stored["game_state"]["temp_hp"], 4)
+        self.assertNotIn("temp_hp", stored["game_state"])
 
 
 class NPCDamageDefenseTests(unittest.TestCase):

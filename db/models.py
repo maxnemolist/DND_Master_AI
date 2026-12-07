@@ -20,6 +20,10 @@ class CampaignRow(Base):
     current_location: Mapped[str | None] = mapped_column(String, nullable=True)
     interaction_count: Mapped[int] = mapped_column(default=0)
     combat_state_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Optimistic-lock version for combat_state_json: incremented on every
+    # CampaignRepository.update; persist_session passes the version it loaded
+    # so a stale writer fails instead of silently overwriting newer combat.
+    combat_state_version: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String, nullable=False, default="active")
     archived_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
@@ -123,7 +127,7 @@ class GuildConfigRow(Base):
 
     guild_id: Mapped[int] = mapped_column(primary_key=True)
     category_name: Mapped[str] = mapped_column(String(100), default="RealmAI Sessions")
-    language: Mapped[str] = mapped_column(String(2), default="fr")
+    language: Mapped[str] = mapped_column(String(2), default="ru")
 
 
 class PlayerCharacterRow(Base):

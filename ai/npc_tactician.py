@@ -63,7 +63,7 @@ class NPCTactician:
         state: CombatState,
         party_context: str,
         recent_events: list[str],
-        language: str = "fr",
+        language: str = "ru",
     ) -> TacticalDecision:
         """Ask the LLM what the boss should do on its current turn.
 

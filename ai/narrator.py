@@ -165,7 +165,7 @@ class Narrator:
         self,
         action_result_text: str,
         context_prompt: str,
-        language: str = "fr",
+        language: str = "ru",
         player_intent: str = "",
         outcome_facts: str = "",
         has_npc_dialogue: bool = False,
@@ -230,7 +230,7 @@ class Narrator:
         return self._template_fallback(action_result_text, outcome_facts, language)
 
     def template_narration(
-        self, action_result_text: str, outcome_facts: str, language: str = "fr"
+        self, action_result_text: str, outcome_facts: str, language: str = "ru"
     ) -> NarrativeResult:
         """Public tier-3 template — used by the coherence gate when a
         corrective retry still violates a blocking rule. Never raises,
@@ -463,7 +463,7 @@ class Narrator:
     }
 
     def _template_fallback(
-        self, action_result_text: str, outcome_facts: str, language: str = "fr"
+        self, action_result_text: str, outcome_facts: str, language: str = "ru"
     ) -> NarrativeResult:
         """Return a hardcoded short narrative. Never raises.
 
@@ -471,7 +471,7 @@ class Narrator:
         the simplified retry have failed. The narrative is intentionally
         short and in-universe — its job is to keep the session alive, not to
         be invisible. Localized per campaign language (M10) with an explicit
-        French fallback for unknown codes.
+        Russian fallback for unknown codes (this project is Russian-first).
         """
         lang_templates = self._TEMPLATES.get(language)
         if lang_templates is None:

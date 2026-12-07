@@ -25,7 +25,80 @@ def connect():
     return sqlite3.connect(DB_PATH)
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+
+def _schema_version(db) -> int:
+    """Recorded campaign.db schema version (1 for a pre-versioning database)."""
+    row = db.execute(
+        "SELECT value FROM schema_meta WHERE key = 'schema_version'"
+    ).fetchone()
+    if row is None:
+        return 1
+    try:
+        return int(row[0])
+    except (TypeError, ValueError):
+        return 1
+
+
+def _stamp_schema_version(db, version: int) -> None:
+    db.execute(
+        """
+        INSERT INTO schema_meta(key, value) VALUES ('schema_version', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (str(version),),
+    )
+
+
+def _normalize_temporary_hp_keys(value) -> None:
+    """Drop the legacy ``temp_hp`` alias everywhere, keeping ``temporary_hp``.
+
+    ``temporary_hp`` is the one canonical key in persisted JSON states
+    (mirrors ``engine.character.models.Character.temporary_hp``). Older
+    states wrote both keys; readers still accept the legacy alias, so this
+    is a cleanup migration, not a rescue.
+    """
+    if isinstance(value, dict):
+        if "temp_hp" in value:
+            legacy = value.pop("temp_hp")
+            value.setdefault("temporary_hp", legacy)
+        for item in value.values():
+            _normalize_temporary_hp_keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            _normalize_temporary_hp_keys(item)
+
+
+def _migrate_v1_to_v2(db) -> None:
+    """v1 -> v2: normalize ``temp_hp`` keys in persisted JSON blobs."""
+    targets = [
+        ("campaign_character_states", "state_json"),
+        ("characters", "data"),
+        ("character_archive", "data"),
+        ("pending_characters", "data"),
+    ]
+    tables = {
+        row[0]
+        for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    for table, column in targets:
+        if table not in tables:
+            continue
+        rows = db.execute(f"SELECT rowid, {column} FROM {table}").fetchall()
+        for rowid, raw in rows:
+            try:
+                parsed = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                continue
+            before = json.dumps(parsed, ensure_ascii=False, sort_keys=True)
+            _normalize_temporary_hp_keys(parsed)
+            after = json.dumps(parsed, ensure_ascii=False, sort_keys=True)
+            if after != before:
+                db.execute(
+                    f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
+                    (json.dumps(parsed, ensure_ascii=False), rowid),
+                )
 
 
 def init_characters():
@@ -36,10 +109,6 @@ def init_characters():
                 value TEXT NOT NULL
             )
         """)
-        db.execute(
-            "INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', ?)",
-            (str(SCHEMA_VERSION),),
-        )
         db.execute("""
             CREATE TABLE IF NOT EXISTS characters (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,6 +173,19 @@ def init_characters():
                 PRIMARY KEY (campaign_id, vk_user_id)
             )
         """)
+        # Forward-only migrations, mirroring db/migrations.ensure_schema:
+        # refuse a database stamped by newer code instead of silently
+        # running an older writer against a newer schema.
+        version = _schema_version(db)
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"campaign.db schema version {version} is newer than this code's "
+                f"SCHEMA_VERSION ({SCHEMA_VERSION}) — refusing to modify it. "
+                "Update the bot instead of downgrading."
+            )
+        if version < 2:
+            _migrate_v1_to_v2(db)
+        _stamp_schema_version(db, SCHEMA_VERSION)
 
 
 _SKILL_LEGACY_FIELDS = {
@@ -2676,8 +2758,8 @@ def long_rest(vk_user_id, character_id, peer_id=None):
         if maximum is None:
             raise ValueError("Максимум хитов не распознан.")
         state["current_hp"] = maximum
-        state["temp_hp"] = 0
         state["temporary_hp"] = 0
+        state.pop("temp_hp", None)
         state["death_saves"] = {"successes": 0, "failures": 0}
         exhaustion = _safe_int(state.get("exhaustion"), 0)
         if exhaustion > 0:

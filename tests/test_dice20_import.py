@@ -366,7 +366,7 @@ class Dice20ImportTests(unittest.TestCase):
         overlay = json.loads(raw)
         self.assertEqual(overlay["current_hp"], 72)
         self.assertEqual(overlay["max_hp"], 81)
-        self.assertEqual(overlay["temp_hp"], 4)
+        self.assertNotIn("temp_hp", overlay)
         self.assertEqual(overlay["temporary_hp"], 4)
         self.assertEqual(overlay["gold"], 507)
 

@@ -591,7 +591,8 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     if current_hp < 0 or current_hp > max_hp:
         current_hp = max_hp
 
-    # Support both historical temporary-HP field names.
+    # Canonical persisted key is ``temporary_hp``; ``temp_hp`` is read only
+    # as a legacy alias for states written before the v2 normalization.
     temporary_hp = state.get("temporary_hp")
     if temporary_hp is None:
         temporary_hp = state.get("temp_hp")
@@ -603,7 +604,7 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         campaign_state["current_hp"] = current_hp
         campaign_state["max_hp"] = max_hp
         campaign_state["temporary_hp"] = temporary_hp
-        campaign_state["temp_hp"] = temporary_hp
+        campaign_state.pop("temp_hp", None)
 
     if member.get("peer_id") is not None and characters.has_campaign_binding(member["peer_id"]):
         characters.update_campaign_character_state(
@@ -618,7 +619,7 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
             saved_state["current_hp"] = current_hp
             saved_state["max_hp"] = max_hp
             saved_state["temporary_hp"] = temporary_hp
-            saved_state["temp_hp"] = temporary_hp
+            saved_state.pop("temp_hp", None)
         characters.update_character_data(
             int(member["user_id"]), int(member["id"]), persist_legacy_state
         )
@@ -1178,7 +1179,7 @@ def _sync_player_hp(peer_id: int, session) -> None:
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
-            game_state["temp_hp"] = max(0, int(temporary))
+            game_state.pop("temp_hp", None)
             game_state["experience"] = max(0, int(getattr(character, "xp", 0) or 0))
             game_state["level"] = int(getattr(character, "level", 1) or 1)
             if spell_state is not None:
