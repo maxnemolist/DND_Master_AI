@@ -346,10 +346,14 @@ def start_combat(
         raise ValueError(f"Unknown surprise_side: {trigger.surprise_side}")
 
     # Initialise each combatant's action budget so the first combatant is
-    # ready to act on turn 1.
+    # ready to act on turn 1. Bosses also start with their full legendary
+    # pool: legendary actions are usable after other creatures' turns,
+    # including before the boss's own first turn of round 1.
     for c in ordered:
         c.action_budget.reset_for_new_turn(max(c.character.speed, 0))
         c.action_budget.reaction_used_this_round = False
+        if c.stat_block is not None and c.stat_block.tier == NPCTier.BOSS:
+            c.legendary_points_remaining = c.stat_block.legendary_points_per_round
 
     return CombatState(combatants=ordered, round_number=1, current_turn_index=0)
 

@@ -25,8 +25,21 @@ def connect():
     return sqlite3.connect(DB_PATH)
 
 
+SCHEMA_VERSION = 1
+
+
 def init_characters():
     with connect() as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS schema_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        db.execute(
+            "INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', ?)",
+            (str(SCHEMA_VERSION),),
+        )
         db.execute("""
             CREATE TABLE IF NOT EXISTS characters (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -994,6 +1007,49 @@ def _extract_raster_stat_row(text):
     return None, None
 
 
+def _spatial_stat_strip(page):
+    """Bind AC/max HP numbers to their labels by column (not by position)."""
+    words = _page_words_to_dict(page.get("words"))
+    if not words:
+        return None, None
+
+    def find_label(aliases):
+        wanted = {_normalise_key(alias) for alias in aliases}
+        candidates = [
+            word for word in words
+            if _normalise_key(word["text"]) in wanted
+            or any(_normalise_key(word["text"]).startswith(alias) for alias in wanted if alias)
+        ]
+        return min(candidates, key=lambda word: (word["y0"], word["x0"])) if candidates else None
+
+    def number_below(label):
+        if label is None:
+            return None
+        lx = (label["x0"] + label["x1"]) / 2
+        best = None
+        for word in words:
+            token = word["text"].replace(" ", "")
+            if not re.fullmatch(r"[+-]?\d{1,3}", token):
+                continue
+            cx = (word["x0"] + word["x1"]) / 2
+            cy = (word["y0"] + word["y1"]) / 2
+            dy = cy - label["y1"]
+            if not -5 <= dy <= 90:
+                continue
+            score = abs(cx - lx) + abs(dy - 25)
+            if best is None or score < best[0]:
+                best = (score, int(token))
+        return best[1] if best else None
+
+    ac = number_below(find_label(("кд", "кз", "armorclass", "ac")))
+    maximum = number_below(find_label(("максhp", "максхп", "максхитов", "макс", "maxhp")))
+    if ac is not None and not 1 <= ac <= 40:
+        ac = None
+    if maximum is not None and not 1 <= maximum <= 999:
+        maximum = None
+    return ac, maximum
+
+
 def _extract_alignment_and_experience(fields, text):
     alignment = _field_value(
         fields, "text1", "мировоззрение", "alignment",
@@ -1037,6 +1093,12 @@ def parse_character(pdf_data):
     )
     abilities = _parse_ability_values(fields, pages)
     raster_ac, raster_max_hp = _extract_raster_stat_row(text)
+    if pages:
+        spatial_ac, spatial_max_hp = _spatial_stat_strip(pages[0])
+        if spatial_ac is not None:
+            raster_ac = spatial_ac
+        if spatial_max_hp is not None:
+            raster_max_hp = spatial_max_hp
     spatial_current_hp, spatial_max_hp = (
         _spatial_hp_pair(pages[0]) if pages else (None, None)
     )
@@ -1501,6 +1563,63 @@ def confirm_delete(vk_user_id):
         return result["name"]
 
 
+def list_archived_characters(vk_user_id=None):
+    """List soft-archived characters (optionally only one VK owner's)."""
+    with connect() as db:
+        if not _table_exists(db, "character_archive"):
+            return []
+        query = """
+            SELECT c.id, c.vk_user_id, c.name, MAX(a.deleted_at)
+            FROM characters c
+            JOIN character_archive a ON a.character_id = c.id
+            WHERE c.active = 0
+        """
+        params: list = []
+        if vk_user_id is not None:
+            query += " AND c.vk_user_id = ?"
+            params.append(int(vk_user_id))
+        query += " GROUP BY c.id ORDER BY c.name"
+        rows = db.execute(query, params).fetchall()
+    return [
+        {"id": row[0], "vk_user_id": row[1], "name": row[2], "deleted_at": row[3]}
+        for row in rows
+    ]
+
+
+def restore_archived_character(character_id, vk_user_id=None):
+    """Return an archived character to the active list.
+
+    The original character row was retained on archiving, and campaign
+    runtime states (``campaign_character_states``) are never deleted, so
+    restoring only flips ``active`` back and drops the archive copy. The
+    hero is deliberately not auto-selected anywhere: pick it explicitly
+    with ``/персонаж выбрать ID`` (in a campaign) or in the panel.
+    """
+    with connect() as db:
+        query = "SELECT id, vk_user_id, name FROM characters WHERE id = ? AND active = 0"
+        params: list = [int(character_id)]
+        if vk_user_id is not None:
+            query += " AND vk_user_id = ?"
+            params.append(int(vk_user_id))
+        row = db.execute(query, params).fetchone()
+        if not row:
+            return None
+        db.execute(
+            "UPDATE characters SET active = 1 WHERE id = ? AND vk_user_id = ?",
+            (int(character_id), int(row[1])),
+        )
+        db.execute(
+            "DELETE FROM character_archive WHERE character_id = ?",
+            (int(character_id),),
+        )
+        if _table_exists(db, "pending_deletions"):
+            db.execute(
+                "DELETE FROM pending_deletions WHERE character_id = ?",
+                (int(character_id),),
+            )
+        return {"id": row[0], "vk_user_id": row[1], "name": row[2]}
+
+
 def init_active_characters():
     with connect() as db:
         db.execute("""
@@ -1561,16 +1680,18 @@ def get_active_character(vk_user_id, peer_id=None):
                 JOIN characters c ON c.id = a.character_id
                 WHERE a.campaign_id = ? AND a.vk_user_id = ? AND c.active = 1
             """, (campaign_id, vk_user_id)).fetchone()
-        if row is None:
+        if row is None and not campaign_id:
+            # Legacy fallback applies only outside a campaign. Inside one,
+            # the hero must be chosen explicitly for that campaign
+            # (select_character(..., peer_id=...)); a new campaign without
+            # an explicit choice therefore has no active character instead
+            # of silently inheriting the global selection.
             row = db.execute("""
                 SELECT c.id, c.name, c.data
                 FROM active_characters a
                 JOIN characters c ON c.id = a.character_id
                 WHERE a.vk_user_id = ? AND c.active = 1
             """, (vk_user_id,)).fetchone()
-            # Legacy fallback is read-only: do not turn a global selection
-            # into a campaign selection implicitly. An explicit campaign
-            # choice is recorded only by select_character(..., peer_id=...).
         if not row:
             return None
         data = json.loads(row[2])
@@ -1603,6 +1724,74 @@ def _safe_positive_int(value):
     except (TypeError, ValueError):
         return None
     return number if number > 0 else None
+
+
+def initiative_bonus(data) -> int | None:
+    """Single source for a sheet's initiative modifier across import paths.
+
+    PDF imports store the signed top-level ``initiative``; older sheets may
+    only carry the raw form widget. Dice20 import writes the computed
+    bonus top-level. Returns ``None`` when no sheet value exists (combat
+    then falls back to the DEX modifier, and the panel shows no bonus).
+    """
+    if not isinstance(data, dict):
+        return None
+    candidates = [data.get("initiative")]
+    fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
+    candidates.append(_field_value(fields, "text_13wrft", "иниц", "инициатива", "initiative"))
+    for value in candidates:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        match = re.search(r"[+-]?\d{1,2}", str(value))
+        if match:
+            number = int(match.group(0))
+            if -20 <= number <= 20:
+                return number
+            return None
+    return None
+
+
+def audit_character_db(db_path=None) -> dict:
+    """Read-only integrity/orphan audit for campaign.db (backup copies too).
+
+    Reports the schema stamp and dangling references from runtime tables
+    to ``characters``. Missing optional tables are skipped, not errors.
+    """
+    path = str(db_path or DB_PATH)
+    report: dict = {"path": path, "schema_version": None, "orphans": {}, "ok": True}
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        tables = {
+            row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if "schema_meta" in tables:
+            row = db.execute(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'"
+            ).fetchone()
+            report["schema_version"] = row[0] if row else None
+        checks = {
+            "campaign_character_states": "character_id",
+            "character_wallets": "character_id",
+            "character_inventory": "character_id",
+            "trade_offers": "character_id",
+            "trade_ledger": "character_id",
+            "character_archive": "character_id",
+        }
+        for table, column in checks.items():
+            if table not in tables or "characters" not in tables:
+                continue
+            columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            if column not in columns:
+                continue
+            count = db.execute(
+                f"SELECT COUNT(*) FROM {table} t WHERE NOT EXISTS "
+                f"(SELECT 1 FROM characters c WHERE c.id = t.{column})"
+            ).fetchone()[0]
+            report["orphans"][table] = int(count)
+            if count:
+                report["ok"] = False
+    return report
 
 
 def _has_legacy_swapped_hp_ac(data):
@@ -2060,12 +2249,149 @@ def set_max_hp(vk_user_id, character_id, value, peer_id=None):
     return True, f"Максимум хитов: {result['game_state']['max_hp']}. Текущие: {result['game_state']['current_hp']}."
 
 
+def _level_for_experience(experience) -> int:
+    """Highest D&D level whose XP threshold (engine table) is reached."""
+    try:
+        xp = max(0, int(experience or 0))
+    except (TypeError, ValueError):
+        return 1
+    try:
+        from engine.character.progression import XP_THRESHOLDS
+
+        thresholds = XP_THRESHOLDS
+    except Exception:  # pragma: no cover - engine is a hard dependency
+        thresholds = (
+            0, 0, 300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000,
+            85000, 100000, 120000, 140000, 165000, 195000, 225000, 265000,
+            305000, 355000,
+        )
+    level = 1
+    for candidate in range(1, 21):
+        if xp >= thresholds[candidate]:
+            level = candidate
+    return level
+
+
+def _apply_level_up_hp(state, gained_levels, info):
+    """Grow max/current HP like ``engine.level_up``: average die + CON mod.
+
+    ``state`` is a campaign-state dict or a legacy ``game_state`` dict.
+    Unknown maximum HP is left untouched instead of being invented.
+    Returns the HP gained (0 when no maximum is known).
+    """
+    if gained_levels <= 0:
+        return 0
+    maximum = _safe_positive_int(state.get("max_hp"))
+    if maximum is None:
+        return 0
+    per_level = max(1, int(info["hit_die_size"]) // 2 + 1 + int(info["con_mod"]))
+    gained = per_level * gained_levels
+    state["max_hp"] = maximum + gained
+    current = _safe_int(state.get("current_hp"), maximum)
+    state["current_hp"] = min(maximum + gained, max(0, current) + gained)
+    return gained
+
+
+def _apply_spell_slots_for_level(state, class_raw, new_level) -> bool:
+    """Refresh sheet spell slots for ``new_level`` from the engine table.
+
+    Only representations already present on the sheet are rewritten:
+    list ``spell_slots``/``used_slots`` (PDF style; warlock pact slots keep
+    their single-entry meaning) and dict ``spell_slots_max``/
+    ``spell_slots_remaining`` (Dice20 style). Spent slots stay spent —
+    growing a pool never refunds used slots. Unknown classes and
+    non-casters are left untouched. Returns True when slots changed.
+    """
+    if not class_raw:
+        return False
+    try:
+        from app.vk_combat import _CLASS_ALIASES
+        from engine.character.enums import CharacterClass
+        from engine.spells import get_spell_slots
+
+        char_class = None
+        wanted = str(class_raw).strip().casefold()
+        for alias, candidate in _CLASS_ALIASES.items():
+            if str(alias).casefold() == wanted:
+                char_class = candidate
+                break
+        if char_class is None:
+            return False
+        table = get_spell_slots(char_class, int(new_level))
+    except Exception:
+        return False
+    if not table:
+        return False
+
+    changed = False
+    if isinstance(state.get("spell_slots"), list):
+        slots = state["spell_slots"]
+        used = state.get("used_slots") if isinstance(state.get("used_slots"), list) else None
+        if char_class == CharacterClass.WARLOCK:
+            # List form means pact slots: a single count, whatever its level.
+            total = sum(table.values())
+            spent = _safe_int(used[0], 0) if used else 0
+            new_slots, new_used = [total], [min(max(spent, 0), total)]
+        else:
+            size = max(len(slots), max(table))
+            new_slots, new_used = [], []
+            for index in range(size):
+                spell_level = index + 1
+                old_max = _safe_int(slots[index], 0) if index < len(slots) else 0
+                cap = table.get(spell_level, old_max)
+                spent = _safe_int(used[index], 0) if used and index < len(used) else 0
+                new_slots.append(cap)
+                new_used.append(min(max(spent, 0), cap))
+        if new_slots != slots:
+            state["spell_slots"] = new_slots
+            changed = True
+        if used is not None and new_used != used:
+            state["used_slots"] = new_used
+            changed = True
+
+    if isinstance(state.get("spell_slots_max"), dict) and isinstance(
+        state.get("spell_slots_remaining"), dict
+    ):
+        old_max = state["spell_slots_max"]
+        old_remaining = state["spell_slots_remaining"]
+        keys = {str(k) for k in table} | {str(k) for k in old_max}
+        new_max: dict[str, int] = {}
+        new_remaining: dict[str, int] = {}
+        for key in sorted(keys, key=lambda v: int(v) if v.isdigit() else 99):
+            cap = table.get(int(key), _safe_int(old_max.get(key, old_max.get(int(key))), 0)) \
+                if key.isdigit() else _safe_int(old_max.get(key), 0)
+            spent = max(
+                0,
+                _safe_int(old_max.get(key, old_max.get(int(key)) if key.isdigit() else 0), 0)
+                - _safe_int(old_remaining.get(key, old_remaining.get(int(key)) if key.isdigit() else 0), 0),
+            )
+            new_max[key] = cap
+            new_remaining[key] = max(0, cap - spent)
+        normalised = {str(k): _safe_int(v, 0) for k, v in old_max.items()}
+        normalised_remaining = {
+            str(k): _safe_int(v, 0) for k, v in old_remaining.items()
+        }
+        if new_max != normalised or new_remaining != normalised_remaining:
+            state["spell_slots_max"] = new_max
+            state["spell_slots_remaining"] = new_remaining
+            changed = True
+    return changed
+
+
 def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
     """Add or subtract campaign XP without changing the reusable character sheet."""
     try:
         amount = int(amount)
     except (TypeError, ValueError):
         return False, "Опыт должен быть целым числом."
+    outcome: dict[str, int] = {}
+    # Hit die / CON / class come from the (effective) sheet; used to grow HP
+    # and refresh spell slots (engine table) on a level-up. Multiclass
+    # sheets keep their extra slots: only table-covered levels change.
+    info = _rest_character_info(vk_user_id, character_id, peer_id=peer_id) or {
+        "hit_die_size": 8,
+        "con_mod": 0,
+    }
 
     if has_campaign_binding(peer_id):
         def mutate(state):
@@ -2077,6 +2403,14 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
             if updated < 0:
                 raise ValueError("Опыт не может быть отрицательным.")
             state["experience"] = updated
+            old_level = _safe_int(state.get("level"), 0) or _safe_int(info.get("level"), 1)
+            new_level = _level_for_experience(updated)
+            if new_level > old_level:
+                gained_hp = _apply_level_up_hp(state, new_level - old_level, info)
+                _apply_spell_slots_for_level(state, info.get("class"), new_level)
+                state["level"] = new_level
+                outcome["level_up"] = new_level
+                outcome["hp_gain"] = gained_hp
         try:
             ok, state = update_campaign_character_state(
                 peer_id, vk_user_id, character_id, mutate
@@ -2085,7 +2419,12 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
             return False, str(exc)
         if not ok:
             return False, state
-        return True, f"Опыт: {state['experience']}."
+        message = f"Опыт: {state['experience']}."
+        if outcome.get("level_up"):
+            message += f" Новый уровень: {outcome['level_up']}."
+            if outcome.get("hp_gain"):
+                message += f" Максимум хитов вырос на {outcome['hp_gain']}."
+        return True, message
 
     def mutate_legacy(data):
         try:
@@ -2096,17 +2435,38 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
         if updated < 0:
             raise ValueError("Опыт не может быть отрицательным.")
         data["experience"] = updated
+        old_level = _safe_int(data.get("level"), 0) or _safe_int(info.get("level"), 1)
+        new_level = _level_for_experience(updated)
+        if new_level > old_level:
+            state = get_game_state({"data": data})
+            gained_hp = _apply_level_up_hp(state, new_level - old_level, info)
+            _apply_spell_slots_for_level(state, info.get("class"), new_level)
+            data["level"] = str(new_level)
+            outcome["level_up"] = new_level
+            outcome["hp_gain"] = gained_hp
+            if gained_hp:
+                data["hp"] = str(state["current_hp"])
+                data["max_hp"] = str(state["max_hp"])
     try:
         ok, data = update_character_data(vk_user_id, character_id, mutate_legacy)
     except ValueError as exc:
         return False, str(exc)
     if not ok:
         return False, data
-    return True, f"Опыт: {data['experience']}."
+    message = f"Опыт: {data['experience']}."
+    if outcome.get("level_up"):
+        message += f" Новый уровень: {outcome['level_up']}."
+        if outcome.get("hp_gain"):
+            message += f" Максимум хитов вырос на {outcome['hp_gain']}."
+    return True, message
 
 
 def set_character_level(vk_user_id, character_id, level, peer_id=None):
-    """Set a confirmed D&D level for this campaign; XP never levels up implicitly."""
+    """Explicitly set the campaign level (GM correction).
+
+    ``adjust_experience`` applies the HP gain when XP crosses a threshold;
+    this setter only rewrites the level itself, without touching HP/slots.
+    """
     try:
         level = int(level)
     except (TypeError, ValueError):
@@ -2297,7 +2657,15 @@ def _rest_character_info(vk_user_id, character_id, peer_id=None):
         sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
         hit_die_size = _safe_int(sheet.get("hit_die_size"), 8) or 8
     hit_die_size = min(max(hit_die_size, 4), 20)
-    return {"level": level, "con_mod": con_mod, "hit_die_size": hit_die_size}
+    class_raw = data.get("class") or _field_value(
+        data.get("fields") or {}, "text_2qgox_class", "класс", "class"
+    )
+    return {
+        "level": level,
+        "con_mod": con_mod,
+        "hit_die_size": hit_die_size,
+        "class": class_raw or "",
+    }
 
 
 def long_rest(vk_user_id, character_id, peer_id=None):

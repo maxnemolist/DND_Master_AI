@@ -7,9 +7,14 @@ from __future__ import annotations
 
 from app.characters import DB_PATH
 from app.campaign_memory import (
+    JOURNAL_CATEGORIES,
+    add_journal_entry as _add_journal_entry,
     add_world_fact as _add_campaign_fact,
     delete_world_fact as _delete_campaign_fact,
+    format_journal_entries as _format_journal_entries,
     get_world_facts as _get_campaign_facts,
+    list_journal_entries as _list_journal_entries,
+    normalize_journal_category,
 )
 
 
@@ -53,3 +58,15 @@ def get_world_facts(peer_id: int = 0) -> str:
 
 def delete_world_fact(peer_id: int, fact_id: int) -> bool:
     return _delete_campaign_fact(peer_id, fact_id, DB_PATH)
+
+
+def add_journal_entry(peer_id: int, category: str, text: str) -> int:
+    return _add_journal_entry(peer_id, category, text, DB_PATH)
+
+
+def list_journal_entries(peer_id: int, category: str | None = None, limit: int = 50) -> list[dict]:
+    return _list_journal_entries(peer_id, category, DB_PATH, limit)
+
+
+def format_journal_entries(peer_id: int, category: str | None = None, limit: int = 50) -> str:
+    return _format_journal_entries(peer_id, category, DB_PATH, limit)

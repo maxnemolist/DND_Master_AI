@@ -94,15 +94,18 @@ def _pick_legendary(
     if cost_3 and hp_ratio < 0.3:
         return cost_3[0]
 
-    cost_2 = [la for la in options if la.cost == 2]
-    if cost_2:
-        return cost_2[0]
-
+    # Docstring doctrine: cost-1 eagerly (keeps the boss acting after every
+    # PC turn instead of draining the pool on one expensive action), then
+    # cost-2, and cost-3 only as a last resort / desperation move above.
     cost_1 = [la for la in options if la.cost == 1]
     if cost_1:
         return cost_1[0]
 
-    return None
+    cost_2 = [la for la in options if la.cost == 2]
+    if cost_2:
+        return cost_2[0]
+
+    return cost_3[0] if cost_3 else None
 
 
 def _execute_legendary(

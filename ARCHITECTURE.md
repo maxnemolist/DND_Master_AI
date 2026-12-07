@@ -27,11 +27,11 @@ LLM-слой (ai/*): interpreter, narrator, world/NPC/story генераторы
 
 ## VK runtime
 
-`app/characters.py` хранит исходный лист персонажа и campaign overlay; там же long/short rest и зелья лечения. `app/party.py` собирает состав по `campaign_members` и campaign-specific active character. `app/checks.py` детерминированно определяет skill checks. `app/economy.py` ведёт золото/инвентарь/торговлю: при наличии кампании — в overlay, без кампании — в legacy wallet. `app/vk_sessions.py` хранит флаг игровой сессии по `peer_id`. `app/world.py` и `app/campaign_memory.py` разделяют legacy peer-историю и campaign-owned messages/facts.
+`app/characters.py` хранит исходный лист персонажа и campaign overlay; там же long/short rest и зелья лечения. `app/party.py` собирает состав по `campaign_members` и campaign-specific active character. `app/checks.py` детерминированно определяет skill checks. `app/economy.py` ведёт золото/инвентарь/торговлю: при наличии кампании — в overlay, без кампании — в legacy wallet; завершённая покупка пишется в типизированный журнал фактов. `app/vk_sessions.py` хранит флаг игровой сессии по `peer_id`. `app/world.py` и `app/campaign_memory.py` разделяют legacy peer-историю и campaign-owned messages/facts; журнал (торговля/лут/слух/квест) — категории поверх тех же фактов. `app/turn_queue.py` — outbox `pending_turns`: ход мастера пишется в очередь до вызова модели и удаляется после отправки ответа, поэтому недоступность провайдера не теряет ход; `/мастер очередь` и авто-доигрывание старых ходов перед новым.
 
 ## RealmAI pipeline
 
-`app/realm_service.py` кэширует `GameSession` по `peer_id`, но переиспользует кэш только если привязка `realm_vk_campaigns` всё ещё указывает на ту же кампанию. Исследование идёт через `ActionPipeline`/`PipelineRunner`: интерпретатор, детерминированное разрешение, нарратор, beat progression и auto-checkpoint `persist_session`. Ходы вне pipeline (legacy combat/spell) сохраняются через `record_external_turn` в exchanges и обновляют `interaction_count`.
+`app/realm_service.py` кэширует `GameSession` по `peer_id`, но переиспользует кэш только если привязка `realm_vk_campaigns` всё ещё указывает на ту же кампанию. Исследование идёт через `ActionPipeline`/`PipelineRunner`: интерпретатор, детерминированное разрешение, нарратор, beat progression и auto-checkpoint `persist_session`. Ходы вне pipeline (legacy combat/spell) сохраняются через `record_external_turn` в exchanges и обновляют `interaction_count`. Обыск (`SEARCH`) — явная проверка Расследования/Восприятия в resolve-стадии; её результат детерминированно открывает скрытые ловушки/секреты локации (`world/interactions.resolve_search`), нарратор не может выдать находку без успешной проверки.
 
 ## Бой
 
@@ -42,12 +42,12 @@ VK-бой — текстовый адаптер поверх `engine/combat.py`:
 - Привязка транспорта к доменной кампании: `campaign.db.realm_vk_campaigns(peer_id -> campaign_id)`, целевой объект живёт в `data/realmai.db.campaigns`.
 - Исходная карточка персонажа глобальна по `vk_user_id`; изменяемое состояние в кампании хранится в `campaign_character_states` и накладывается поверх карточки.
 - Campaign active character хранится в `campaign_active_characters`; legacy `active_characters` остаётся read-only fallback-миграцией для старых выборов и больше не превращается в campaign selection автоматически.
-- История и факты: legacy peer-таблицы остаются источником совместимости; при первой привязке видимая эпоха копируется в `campaign_messages`/`campaign_world_facts`, дальше кампания владеет своими строками.
+- История и факты: authoritative store в campaign-контексте — `campaign_messages`/`campaign_world_facts`; legacy peer-таблицы — только миграционный источник (копируются один раз при первой привязке, дальше кампания владеет своими строками), `exchanges` RealmAI — внутренняя история пайплайна. Дедупликация повторных ходов при ретрансляции VK-событий остаётся открытым пунктом TODO.
 - Экономика в campaign-контексте пишется в overlay (`gold`, inventory, offers/ledger с `campaign_id`), legacy wallet — только recovery/fallback источник.
 
 ## Базы данных
 
-- `campaign.db`: SQLite ad-hoc таблицы из `app/*` и `main.py`; FK-объявлений нет, есть частичные индексы.
+- `campaign.db`: SQLite ad-hoc таблицы из `app/*` и `main.py`; `schema_meta.schema_version` — bootstrap-штамп текущей схемы; FK-объявлений нет, есть индексы под горячие запросы (messages/facts/offers/ledger/inventory), целостность ссылок проверяется read-only `audit_character_db()` (в т.ч. на backup-копиях).
 - `data/realmai.db`: SQLAlchemy-модели (`db/models.py`), репозитории, `schema_version=1`, FK с каскадом при включённой pragma в engine-соединениях.
 - Междокументная связь campaign.db → realmai.db не является настоящим FK; целостность поддерживается кодом и аудитами.
 
@@ -56,6 +56,8 @@ VK-бой — текстовый адаптер поверх `engine/combat.py`:
 - Секреты: локальный `.env` (`VK_TOKEN`, `VK_GROUP_ID`, ключи провайдеров) — не коммитится.
 - Несекретные настройки AI: `data/ai_provider.json` (игнорируется Git).
 - Провайдеры: Ollama по умолчанию; VEGA и generic OpenAI-compatible — через `ai/provider_config.py` и `ai/client.py`. Настройки перечитываются перед запросами модели.
+- Надёжность/скорость: `ai/client.py` ведёт процессные метрики (вызовы/ошибки/средняя латентность/кэш-хиты, отдаются в `/api/health` как `ai_metrics` — панель и бот отдельные процессы, счётчики локальны для процесса) и TTL-кэш идентичных запросов на клиент (`REALM_LLM_CACHE_TTL_SECONDS`, по умолчанию 300, до 256 записей). Недоступность модели в VK-пути не теряет ход благодаря outbox-очереди `app/turn_queue.py`.
+- Backup/restore: `scripts/backup_databases.py` (backup по умолчанию, `restore <папка>` — integrity-check, страховочная pre-restore копия, атомарная замена).
 
 ## Legacy и опциональные части
 

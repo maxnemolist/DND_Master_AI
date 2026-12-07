@@ -31,6 +31,56 @@ class AIProviderUnavailableError(RuntimeError):
 # Backward-compatible name used throughout the RealmAI engine.
 OllamaUnavailableError = AIProviderUnavailableError
 
+# Process-local provider metrics (calls, failures, latency, cache hits).
+# The admin panel runs in its own process, so these counters describe the
+# process that served recent model calls; they reset on restart.
+_AI_METRICS: dict[str, Any] = {
+    "calls": 0,
+    "failures": 0,
+    "cache_hits": 0,
+    "total_elapsed_s": 0.0,
+    "last_elapsed_s": None,
+    "last_provider": None,
+    "last_model": None,
+    "last_error": None,
+}
+
+
+def get_ai_metrics() -> dict[str, Any]:
+    """Snapshot of provider call metrics for this process (panel health)."""
+    snapshot = dict(_AI_METRICS)
+    calls = int(snapshot.get("calls") or 0)
+    snapshot["avg_elapsed_s"] = (
+        round(float(snapshot.get("total_elapsed_s") or 0.0) / calls, 3)
+        if calls
+        else None
+    )
+    return snapshot
+
+
+def _record_ai_success(provider: str, model: str, elapsed: float) -> None:
+    _AI_METRICS["calls"] = int(_AI_METRICS["calls"]) + 1
+    _AI_METRICS["total_elapsed_s"] = float(_AI_METRICS["total_elapsed_s"]) + elapsed
+    _AI_METRICS["last_elapsed_s"] = round(elapsed, 3)
+    _AI_METRICS["last_provider"] = provider
+    _AI_METRICS["last_model"] = model
+    _AI_METRICS["last_error"] = None
+
+
+def _cache_ttl_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("REALM_LLM_CACHE_TTL_SECONDS", "300")))
+    except (TypeError, ValueError):
+        return 300.0
+
+
+def _record_ai_failure(provider: str, model: str, elapsed: float, error: str) -> None:
+    _AI_METRICS["failures"] = int(_AI_METRICS["failures"]) + 1
+    _AI_METRICS["last_elapsed_s"] = round(elapsed, 3)
+    _AI_METRICS["last_provider"] = provider
+    _AI_METRICS["last_model"] = model
+    _AI_METRICS["last_error"] = str(error)[:200]
+
 
 class LLMParseError(ValueError):
     """Raised when an LLM response is empty or cannot be parsed as JSON."""
@@ -79,6 +129,9 @@ class AIClient:
             timeout=httpx.Timeout(timeout, connect=10.0),
             trust_env=False,
         )
+        # Short-lived identical-request cache (scene/NPC generation retries
+        # and prefetches often repeat the same prompt). Bounded + TTL.
+        self._cache: dict[str, tuple[float, str, dict[str, Any]]] = {}
 
     @staticmethod
     def _extract_content(message: object) -> tuple[str, str]:
@@ -132,6 +185,7 @@ class AIClient:
             headers: dict[str, str] = {}
         else:
             if not base_url:
+                _record_ai_failure(provider, effective_model, time.monotonic() - start, "не задан адрес API")
                 raise AIProviderUnavailableError(
                     "Для выбранного API не задан адрес сервера."
                 )
@@ -161,11 +215,28 @@ class AIClient:
             headers = {"Content-Type": "application/json"}
             api_key = get_provider_api_key(provider)
             if provider == "vega" and not api_key:
+                _record_ai_failure(provider, effective_model, time.monotonic() - start, "нет VEGA_API_KEY")
                 raise AIProviderUnavailableError(
                     "Не найден VEGA_API_KEY. Добавь ключ в веб-панели или в .env."
                 )
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
+
+        cache_ttl = _cache_ttl_seconds()
+        cache_key = ""
+        if cache_ttl > 0:
+            cache_key = endpoint + "|" + json.dumps(
+                request_payload, sort_keys=True, ensure_ascii=False, default=str
+            )
+            cached = self._cache.get(cache_key)
+            if cached and cached[0] > time.monotonic():
+                _AI_METRICS["cache_hits"] = int(_AI_METRICS["cache_hits"]) + 1
+                logger.debug(
+                    "AI cache hit: provider=%s model=%s", provider, effective_model
+                )
+                return cached[1], dict(cached[2])
+            if cached:
+                del self._cache[cache_key]
 
         try:
             response = self._client.post(
@@ -176,6 +247,7 @@ class AIClient:
             )
             response.raise_for_status()
         except httpx.ConnectError as exc:
+            _record_ai_failure(provider, effective_model, time.monotonic() - start, str(exc))
             logger.exception("AI provider connection failed: provider=%s url=%s", provider, base_url)
             hint = (
                 " Проверь, что Ollama запущен и доступен по указанному адресу."
@@ -185,11 +257,13 @@ class AIClient:
                 f"Не удалось подключиться к провайдеру ИИ ({provider}): {base_url}.{hint}"
             ) from exc
         except httpx.TimeoutException as exc:
+            _record_ai_failure(provider, effective_model, time.monotonic() - start, str(exc))
             logger.exception("AI provider request timed out: provider=%s model=%s", provider, effective_model)
             raise AIProviderUnavailableError(
                 f"Превышено время ожидания модели {effective_model} ({provider})."
             ) from exc
         except httpx.HTTPStatusError as exc:
+            _record_ai_failure(provider, effective_model, time.monotonic() - start, str(exc))
             status = exc.response.status_code
             body = (exc.response.text or "")[:1000]
             logger.error("AI provider HTTP %s (%s): %s", status, provider, body)
@@ -205,6 +279,7 @@ class AIClient:
                 message = f"Провайдер {provider} вернул HTTP {status}: {body}"
             raise AIProviderUnavailableError(message) from exc
         except httpx.HTTPError as exc:
+            _record_ai_failure(provider, effective_model, time.monotonic() - start, str(exc))
             logger.exception("AI provider transport error: provider=%s", provider)
             raise AIProviderUnavailableError(
                 f"Ошибка соединения с провайдером ИИ ({provider}): {exc}"
@@ -237,6 +312,7 @@ class AIClient:
 
         content, thinking = self._extract_content(message)
         elapsed = time.monotonic() - start
+        _record_ai_success(provider, effective_model, elapsed)
         logger.info(
             "AI provider=%s model=%s think=%s time=%.1fs done=%s prompt_tok=%s "
             "gen_tok=%s response_chars=%d thinking_chars=%d",
@@ -256,6 +332,12 @@ class AIClient:
                 "AI provider=%s model=%s prompt_chars=%d response_chars=%d",
                 provider, effective_model, prompt_chars, len(content),
             )
+        if cache_key:
+            self._cache[cache_key] = (
+                time.monotonic() + cache_ttl, content, dict(data)
+            )
+            while len(self._cache) > 256:
+                self._cache.pop(next(iter(self._cache)))
         return content, data
 
     @staticmethod

@@ -191,12 +191,14 @@ class CampaignCharacterStateTests(unittest.TestCase):
                    VALUES (?, ?, ?, ?, ?, 1)""",
                 (2, 100, "Бран", json.dumps({"hp": "10/10", "max_hp": "10"}), "pdf-2"),
             )
-        # Legacy global selection only (no peer): still usable as fallback,
-        # but must not silently become a campaign-a/campaign-b selection.
+        # Legacy global selection only (no peer): still usable outside any
+        # campaign, but inside a campaign there is no fallback at all — the
+        # hero must be chosen explicitly for that campaign.
         self.assertTrue(characters.select_character(100, 2))
         bind_peer_to_campaign(9001, "campaign-b", self.db_path)
 
-        self.assertEqual(characters.get_active_character(100, peer_id=9001)["id"], 2)
+        self.assertIsNone(characters.get_active_character(100, peer_id=9001))
+        self.assertEqual(characters.get_active_character(100)["id"], 2)
         with sqlite3.connect(self.db_path) as db:
             row = db.execute(
                 "SELECT character_id FROM campaign_active_characters "
@@ -204,6 +206,10 @@ class CampaignCharacterStateTests(unittest.TestCase):
                 ("campaign-b", 100),
             ).fetchone()
         self.assertIsNone(row)
+
+        # Explicit in-campaign choice is recorded and then honoured.
+        self.assertTrue(characters.select_character(100, 2, peer_id=9001))
+        self.assertEqual(characters.get_active_character(100, peer_id=9001)["id"], 2)
 
     def test_legacy_pending_offer_is_attached_to_first_campaign_only(self):
         legacy_offer = economy.create_offer(

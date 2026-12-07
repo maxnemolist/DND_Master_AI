@@ -74,6 +74,14 @@ def init_economy() -> None:
             "CREATE INDEX IF NOT EXISTS ix_trade_offers_campaign_character "
             "ON trade_offers(campaign_id, vk_user_id, character_id, status)"
         )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS ix_trade_ledger_campaign_character "
+            "ON trade_ledger(campaign_id, vk_user_id, character_id)"
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS ix_character_inventory_character "
+            "ON character_inventory(character_id)"
+        )
 
 
 def _campaign_id(peer_id: int | None) -> str | None:
@@ -289,6 +297,23 @@ def list_offers(
     return [dict(row) for row in rows]
 
 
+def _journal_purchase(peer_id, npc_name, item_name, price_gp) -> None:
+    """Mirror a completed purchase into the campaign fact journal (best effort)."""
+    if peer_id is None:
+        return
+    try:
+        from app.campaign_memory import add_journal_entry
+
+        add_journal_entry(
+            int(peer_id),
+            "торговля",
+            f"Куплено «{item_name}» у {npc_name} за {price_gp} зм.",
+            str(DB_PATH),
+        )
+    except Exception:
+        pass  # the journal must never break a completed purchase
+
+
 def purchase(
     vk_user_id: int, character_id: int, offer_id: int, peer_id: int | None = None
 ) -> tuple[bool, str]:
@@ -357,6 +382,7 @@ def purchase(
                 (vk_user_id, character_id, offer_id, price, offer["item_name"], campaign_id),
             )
             new_balance = balance - price
+        _journal_purchase(peer_id, offer["npc_name"], offer["item_name"], price)
         return True, (
             f"Покупка подтверждена: {offer['item_name']} у {offer['npc_name']}. "
             f"Списано {price} зм. Остаток: {new_balance} зм."
@@ -404,6 +430,7 @@ def purchase(
             (vk_user_id, character_id, offer_id, price, offer["item_name"]),
         )
         new_balance = balance - price
+    _journal_purchase(peer_id, offer["npc_name"], offer["item_name"], price)
     return True, (
         f"Покупка подтверждена: {offer['item_name']} у {offer['npc_name']}. "
         f"Списано {price} зм. Остаток: {new_balance} зм."

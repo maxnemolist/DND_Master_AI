@@ -921,10 +921,79 @@ def is_new_adventure_request(message):
 
 
 
+def _apply_pending_check_from_answer(answer, user_id, peer_id, active):
+    """Register a pending physical check requested in a DM answer.
+
+    Shared by the live master path and queued-turn replay so both behave
+    identically. Returns ``(answer, keyboard)``.
+    """
+    keyboard = None
+    pending_request = detect_pending_check_from_answer(answer, active)
+    if pending_request:
+        skill_key, dc, character_id, reason = pending_request
+        check_label, check_bonus = _check_label_and_bonus(active, skill_key)
+        if check_label is None or check_bonus is None:
+            answer += (
+                "\n\nПроверка не зарегистрирована: в карточке "
+                "персонажа не найден точный бонус "
+                + (check_label or "навыка/спасброска")
+                + ". Исправь лист персонажа, затем повтори действие."
+            )
+        else:
+            answer = correct_skill_bonus_in_answer(answer, active, skill_key)
+            save_pending_check(user_id, peer_id, skill_key, dc, character_id, reason)
+            keyboard = make_digital_roll_keyboard("skill", {
+                "skill_key": skill_key,
+                "dc": dc,
+                "character_id": character_id,
+            }, peer_id)
+    return answer, keyboard
+
+
+def drain_turn_queue(user_id, peer_id) -> int:
+    """Replay queued master turns in order; stop at the first failure.
+
+    Returns how many queued turns were answered and sent. A failed replay
+    keeps its entry (with an incremented attempt counter) so no turn is
+    ever lost to a model outage.
+    """
+    from app import turn_queue
+
+    flushed = 0
+    while True:
+        entry = turn_queue.oldest_turn(peer_id, user_id)
+        if entry is None:
+            break
+        try:
+            answer = ask_master(peer_id, user_id, entry["text"])
+        except Exception as error:
+            turn_queue.record_failure(entry["id"], str(error))
+            break
+        turn_queue.complete_turn(entry["id"])
+        if not answer:
+            answer = "Мастер задумался. Попробуйте ещё раз."
+        active = characters.get_active_character(user_id, peer_id=peer_id)
+        answer, keyboard = _apply_pending_check_from_answer(
+            answer, user_id, peer_id, active
+        )
+        save_history(peer_id, "assistant", answer)
+        send_message(peer_id, "📬 Ход из очереди разыгран:\n" + answer, keyboard=keyboard)
+        flushed += 1
+    return flushed
+
+
 def handle_fact_command(peer_id, text):
     parts = text.strip().split(maxsplit=2)
     if len(parts) == 1 or (len(parts) > 1 and parts[1].lower() == "список"):
         send_message(peer_id, "Журнал мира:\n" + world.get_world_facts(peer_id))
+        return
+    if len(parts) > 1 and parts[1].lower() == "журнал":
+        category = parts[2] if len(parts) > 2 else None
+        if category and world.normalize_journal_category(category) is None:
+            allowed = ", ".join(world.JOURNAL_CATEGORIES)
+            send_message(peer_id, f"Категории журнала: {allowed}.\nФормат: /факт журнал [категория]")
+            return
+        send_message(peer_id, world.format_journal_entries(peer_id, category))
         return
     send_message(
         peer_id,
@@ -939,6 +1008,7 @@ def handle_help_command(user_id, peer_id, text):
         "",
         "ИГРА:",
         "/мастер <действие> — обратиться к ИИ-мастеру и описать действие персонажа",
+        "/мастер очередь — разыграть ходы, сохранённые в очередь при недоступности модели",
         "/персонаж — список персонажей",
         "/персонаж карточка — лист активного персонажа",
         "/персонаж состояние — ХП, золото и инвентарь",
@@ -947,6 +1017,7 @@ def handle_help_command(user_id, peer_id, text):
         "/отдых длинный — полный отдых: HP, ячейки и кости хитов",
         "/зелье [сумма] — выпить обычное зелье лечения (2d4+2)",
         "/факт список — журнал подтверждённых фактов мира",
+        "/факт журнал [торговля|лут|слух|квест] — типизированные записи (покупки, добыча, слухи, квесты)",
         "",
         "КАМПАНИИ:",
         "/кампания — текущая кампания и список доступных",
@@ -981,6 +1052,7 @@ def handle_help_command(user_id, peer_id, text):
         "ПЕРСОНАЖ И ЭКОНОМИКА:",
         "/персонаж предмет добавить НАЗВАНИЕ",
         "/персонаж предмет убрать НАЗВАНИЕ",
+        "/персонаж восстановить [ID] — вернуть персонажа из архива",
         "/кошелёк — посмотреть баланс",
         "/торговля список — предложения торговцев",
         "/торговля купить ID — купить предмет",
@@ -2334,6 +2406,32 @@ def handle_character_command(user_id, peer_id, text):
         send_message(peer_id, "Перемещение персонажа в архив отменено.")
         return
 
+    if command == "восстановить":
+        archived = characters.list_archived_characters(user_id)
+        character_id = parse_bounded_int(parts[2], 1) if len(parts) >= 3 else None
+        if character_id is None:
+            if not archived:
+                send_message(peer_id, "В архиве твоих персонажей нет.")
+            else:
+                lines = [
+                    "Архивные персонажи:",
+                    *[f"ID {item['id']} — {item['name']}" for item in archived],
+                    "",
+                    "Восстановить: /персонаж восстановить ID",
+                ]
+                send_message(peer_id, "\n".join(lines))
+            return
+        restored = characters.restore_archived_character(character_id, vk_user_id=user_id)
+        if restored:
+            send_message(
+                peer_id,
+                f"Персонаж «{restored['name']}» восстановлен из архива, состояние "
+                f"кампаний сохранено.\nВыбрать его: /персонаж выбрать {restored['id']}",
+            )
+        else:
+            send_message(peer_id, "Архивный персонаж не найден или не принадлежит тебе.")
+        return
+
     if command in {"фото", "аватар"}:
         active = characters.get_active_character(user_id, peer_id=peer_id)
         if not active:
@@ -2363,7 +2461,8 @@ def handle_character_command(user_id, peer_id, text):
         "/персонаж удалить — выбрать персонажа для архивации\n"
         "/персонаж удалить ID — запросить архивирование\n"
         "/персонаж подтвердить удаление — подтвердить\n"
-        "/персонаж отмена удаления — отменить"
+        "/персонаж отмена удаления — отменить\n"
+        "/персонаж восстановить — список архива; /персонаж восстановить ID — вернуть героя"
     )
 
 
@@ -2627,6 +2726,30 @@ def main():
                     send_message(peer_id, answer)
                     continue
 
+                if player_message.casefold() in {"очередь", "queue"}:
+                    flushed = drain_turn_queue(user_id, peer_id)
+                    from app import turn_queue as _tq
+
+                    remaining = _tq.list_turns(peer_id, user_id)
+                    if remaining:
+                        send_message(
+                            peer_id,
+                            f"Модель всё ещё недоступна: в очереди ходов осталось {len(remaining)}. "
+                            "Отправь /мастер очередь позже — ходы не потеряны.",
+                        )
+                    elif flushed:
+                        send_message(peer_id, f"Очередь ходов разыграна: {flushed}.")
+                    else:
+                        send_message(peer_id, "Очередь ходов пуста.")
+                    continue
+
+                # Older queued turns are replayed before this new one, so
+                # the conversation order is preserved across an outage.
+                from app import turn_queue as _tq
+
+                if _tq.list_turns(peer_id, user_id):
+                    drain_turn_queue(user_id, peer_id)
+
                 save_history(peer_id, "user", player_message)
 
                 if handle_free_text_combat_action(user_id, peer_id, player_message):
@@ -2703,44 +2826,59 @@ def main():
                         )
                         continue
 
+                    # Outbox: the turn is queued before the model call and
+                    # removed only after its answer is sent, so a provider
+                    # outage never loses the player's move.
+                    from app import turn_queue
+
+                    turn_id = turn_queue.enqueue_turn(peer_id, user_id, player_message)
+                    oldest = turn_queue.oldest_turn(peer_id, user_id)
+                    if oldest is None or oldest["id"] != turn_id:
+                        position = turn_queue.queue_position(turn_id, peer_id, user_id)
+                        send_message(
+                            peer_id,
+                            "⏳ Мастер ещё недоступен: ход сохранён в очередь "
+                            f"(позиция {position}).\n"
+                            "Отправь /мастер очередь, когда модель вернётся, — ход не потеряется.",
+                        )
+                        continue
+
                     answer = ask_master(peer_id, user_id, player_message)
                     if not answer:
                         answer = "Мастер задумался. Попробуйте ещё раз."
 
-                    pending_request = detect_pending_check_from_answer(answer, active)
-                    keyboard = None
-                    if pending_request:
-                        skill_key, dc, character_id, reason = pending_request
-                        # The character sheet, not the language model, is the
-                        # source of truth for the modifier shown to the player.
-                        check_label, check_bonus = _check_label_and_bonus(
-                            active, skill_key
-                        )
-                        if check_label is None or check_bonus is None:
-                            answer += (
-                                "\n\nПроверка не зарегистрирована: в карточке "
-                                "персонажа не найден точный бонус "
-                                + (check_label or "навыка/спасброска")
-                                + ". Исправь лист персонажа, затем повтори действие."
-                            )
-                        else:
-                            answer = correct_skill_bonus_in_answer(
-                                answer, active, skill_key
-                            )
-                            save_pending_check(
-                                user_id, peer_id, skill_key, dc, character_id, reason
-                            )
-                            keyboard = make_digital_roll_keyboard("skill", {
-                                "skill_key": skill_key,
-                                "dc": dc,
-                                "character_id": character_id,
-                            }, peer_id)
-
+                    answer, keyboard = _apply_pending_check_from_answer(
+                        answer, user_id, peer_id, active
+                    )
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer, keyboard=keyboard)
+                    turn_queue.complete_turn(turn_id)
                 except Exception as error:
                     print(f"Ошибка AI API: {error}")
-                    send_message(peer_id, "Мастер временно недоступен. Попробуйте позже.")
+                    queued = []
+                    try:
+                        from app import turn_queue as _tq
+
+                        queued = _tq.list_turns(peer_id, user_id)
+                    except Exception:
+                        queued = []
+                    if queued:
+                        attempts = queued[0]["attempts"] + 1
+                        try:
+                            from app import turn_queue as _tq2
+
+                            _tq2.record_failure(queued[0]["id"], str(error))
+                        except Exception:
+                            pass
+                        send_message(
+                            peer_id,
+                            "Мастер временно недоступен (ошибка модели "
+                            f"попытка {attempts}). Твой ход сохранён в очередь "
+                            f"и не потерян.\nКогда модель снова будет доступна, "
+                            "отправь /мастер очередь — ход будет разыгран.",
+                        )
+                    else:
+                        send_message(peer_id, "Мастер временно недоступен. Попробуйте позже.")
 
         except (requests.RequestException, RuntimeError) as error:
             print(f"Ошибка соединения с VK: {error}")

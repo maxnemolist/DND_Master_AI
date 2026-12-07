@@ -72,6 +72,7 @@ the existing `Location.state_flags` field. The VK/RealmAI pipeline now:
 - requires the specifically linked key for a locked door;
 - lets a lever or mechanism activate once and unlock its linked route;
 - checkpoints the changed location through the existing RealmAI persistence path.
+- traps and secrets are hidden interactables (`trap:`/`secret:` state flags): they appear in the scene only after a successful explicit search check (Investigation/Perception roll in the pipeline, never narrator fiat), and a discovered armed trap can be disarmed deterministically. Searching again after a failure is allowed and grants nothing twice.
 
 No new database table or schema migration is required: state is stored in
 `data/realmai.db` alongside the location. Keys explicitly added through
@@ -98,7 +99,7 @@ The web panel is a configuration and campaign-preparation tool; the VK bot remai
 - **Campaigns and NPCs** — browse RealmAI campaigns, locations and NPCs/enemies; manually adjust AC, HP, ability scores, disposition, description and personality.
 - **Player characters** — edit imported VK character identity, class, level, HP, AC and ability scores in the existing \`campaign.db\`.
 - **Character sheets** — open a Dice20-inspired browser sheet with HP, AC, initiative, speed, ability scores, attacks, saving throws, proficiencies, features, inventory, coins, resources, companions, level history and biography. Upload a JPG, PNG or WebP portrait (up to 8 MB) either in this panel or directly as a VK photo message after selecting the character with `/персонаж выбрать ID`; the bot validates and converts it to a 1024 px WebP thumbnail stored locally in `data/character_portraits/`. The same avatar appears in the character roster and character sheet in the web panel. Upload a Dice20 v1 `.json` export into the selected existing VK character; the import keeps the VK owner and PDF fields, stores the original export in `campaign.db`, and maps runtime counters and equipment into the sheet. Spells and optional sections appear only when present in the export. This is a local GM panel feature, not a public player link.
-- **Character archive** — archive a player character from the VK bot using `/персонаж удалить`, then choose an ID and confirm with `/персонаж подтвердить удаление` (or cancel with `/персонаж отмена удаления`). The local admin sheet has a separate **В архив** action that requires the exact character name. Archiving hides the character from active lists and clears its active selection, while retaining the complete record in `character_archive`.
+- **Character archive** — archive a player character from the VK bot using `/персонаж удалить`, then choose an ID and confirm with `/персонаж подтвердить удаление` (or cancel with `/персонаж отмена удаления`). The local admin sheet has a separate **В архив** action that requires the exact character name. Archiving hides the character from active lists and clears its active selection, while retaining the complete record in `character_archive`. Archived characters can be restored without losing campaign state: in VK via `/персонаж восстановить [ID]`, or in the panel's archive list (**Восстановить** button). Restoring never auto-selects the hero; choose them again with `/персонаж выбрать ID`.
 - **Adventure import** — upload PDF, DOCX, TXT or Markdown, ask the selected model to extract a campaign draft, inspect extracted NPC stats and warnings, then import locations and NPCs into \`data/realmai.db\`. An optional VK \`peer_id\` binds the imported campaign to the conversation.
 
 Missing NPC stats are flagged and replaced by conservative temporary values so the database remains valid; always review warnings and correct imported values before play. The first version does not yet expose every field of advanced NPC combat stat blocks in a structured editor. Scanned adventure PDFs without a text layer need OCR support before import.
@@ -110,7 +111,8 @@ The panel stores non-secret model settings in ignored \`data/ai_provider.json\`.
 - `/помощь` — show all player commands
 - `/сессия начать` / `/сессия завершить` — open or close the game session; any player can start or end the table session
 - `/сессия статус` — show session status
-- `/мастер <действие>` — send an action to the AI game master; the first action opens a session automatically
+- `/мастер <действие>` — send an action to the AI game master; the first action opens a session automatically. If the model is unavailable, the turn is saved to a persistent queue instead of being lost
+- `/мастер очередь` — replay turns queued during a model outage (older queued turns also replay automatically before a new `/мастер` action)
 - `/бой начать NPC1, NPC2` — ask the bot to start an encounter
 - `/бой статус` — show initiative, HP and AC
 - `/бой атака ИМЯ_NPC` — request an attack with the equipped main-hand weapon
@@ -122,7 +124,9 @@ The panel stores non-secret model settings in ignored \`data/ai_provider.json\`.
 - `/персонаж импорт` — import a PDF sheet
 - `/персонаж выбрать ID` — select a character
 - `/персонаж фото` — request portrait upload; then send the photo as a separate VK message. After `/персонаж фото`, the next photo sent within 10 minutes is saved as that character's avatar; ordinary photos in chat do not change portraits. You can also send a photo with `/персонаж фото` as its caption.
+- `/персонаж восстановить` / `/персонаж восстановить ID` — list archived characters or restore one (campaign state is preserved; select the hero again afterwards)
 - `/факт список` — show canon facts
+- `/факт журнал [торговля|лут|слух|квест]` — show the typed campaign journal (completed purchases are recorded automatically)
 - `/бросок 13` — submit a physical d20 result for an outstanding check
 
 ## Bot as the game master
@@ -164,4 +168,14 @@ For full 2024 combat integration, the character sheet schema, weapon mastery, cl
 - Existing `campaign.db` is not migrated or replaced.
 - RealmAI writes to a separate `data/realmai.db`.
 - The mapping table `realm_vk_campaigns` is added to the existing SQLite database without deleting old data.
-- Back up both databases before changing versions.
+- Back up both databases before changing versions, and restore with one command (integrity-checked, with a pre-restore safety copy):
+
+```bash
+python scripts/backup_databases.py --vk-db campaign.db --realmai-db data/realmai.db
+python scripts/backup_databases.py restore backups/<timestamp> --vk-db campaign.db --realmai-db data/realmai.db
+```
+
+## Optional components
+
+- The live VK runtime needs only `requirements.txt`. `discord.py` is **not** required (the `bot/cogs|views|embeds` Discord frontend is legacy upstream code and is not started), and neither is `chromadb` (semantic memory stays disabled in the VK integration).
+- Tesseract OCR (Russian + English data) is optional and only needed for scanned/image-only PDF character sheets; fillable and text-layer PDFs work without it.

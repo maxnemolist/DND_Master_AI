@@ -11,6 +11,11 @@ schema migration is required. Reserved flag keys are:
     lever:<name>:unlocks:<exit>       bool (relationship)
     mechanism:<name>:activated        bool
     mechanism:<name>:unlocks:<exit>   bool (relationship)
+    trap:<name>:armed                 bool
+    trap:<name>:discovered            bool
+    trap:<name>:sprung                bool
+    trap:<name>:disarmed              bool
+    secret:<name>:found               bool
     exit:<name>:unlocked              bool
 
 Names in reserved keys must not contain colons. Other boolean state_flags are
@@ -24,7 +29,19 @@ from typing import Any
 
 from world.location import Location
 
-_INTERACTABLE_KINDS = frozenset({"door", "lever", "mechanism"})
+_INTERACTABLE_KINDS = frozenset({"door", "lever", "mechanism", "trap", "secret"})
+_SEARCH_RE = re.compile(
+    r"\b(?:обыскива\w*|ищ\w*|отыскива\w*|осматрива\w*|осмотр\w*|проверя\w*|"
+    r"изуча\w*|search\w*|inspect\w*|investigat\w*)\b",
+    re.IGNORECASE,
+)
+_DISARM_RE = re.compile(
+    r"\b(?:обезвред\w*|обезвреж\w*|разбира\w*|разряж\w*|отключа\w*|disarm\w*)\b",
+    re.IGNORECASE,
+)
+_TOUCH_RE = re.compile(
+    r"\b(?:трога\w*|каса\w*|touch\w*)\b", re.IGNORECASE,
+)
 _DOOR_OPEN_RE = re.compile(
     r"\b(?:откры\w*|распах\w*|open\w*)\b", re.IGNORECASE,
 )
@@ -45,6 +62,7 @@ _NEGATED_INTERACTION_RE = re.compile(
     r"(?:откры\w*|распах\w*|закры\w*|захлоп\w*|отпер\w*|"
     r"разблокир\w*|дерга\w*|дёрга\w*|тян\w*|потян\w*|"
     r"нажима\w*|надавлива\w*|поворачива\w*|крут\w*|"
+    r"обыскива\w*|осматрива\w*|обезвред\w*|обезвреж\w*|разбира\w*|трога\w*|"
     r"активир\w*|включа\w*|pull\w*|push\w*|press\w*|"
     r"turn\w*|activate\w*|flip\w*)\b",
     re.IGNORECASE,
@@ -62,6 +80,12 @@ class InteractableState:
     activated: bool | None = None
     unlocks: list[str] = field(default_factory=list)
     key_items: list[str] = field(default_factory=list)
+    # Trap/secret lifecycle (hidden until discovered/found).
+    armed: bool | None = None
+    discovered: bool = False
+    sprung: bool = False
+    disarmed: bool = False
+    found: bool = False
 
 
 @dataclass(frozen=True)
@@ -106,6 +130,8 @@ def _parse_reserved_key(key: str) -> tuple[str, str, str, str] | None:
             "door": {"open", "locked", "unlocks", "key"},
             "lever": {"activated", "unlocks"},
             "mechanism": {"activated", "unlocks"},
+            "trap": {"armed", "discovered", "sprung", "disarmed"},
+            "secret": {"found"},
         }[kind]
         if property_name not in allowed:
             return None
@@ -146,6 +172,16 @@ def get_interactables(location: Location | None) -> dict[str, InteractableState]
             state.locked = value
         elif property_name == "activated":
             state.activated = value
+        elif property_name == "armed":
+            state.armed = value
+        elif property_name == "discovered":
+            state.discovered = value
+        elif property_name == "sprung":
+            state.sprung = value
+        elif property_name == "disarmed":
+            state.disarmed = value
+        elif property_name == "found":
+            state.found = value
         elif property_name == "unlocks" and value and suffix not in state.unlocks:
             state.unlocks.append(suffix)
         elif property_name == "key" and value and suffix not in state.key_items:
@@ -153,23 +189,107 @@ def get_interactables(location: Location | None) -> dict[str, InteractableState]
     return {state.name: state for state in result.values()}
 
 
+def _is_visible(state: InteractableState) -> bool:
+    """Traps/secrets stay hidden until a search actually reveals them."""
+    if state.kind == "trap":
+        return bool(state.discovered or state.sprung or state.disarmed)
+    if state.kind == "secret":
+        return bool(state.found)
+    return True
+
+
 def get_interactable_names(location: Location | None) -> list[str]:
-    """Canonical names of visible doors, levers and mechanisms."""
-    return list(get_interactables(location))
+    """Canonical names of *visible* interactables (hidden traps/secrets omitted)."""
+    return [
+        state.name for state in get_interactables(location).values()
+        if _is_visible(state)
+    ]
 
 
 def describe_interactables(location: Location | None) -> list[str]:
     """Human-readable, player-visible object states for scene context."""
     descriptions: list[str] = []
     for state in get_interactables(location).values():
+        if not _is_visible(state):
+            continue
         if state.kind == "door":
             status = "заперта" if state.locked else (
                 "открыта" if state.is_open else "закрыта"
             )
+            descriptions.append(f"{state.name} — {status}")
+        elif state.kind == "trap":
+            if state.disarmed:
+                status = "обнаружена, обезврежена"
+            elif state.sprung:
+                status = "обнаружена, сработала"
+            else:
+                status = "обнаружена, взведена"
+            descriptions.append(f"Ловушка «{state.name}» — {status}")
+        elif state.kind == "secret":
+            descriptions.append(f"Секрет «{state.name}» — найден")
         else:
             status = "активирован" if state.activated else "не активирован"
-        descriptions.append(f"{state.name} — {status}")
+            descriptions.append(f"{state.name} — {status}")
     return descriptions
+
+
+def resolve_search(
+    location: Location | None,
+    *,
+    success: bool,
+    actor_name: str = "Персонаж",
+    target_name: str | None = None,
+) -> InteractionResult:
+    """Deterministic outcome of a search/investigation check.
+
+    On success reveals at most one still-hidden trap and one still-hidden
+    secret (a named target restricts the reveal to that object). On
+    failure nothing changes: searching again is allowed, nothing is
+    silently granted. The dice check itself lives in the pipeline/VK
+    layer; this function only applies its mechanical result.
+    """
+    area = target_name or "местность"
+    if location is None or not success:
+        return InteractionResult(
+            summary=f"{actor_name} обыскивает {area} и ничего не находит.",
+        )
+    wanted = target_name.casefold() if target_name else None
+    states = list(get_interactables(location).values())
+    if wanted:
+        targeted = [s for s in states if s.name.casefold() == wanted]
+        if targeted:
+            states = targeted
+    found_parts: list[str] = []
+    flags = location.state_flags
+    for state in states:
+        if (
+            state.kind == "trap"
+            and state.armed is not False
+            and not state.discovered
+            and not state.sprung
+            and not state.disarmed
+        ):
+            flags[_flag_key("trap", state.name, "discovered")] = True
+            found_parts.append(f"обнаружена ловушка «{state.name}»")
+            break
+    for state in states:
+        if state.kind == "secret" and not state.found:
+            flags[_flag_key("secret", state.name, "found")] = True
+            found_parts.append(f"найден секрет «{state.name}»")
+            break
+    if not found_parts:
+        return InteractionResult(
+            summary=f"{actor_name} обыскивает {area} и ничего нового не находит.",
+        )
+    summary = (
+        f"{actor_name} обыскивает {area} и находит: "
+        + "; ".join(found_parts)
+        + "."
+    )
+    return InteractionResult(
+        summary=summary,
+        outcome_facts="Search result: " + "; ".join(found_parts) + ".",
+    )
 
 
 def get_exit_blocker(location: Location | None, exit_name: str) -> str | None:
@@ -279,6 +399,64 @@ def interact_with_object(
         )
 
     flags = location.state_flags
+    raw = raw_input or ""
+    if state.kind == "trap":
+        if state.disarmed:
+            return InteractionResult(
+                summary=f"Ловушка «{state.name}» уже обезврежена.",
+            )
+        if state.sprung:
+            return InteractionResult(
+                summary=f"Ловушка «{state.name}» уже сработала.",
+            )
+        if _DISARM_RE.search(raw):
+            if not state.discovered:
+                return InteractionResult(
+                    summary=f"{actor_name} не замечает механизма ловушки «{state.name}», чтобы её обезвредить.",
+                )
+            flags[_flag_key("trap", state.name, "disarmed")] = True
+            flags[_flag_key("trap", state.name, "armed")] = False
+            return InteractionResult(
+                summary=f"{actor_name} обезвреживает ловушку «{state.name}».",
+                outcome_facts=f"Trap {state.name} is discovered and disarmed.",
+            )
+        if _SEARCH_RE.search(raw):
+            if state.discovered:
+                return InteractionResult(
+                    summary=f"Ловушка «{state.name}» уже обнаружена и взведена.",
+                )
+            flags[_flag_key("trap", state.name, "discovered")] = True
+            return InteractionResult(
+                summary=f"{actor_name} обнаруживает признаки ловушки «{state.name}».",
+                outcome_facts=f"Trap {state.name} is discovered (still armed).",
+            )
+        if _MECHANISM_ACTIVATE_RE.search(raw) or _TOUCH_RE.search(raw):
+            flags[_flag_key("trap", state.name, "discovered")] = True
+            flags[_flag_key("trap", state.name, "sprung")] = True
+            flags[_flag_key("trap", state.name, "armed")] = False
+            return InteractionResult(
+                summary=f"Ловушка «{state.name}» срабатывает!",
+                outcome_facts=f"Trap {state.name} is sprung.",
+            )
+        return InteractionResult(
+            summary=f"Ловушка «{state.name}» не меняется. Её нужно обыскать, обезвредить или осторожно обойти.",
+        )
+
+    if state.kind == "secret":
+        if state.found:
+            return InteractionResult(
+                summary=f"Секрет «{state.name}» уже найден.",
+            )
+        if _SEARCH_RE.search(raw):
+            flags[_flag_key("secret", state.name, "found")] = True
+            return InteractionResult(
+                summary=f"{actor_name} находит секрет: «{state.name}».",
+                outcome_facts=f"Secret {state.name} is found.",
+            )
+        return InteractionResult(
+            summary=f"{actor_name} не находит секрет «{state.name}». Его нужно обыскать.",
+        )
+
     if state.kind == "door":
         open_requested = bool(_DOOR_OPEN_RE.search(raw_input or ""))
         close_requested = bool(_DOOR_CLOSE_RE.search(raw_input or ""))

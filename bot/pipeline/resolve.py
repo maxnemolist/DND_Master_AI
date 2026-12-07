@@ -22,6 +22,7 @@ from ai.models import InterpretedAction, MechanicsOutcome, PublicEffects
 from engine.character import (
     Character,
     SKILL_ABILITY,
+    Skill,
     compute_modifier,
     compute_skill_modifier,
 )
@@ -213,11 +214,13 @@ async def resolve_mechanics(
         )
 
     if at == ActionType.SEARCH:
-        summary = (
-            f"{action.actor_name} searches "
-            f"{action.target_name or 'the surroundings'}."
+        return resolve_search_action(
+            action=action,
+            actor_name=actor_name,
+            location=location,
+            session=session,
+            side=side,
         )
-        return MechanicsOutcome(summary=summary, player_intent=intent)
 
     if at == ActionType.TALK:
         # TALK in combat is the TRUCE path (CHA check vs
@@ -1127,6 +1130,66 @@ def _find_actor_character(
         if char.name == actor_name:
             return char
     return None
+
+
+def resolve_search_action(
+    *,
+    action: InterpretedAction,
+    actor_name: str,
+    location: Location | None,
+    session: "GameSession | None",
+    side: ResolveSideChannel,
+) -> MechanicsOutcome:
+    """Resolve a SEARCH action as an explicit skill check.
+
+    Searching for traps/secrets is never auto-successful: the actor rolls
+    Investigation (or the inferred skill) against the usual DC table, and
+    only a success reveals hidden traps/secrets declared in the location
+    flags (see :func:`world.interactions.resolve_search`). Without a
+    reachable character the legacy free-form summary is preserved.
+    """
+    from bot.pipeline.narrate import build_player_intent
+    from world.interactions import resolve_search
+
+    intent = build_player_intent(action)
+    legacy_summary = (
+        f"{action.actor_name} searches "
+        f"{action.target_name or 'the surroundings'}."
+    )
+    character = _find_actor_character(action.actor_name, session)
+    if character is None:
+        return MechanicsOutcome(summary=legacy_summary, player_intent=intent)
+
+    skill = infer_skill_from_text(
+        action.raw_input or "",
+        extra_texts=(action.target_name or "",),
+    ) or Skill.INVESTIGATION
+    dc = compute_skill_check_dc(
+        text=action.raw_input or "", skill=skill, target_npc=None,
+    )
+    modifier = compute_skill_modifier(character, skill)
+    expression = f"1d20+{modifier}" if modifier >= 0 else f"1d20{modifier}"
+    check = roll_check(expression, dc=dc)
+    side.pending_dice_embeds.append(
+        ("skill_check", check, action.actor_name, skill),
+    )
+    success = check.total >= check.dc
+    result = resolve_search(
+        location,
+        success=success,
+        actor_name=action.actor_name,
+        target_name=action.target_name,
+    )
+    facts = (
+        f"{result.outcome_facts} "
+        f"Search check: skill={skill.value} total={check.total} "
+        f"DC={check.dc} outcome={check.outcome.value}."
+    ).strip()
+    return MechanicsOutcome(
+        summary=f"{result.summary} ({skill.value} {check.total} vs DC {check.dc})",
+        player_intent=intent,
+        outcome_facts=facts,
+    )
 
 
 def resolve_improvise(

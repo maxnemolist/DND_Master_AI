@@ -307,7 +307,8 @@ def add_world_fact(
         return int(cursor.lastrowid)
 
 
-def get_world_facts(peer_id: int, db_path: str | None = None) -> str:
+def _fact_rows(peer_id: int, db_path: str | None = None) -> list[tuple]:
+    """All visible fact rows (id, category, fact) for a peer's active scope."""
     path = db_path or _db_path()
     with sqlite3.connect(path) as db:
         _ensure_campaign_tables(db)
@@ -321,25 +322,93 @@ def get_world_facts(peer_id: int, db_path: str | None = None) -> str:
                 (int(peer_id),),
             ).fetchone()
             first_id = int(offset[0]) if offset else 0
-            rows = db.execute(
+            return db.execute(
                 """SELECT id, category, fact FROM world_facts
                    WHERE peer_id = ? AND id >= ? ORDER BY id""",
                 (int(peer_id), first_id),
             ).fetchall()
-        else:
-            campaign_id = str(binding[0])
-            rows = None
-    if binding:
-        migrate_peer_memory(peer_id, campaign_id, path)
-        with sqlite3.connect(path) as db:
-            rows = db.execute(
-                """SELECT id, category, fact FROM campaign_world_facts
-                   WHERE campaign_id = ? ORDER BY id""",
-                (campaign_id,),
-            ).fetchall()
+        campaign_id = str(binding[0])
+    migrate_peer_memory(peer_id, campaign_id, path)
+    with sqlite3.connect(path) as db:
+        return db.execute(
+            """SELECT id, category, fact FROM campaign_world_facts
+               WHERE campaign_id = ? ORDER BY id""",
+            (campaign_id,),
+        ).fetchall()
+
+
+def get_world_facts(peer_id: int, db_path: str | None = None) -> str:
+    rows = _fact_rows(peer_id, db_path)
     if not rows:
         return "Подтверждённых фактов пока нет."
     return "\n".join(f"[{row[0]}] {row[1]}: {row[2]}" for row in rows)
+
+
+JOURNAL_CATEGORIES = ("торговля", "лут", "слух", "квест")
+_JOURNAL_ALIASES = {
+    "торговля": "торговля", "торговли": "торговля", "trade": "торговля",
+    "лут": "лут", "добыча": "лут", "loot": "лут",
+    "слух": "слух", "слухи": "слух", "rumor": "слух", "rumour": "слух",
+    "квест": "квест", "квесты": "квест", "quest": "квест",
+}
+
+
+def normalize_journal_category(category: str) -> str | None:
+    return _JOURNAL_ALIASES.get(str(category or "").strip().casefold())
+
+
+def add_journal_entry(
+    peer_id: int, category: str, text: str, db_path: str | None = None
+) -> int:
+    """Append a typed journal entry (trade/loot/rumor/quest) to the fact log."""
+    normalized = normalize_journal_category(category)
+    if normalized is None:
+        allowed = ", ".join(JOURNAL_CATEGORIES)
+        raise ValueError(f"Неизвестная категория журнала. Допустимо: {allowed}.")
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        raise ValueError("Текст записи журнала не может быть пустым.")
+    if len(cleaned) > 500:
+        raise ValueError("Текст записи журнала не длиннее 500 символов.")
+    return add_world_fact(peer_id, normalized, cleaned, db_path)
+
+
+def list_journal_entries(
+    peer_id: int,
+    category: str | None = None,
+    db_path: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    """Recent typed journal entries, optionally filtered by category."""
+    wanted = normalize_journal_category(category) if category else None
+    if category and wanted is None:
+        return []
+    entries = [
+        {"id": row[0], "category": row[1], "fact": row[2]}
+        for row in _fact_rows(peer_id, db_path)
+        if normalize_journal_category(row[1]) is not None
+        and (wanted is None or normalize_journal_category(row[1]) == wanted)
+    ]
+    return entries[-max(1, int(limit)):]
+
+
+def format_journal_entries(
+    peer_id: int,
+    category: str | None = None,
+    db_path: str | None = None,
+    limit: int = 50,
+) -> str:
+    entries = list_journal_entries(peer_id, category, db_path, limit)
+    if not entries:
+        return "Журнал пуст — подтверждённых записей пока нет."
+    lines = ["📖 Журнал кампании:"]
+    for current in JOURNAL_CATEGORIES:
+        group = [e for e in entries if normalize_journal_category(e["category"]) == current]
+        if not group:
+            continue
+        lines.append(f"\n{current.capitalize()}:")
+        lines.extend(f"- [{e['id']}] {e['fact']}" for e in group)
+    return "\n".join(lines)
 
 
 def delete_world_fact(peer_id: int, fact_id: int, db_path: str | None = None) -> bool:

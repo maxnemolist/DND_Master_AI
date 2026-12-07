@@ -1,0 +1,549 @@
+"""Stage 4/5 + remaining P2 coverage: spell slots on level-up, initiative
+single-source, legendary actions in round 1, explicit search checks for
+traps/secrets, typed fact journal, model-outage turn queue, backup
+restore, AI metrics/cache, and campaign.db schema/orphan audit.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app import characters
+
+
+def _hero_data(**overrides):
+    data = {
+        "name": "Герой",
+        "level": 3,
+        "class": "Волшебник",
+        "hit_dice": "3d6",
+        "constitution": 12,
+        "experience": 900,
+        "max_hp": "20",
+        "hp": "20",
+        "armor_class": "12",
+        "game_state": {
+            "current_hp": 20,
+            "max_hp": 20,
+            "gold": 30,
+            "extra_inventory": [],
+            "spell_slots": [4, 2],
+            "used_slots": [4, 1],
+            "hit_dice_used": {},
+        },
+    }
+    data.update(overrides)
+    return data
+
+
+class _DbTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self.temp.name) / "campaign.db")
+        self.patches = [
+            patch("app.characters.DB_PATH", self.db_path),
+            patch("app.economy.DB_PATH", self.db_path),
+            patch("app.party.DB_PATH", self.db_path),
+            patch("app.world.DB_PATH", self.db_path),
+        ]
+        for item in self.patches:
+            item.start()
+        from app import economy, party, world
+
+        self.world = world
+        self.economy = economy
+        characters.init_characters()
+        characters.init_active_characters()
+        party.init_party()
+        economy.init_economy()
+        world.init_world_facts()
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                """INSERT INTO characters (id, vk_user_id, name, data, pdf_hash, active)
+                   VALUES (1, 100, 'Герой', ?, 'hash', 1)""",
+                (json.dumps(_hero_data(), ensure_ascii=False),),
+            )
+        from app.campaign_memory import bind_peer_to_campaign
+
+        bind_peer_to_campaign(9001, "campaign-a", self.db_path)
+        self.assertTrue(characters.select_character(100, 1, peer_id=9001))
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.temp.cleanup()
+
+
+class SpellSlotsLevelUpTests(_DbTestCase):
+    def test_level_up_refreshes_list_slots_and_keeps_spent(self):
+        ok, message = characters.adjust_experience(100, 1, 1800, peer_id=9001)
+        self.assertTrue(ok, message)
+        active = characters.get_active_character(100, peer_id=9001)
+        state = active["data"]["game_state"]
+        self.assertEqual(active["data"]["level"], 4)
+        self.assertEqual(state["spell_slots"], [4, 3])  # wizard 3 -> 4
+        self.assertEqual(state["used_slots"], [4, 1])   # spent stays spent
+        self.assertEqual(state["max_hp"], 25)           # d6 avg 4 + CON 1
+
+    def test_dict_slots_form(self):
+        state = {
+            "spell_slots_max": {1: 4, 2: 2},
+            "spell_slots_remaining": {1: 0, 2: 1},
+        }
+        changed = characters._apply_spell_slots_for_level(state, "wizard", 4)
+        self.assertTrue(changed)
+        self.assertEqual(state["spell_slots_max"], {"1": 4, "2": 3})
+        self.assertEqual(state["spell_slots_remaining"], {"1": 0, "2": 2})
+
+    def test_warlock_pact_list_form(self):
+        state = {"spell_slots": [2], "used_slots": [2]}
+        changed = characters._apply_spell_slots_for_level(state, "колдун", 11)
+        self.assertTrue(changed)
+        self.assertEqual(state["spell_slots"], [3])
+        self.assertEqual(state["used_slots"], [2])
+
+    def test_unknown_class_leaves_slots_untouched(self):
+        state = {"spell_slots": [2], "used_slots": [1]}
+        changed = characters._apply_spell_slots_for_level(state, "Космонавт", 5)
+        self.assertFalse(changed)
+        self.assertEqual(state, {"spell_slots": [2], "used_slots": [1]})
+
+
+class InitiativeConsistencyTests(_DbTestCase):
+    def test_helper_resolves_all_import_paths(self):
+        self.assertEqual(characters.initiative_bonus({"initiative": "+3"}), 3)
+        self.assertEqual(characters.initiative_bonus({"initiative": -1}), -1)
+        # Older PDF sheets: initiative only in the raw form widget.
+        self.assertEqual(
+            characters.initiative_bonus({"fields": {"text_13wrft": "+2"}}), 2
+        )
+        self.assertIsNone(characters.initiative_bonus({}))
+        self.assertIsNone(characters.initiative_bonus({"initiative": "abc"}))
+
+    def test_combat_builder_uses_field_widget_initiative(self):
+        from app import vk_combat
+
+        member = {
+            "id": 1, "user_id": 100, "name": "Герой",
+            "data": {
+                "race": "human", "class": "fighter", "level": "3",
+                "strength": "16", "dexterity": "12", "constitution": "14",
+                "intelligence": "10", "wisdom": "10", "charisma": "10",
+                "hp": "20", "max_hp": "20", "armor_class": "15",
+                "fields": {"text_13wrft": "+5"},
+            },
+        }
+        with patch.object(vk_combat.characters, "get_game_state",
+                          return_value={"current_hp": 20, "max_hp": 20}), \
+             patch.object(vk_combat.characters, "update_character_data"):
+            character, _, _, _ = vk_combat._build_player_character(member)
+        self.assertEqual(character.initiative_bonus, 5)
+
+    def test_panel_detail_and_save_use_same_initiative(self):
+        import admin_server
+
+        detail = admin_server.get_player_character_detail(1)
+        self.assertEqual(detail["initiative"], "")  # hero fixture has none
+        admin_server.update_player_character(1, {"initiative": "+4"})
+        detail = admin_server.get_player_character_detail(1)
+        self.assertEqual(detail["initiative"], "+4")
+        row = characters.get_character(100, 1)
+        data = json.loads(row[2])
+        self.assertEqual(data["initiative"], "+4")
+        self.assertEqual(characters.initiative_bonus(data), 4)
+
+
+class LegendaryRoundOneTests(unittest.TestCase):
+    def _combatants(self):
+        from engine.character import (
+            Ability, AbilityScores, Character, CharacterClass, Race, Size,
+        )
+        from engine.combat import Combatant, CombatSide
+        from engine.inventory import create_inventory
+        from engine.npc_library import get_archetype
+
+        def make(name, side, hp, stat_block=None):
+            character = Character(
+                name=name, race=Race.HUMAN, char_class=CharacterClass.FIGHTER,
+                level=5,
+                ability_scores=AbilityScores(STR=16, DEX=14, CON=14, INT=10, WIS=10, CHA=10),
+                hp=hp, max_hp=40, ac=15, speed=30, proficiency_bonus=3,
+                saving_throw_proficiencies=(Ability.STR, Ability.CON),
+                hit_die="d10", size=Size.MEDIUM,
+            )
+            return Combatant(
+                name=name, side=side, character=character,
+                inventory=create_inventory(), stat_block=stat_block,
+            )
+
+        boss_block = get_archetype("generic_boss")
+        hero = make("Магнус", CombatSide.PLAYER, 30)
+        boss = make("Босс", CombatSide.ENEMY, 40, stat_block=boss_block)
+        return hero, boss, boss_block
+
+    def test_boss_starts_round_one_with_legendary_points(self):
+        from engine.combat import start_combat
+
+        hero, boss, block = self._combatants()
+        with patch("engine.combat.roll", return_value=SimpleNamespace(total=10)):
+            start_combat([hero, boss])
+        self.assertEqual(
+            boss.legendary_points_remaining, block.legendary_points_per_round
+        )
+        self.assertGreater(boss.legendary_points_remaining, 0)
+
+    def test_picker_prefers_cost_one_until_desperate(self):
+        from engine.npc_ai.legendary import _pick_legendary
+
+        _hero, boss, block = self._combatants()
+        boss.legendary_points_remaining = block.legendary_points_per_round
+        chosen = _pick_legendary(block.legendary_actions, boss)
+        self.assertEqual(chosen.cost, 1)
+        boss.character.hp = 4  # below 30%: desperation cost-3
+        chosen = _pick_legendary(block.legendary_actions, boss)
+        self.assertEqual(chosen.cost, 3)
+
+    def test_legendary_action_fires_before_boss_first_turn(self):
+        from engine.combat import start_combat
+        from engine.npc_ai.legendary import maybe_spend_legendary_action
+
+        hero, boss, block = self._combatants()
+        with patch("engine.combat.roll", return_value=SimpleNamespace(total=10)):
+            state = start_combat([hero, boss])
+        hp_before = hero.character.hp
+        summary = maybe_spend_legendary_action(state, boss, hero)
+        self.assertIsNotNone(summary)
+        self.assertEqual(
+            boss.legendary_points_remaining,
+            block.legendary_points_per_round - 1,
+        )
+        self.assertLess(hero.character.hp, hp_before)
+
+
+class DamagePromptTests(unittest.TestCase):
+    def test_physical_damage_total_bounds_and_hint(self):
+        from app import vk_combat
+
+        vk_combat._validate_physical_damage_total(8, "1d8")
+        vk_combat._validate_physical_damage_total(14, "2d8+2")
+        vk_combat._validate_physical_damage_total(5, "")  # unknown expr: skip
+        with self.assertRaisesRegex(ValueError, "модификатор характеристики бот прибавит сам"):
+            vk_combat._validate_physical_damage_total(11, "1d8")
+        with self.assertRaises(ValueError):
+            vk_combat._validate_physical_damage_total(0, "1d8")
+
+
+class TrapSecretSearchTests(unittest.TestCase):
+    def _location(self):
+        from world.location import Location
+
+        return Location(
+            name="Подвал",
+            description="Тёмный подвал.",
+            state_flags={
+                "trap:Натяжная проволока:armed": True,
+                "trap:Натяжная проволока:discovered": False,
+                "secret:Тайник под плитой:found": False,
+            },
+        )
+
+    def test_hidden_until_successful_search(self):
+        from world.interactions import (
+            describe_interactables, get_interactable_names, resolve_search,
+        )
+
+        location = self._location()
+        self.assertEqual(get_interactable_names(location), [])
+        self.assertEqual(describe_interactables(location), [])
+
+        failed = resolve_search(location, success=False, actor_name="Магнус")
+        self.assertIn("ничего не находит", failed.summary)
+        self.assertFalse(location.state_flags["trap:Натяжная проволока:discovered"])
+
+        found = resolve_search(location, success=True, actor_name="Магнус")
+        self.assertIn("ловушка", found.summary)
+        self.assertTrue(location.state_flags["trap:Натяжная проволока:discovered"])
+        self.assertTrue(location.state_flags["secret:Тайник под плитой:found"])
+        self.assertEqual(len(get_interactable_names(location)), 2)
+        self.assertTrue(any("Ловушка" in line for line in describe_interactables(location)))
+
+        again = resolve_search(location, success=True, actor_name="Магнус")
+        self.assertIn("ничего нового", again.summary)
+
+    def test_disarm_requires_discovery(self):
+        from world.interactions import interact_with_object
+
+        location = self._location()
+        blind = interact_with_object(
+            location, target_name="Натяжная проволока",
+            raw_input="Я хочу обезвредить ловушку", actor_name="Магнус",
+        )
+        self.assertIn("не замечает", blind.summary)
+        location.state_flags["trap:Натяжная проволока:discovered"] = True
+        disarmed = interact_with_object(
+            location, target_name="Натяжная проволока",
+            raw_input="Я обезвреживаю ловушку", actor_name="Магнус",
+        )
+        self.assertIn("обезвреживает", disarmed.summary)
+        self.assertTrue(location.state_flags["trap:Натяжная проволока:disarmed"])
+        self.assertFalse(location.state_flags["trap:Натяжная проволока:armed"])
+
+    def test_pipeline_search_is_an_explicit_check(self):
+        from ai.models import InterpretedAction
+        from bot.pipeline.resolve import ResolveSideChannel, resolve_search_action
+        from engine.validators import ActionType
+
+        location = self._location()
+        action = InterpretedAction(
+            action_type=ActionType.SEARCH,
+            actor_name="Магнус",
+            target_name="комната",
+            raw_input="I search the room for traps",
+        )
+        session = SimpleNamespace(
+            characters={"u": SimpleNamespace(name="Магнус")}, combat_state=None
+        )
+        side = ResolveSideChannel()
+        fake_check = SimpleNamespace(
+            total=18, dc=12, outcome=SimpleNamespace(value="success")
+        )
+        with patch("bot.pipeline.resolve.roll_check", return_value=fake_check), \
+             patch("bot.pipeline.resolve.compute_skill_modifier", return_value=5), \
+             patch("bot.pipeline.resolve.compute_skill_check_dc", return_value=12):
+            outcome = resolve_search_action(
+                action=action, actor_name="Магнус", location=location,
+                session=session, side=side,
+            )
+        self.assertIn("ловушка", outcome.summary)
+        self.assertTrue(location.state_flags["trap:Натяжная проволока:discovered"])
+        self.assertEqual(len(side.pending_dice_embeds), 1)
+
+        location2 = self._location()
+        fake_fail = SimpleNamespace(
+            total=3, dc=12, outcome=SimpleNamespace(value="failure")
+        )
+        with patch("bot.pipeline.resolve.roll_check", return_value=fake_fail), \
+             patch("bot.pipeline.resolve.compute_skill_modifier", return_value=5), \
+             patch("bot.pipeline.resolve.compute_skill_check_dc", return_value=12):
+            outcome = resolve_search_action(
+                action=action, actor_name="Магнус", location=location2,
+                session=session, side=ResolveSideChannel(),
+            )
+        self.assertIn("ничего не находит", outcome.summary)
+        self.assertFalse(location2.state_flags["trap:Натяжная проволока:discovered"])
+
+
+class JournalTests(_DbTestCase):
+    def test_typed_journal_and_purchase_hook(self):
+        import admin_server
+
+        self.world.add_journal_entry(9001, "лут", "Найден серебряный ключ")
+        self.world.add_journal_entry(9001, "слухи", "В городе неспокойно")
+        self.world.add_journal_entry(9001, "quest", "Довести караван до переправы")
+        with self.assertRaisesRegex(ValueError, "Неизвестная категория"):
+            self.world.add_journal_entry(9001, "погода", "Дождь")
+
+        loot = self.world.list_journal_entries(9001, "loot")
+        self.assertEqual([e["fact"] for e in loot], ["Найден серебряный ключ"])
+        formatted = self.world.format_journal_entries(9001)
+        for heading in ("Торговля", "Лут", "Слух", "Квест"):
+            if heading != "Торговля":
+                self.assertIn(heading, formatted)
+
+        offer_id = self.economy.create_offer(
+            100, 1, "Торговец А", "Факел", 4, peer_id=9001
+        )
+        ok, message = self.economy.purchase(100, 1, offer_id, peer_id=9001)
+        self.assertTrue(ok, message)
+        trade = self.world.list_journal_entries(9001, "торговля")
+        self.assertTrue(any("Факел" in e["fact"] for e in trade))
+
+        facts = admin_server._campaign_facts("campaign-a")
+        self.assertTrue(any("Факел" in f["fact"] for f in facts))
+        self.assertEqual(admin_server._campaign_facts("campaign-other"), [])
+
+
+class TurnQueueTests(_DbTestCase):
+    def test_fifo_queue_and_drain(self):
+        import main
+        from app import turn_queue
+
+        first = turn_queue.enqueue_turn(9001, 100, "Осматриваю таверну")
+        second = turn_queue.enqueue_turn(9001, 100, "Иду к барной стойке")
+        self.assertEqual(turn_queue.oldest_turn(9001, 100)["id"], first)
+        self.assertEqual(turn_queue.queue_position(second, 9001, 100), 2)
+        self.assertEqual(turn_queue.record_failure(first, "boom"), 1)
+
+        sent = []
+        answers = iter(["Ответ один", "Ответ два"])
+        with patch.object(main, "ask_master", side_effect=lambda *a: next(answers)), \
+             patch.object(main, "send_message", side_effect=lambda peer, text, keyboard=None: sent.append(text)), \
+             patch.object(main, "save_history", lambda *a, **k: None), \
+             patch.object(main.characters, "get_active_character", return_value=None):
+            flushed = main.drain_turn_queue(100, 9001)
+        self.assertEqual(flushed, 2)
+        self.assertEqual(turn_queue.list_turns(9001, 100), [])
+        self.assertTrue(any("Ответ один" in text for text in sent))
+
+    def test_drain_keeps_turn_on_failure(self):
+        import main
+        from app import turn_queue
+
+        turn_id = turn_queue.enqueue_turn(9001, 100, "Пробую ещё раз")
+        with patch.object(main, "ask_master", side_effect=RuntimeError("down")):
+            flushed = main.drain_turn_queue(100, 9001)
+        self.assertEqual(flushed, 0)
+        remaining = turn_queue.list_turns(9001, 100)
+        self.assertEqual([e["id"] for e in remaining], [turn_id])
+        self.assertEqual(remaining[0]["attempts"], 1)
+        with self.assertRaises(ValueError):
+            turn_queue.enqueue_turn(9001, 100, "   ")
+
+
+class BackupRestoreTests(unittest.TestCase):
+    def _db(self, path, value):
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE sample (value TEXT NOT NULL)")
+            db.execute("INSERT INTO sample VALUES (?)", (value,))
+
+    def test_restore_roundtrip_with_safety_copy(self):
+        from scripts.backup_databases import backup_databases, restore_databases
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vk_db, realmai_db = root / "campaign.db", root / "realmai.db"
+            self._db(vk_db, "vk-1")
+            self._db(realmai_db, "realmai-1")
+            result = backup_databases(
+                vk_db, realmai_db, output_dir=root / "backups", timestamp="t1"
+            )
+            with sqlite3.connect(vk_db) as db:
+                db.execute("UPDATE sample SET value = 'vk-2'")
+            restored = restore_databases(
+                Path(result["backup_dir"]),
+                vk_db=vk_db, realmai_db=realmai_db,
+                output_dir=root / "backups", timestamp="r1",
+            )
+            with sqlite3.connect(vk_db) as db:
+                self.assertEqual(db.execute("SELECT value FROM sample").fetchone(), ("vk-1",))
+            safety = Path(restored["safety_backup_dir"])
+            with sqlite3.connect(safety / "campaign.db") as db:
+                self.assertEqual(db.execute("SELECT value FROM sample").fetchone(), ("vk-2",))
+
+    def test_restore_refuses_corrupt_backup(self):
+        from scripts.backup_databases import backup_databases, restore_databases
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vk_db, realmai_db = root / "campaign.db", root / "realmai.db"
+            self._db(vk_db, "vk-1")
+            self._db(realmai_db, "realmai-1")
+            result = backup_databases(
+                vk_db, realmai_db, output_dir=root / "backups", timestamp="t1"
+            )
+            (Path(result["backup_dir"]) / "campaign.db").write_bytes(b"not sqlite")
+            with self.assertRaises(RuntimeError):
+                restore_databases(
+                    Path(result["backup_dir"]),
+                    vk_db=vk_db, realmai_db=realmai_db, output_dir=root / "b2",
+                )
+            with sqlite3.connect(vk_db) as db:
+                self.assertEqual(db.execute("SELECT value FROM sample").fetchone(), ("vk-1",))
+
+
+class AiReliabilityTests(unittest.TestCase):
+    def test_identical_requests_are_cached_and_counted(self):
+        import httpx
+
+        from ai.client import AIClient, get_ai_metrics
+
+        before = get_ai_metrics()
+
+        class FakeResponse:
+            text = ""
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "message": {"role": "assistant", "content": "Текст ответа", "thinking": ""},
+                    "done_reason": "stop",
+                    "prompt_eval_count": 1,
+                    "eval_count": 1,
+                }
+
+        with patch("ai.client.httpx.Client") as http_client_cls, \
+             patch("ai.client.load_provider_settings", return_value={
+                 "provider": "ollama", "model": "qwen3.5:4b",
+                 "base_url": "http://localhost:11434",
+             }), patch.dict("os.environ", {"REALM_LLM_CACHE_TTL_SECONDS": "300"}):
+            http_client = http_client_cls.return_value
+            http_client.post.return_value = FakeResponse()
+            client = AIClient()
+            messages = [{"role": "user", "content": "Привет"}]
+            self.assertEqual(client.chat_text("", messages), "Текст ответа")
+            self.assertEqual(client.chat_text("", messages), "Текст ответа")
+            self.assertEqual(http_client.post.call_count, 1)
+
+        after = get_ai_metrics()
+        self.assertEqual(after["calls"] - before["calls"], 1)
+        self.assertGreaterEqual(after["cache_hits"] - before["cache_hits"], 1)
+        self.assertIsNotNone(after["avg_elapsed_s"])
+
+    def test_provider_failure_is_counted(self):
+        import httpx
+
+        from ai.client import AIClient, AIProviderUnavailableError, get_ai_metrics
+
+        before = get_ai_metrics()
+        with patch("ai.client.httpx.Client") as http_client_cls, \
+             patch("ai.client.load_provider_settings", return_value={
+                 "provider": "ollama", "model": "qwen3.5:4b",
+                 "base_url": "http://localhost:11434",
+             }):
+            http_client_cls.return_value.post.side_effect = httpx.ConnectError("down")
+            with self.assertRaises(AIProviderUnavailableError):
+                AIClient().chat_text("", [{"role": "user", "content": "Привет"}])
+        after = get_ai_metrics()
+        self.assertEqual(after["failures"] - before["failures"], 1)
+        self.assertIsNotNone(after["last_error"])
+
+
+class SchemaAuditTests(_DbTestCase):
+    def test_schema_stamp_orphan_audit_and_backup_copy(self):
+        from scripts.backup_databases import backup_database
+
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                "INSERT INTO character_wallets(character_id, vk_user_id, balance_gp) "
+                "VALUES (9999, 100, 5)"
+            )
+            indexes = {
+                row[0] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                )
+            }
+        self.assertIn("ix_trade_ledger_campaign_character", indexes)
+        self.assertIn("ix_character_inventory_character", indexes)
+
+        report = characters.audit_character_db(self.db_path)
+        self.assertEqual(report["schema_version"], "1")
+        self.assertEqual(report["orphans"]["character_wallets"], 1)
+        self.assertFalse(report["ok"])
+
+        backup_path = str(Path(self.temp.name) / "backup-copy.db")
+        backup_database(self.db_path, backup_path)
+        copy_report = characters.audit_character_db(backup_path)
+        self.assertEqual(copy_report["orphans"]["character_wallets"], 1)
+        self.assertEqual(copy_report["schema_version"], "1")
+
+
+if __name__ == "__main__":
+    unittest.main()

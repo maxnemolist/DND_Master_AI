@@ -441,7 +441,10 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
     current_hp = int(state.get("current_hp") if state.get("current_hp") is not None else 0)
 
     if max_hp < 1:
-        max_hp = _number(data.get("hp"), "максимум ХП", 1, 999)
+        raise ValueError(
+            f"Максимум хитов персонажа «{member['name']}» не распознан. "
+            "Исправь максимум HP в веб-панели или переимпортируй лист персонажа, затем повтори запуск боя."
+        )
     if current_hp < 0 or current_hp > max_hp:
         current_hp = max_hp
 
@@ -506,10 +509,7 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         ac=ac,
         speed=RACIAL_SPEED[race],
         proficiency_bonus=compute_proficiency_bonus(level),
-        initiative_bonus=(
-            _number(data.get("initiative"), "бонус инициативы", -20, 20)
-            if str(data.get("initiative") or "").strip() else None
-        ),
+        initiative_bonus=characters.initiative_bonus(data),
         saving_throw_proficiencies=CLASS_SAVING_THROWS[char_class],
         hit_die=CLASS_HIT_DIE[char_class],
         size=RACIAL_SIZE[race],
@@ -1527,7 +1527,8 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     return (
         f"🎯 Попадание по {defender.name}! "
         f"Бросок атаки: {result.attack_total} против КЗ {result.ac}.\n"
-        f"Теперь брось урон {damage_expr} и отправь сумму: /бросок урон 6"
+        f"Теперь брось урон {damage_expr} и отправь только сумму костей: /бросок урон 6\n"
+        "Модификатор характеристики добавляет бот — прибавлять его к сумме не нужно."
     )
 
 
@@ -1608,7 +1609,7 @@ def process_spell_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> s
     return (
         f"🎯 Попадание заклинанием «{payload['spell_name']}» по {target.name}: "
         f"{total} против КЗ {effective_ac}. "
-        f"Теперь брось урон {damage_expr}: /бросок урон 6"
+        f"Теперь брось урон {damage_expr} и отправь сумму по этому выражению: /бросок урон 6"
     )
 
 
@@ -1667,6 +1668,27 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     )
 
 
+def _validate_physical_damage_total(total: int, damage_expr: str) -> None:
+    """Reject impossible physical-damage totals with a player-facing hint.
+
+    The player sends only the dice total for ``damage_expr``; the ability
+    modifier is added by the engine. A total above the dice maximum almost
+    always means the player already added that modifier by hand.
+    """
+    if not str(damage_expr or "").strip():
+        return
+    count, sides, modifier = parse_dice(damage_expr)
+    minimum = count + modifier
+    maximum = count * sides + modifier
+    if not minimum <= int(total) <= maximum:
+        raise ValueError(
+            f"Результат {total} невозможен для {damage_expr} "
+            f"(допустимо {minimum}–{maximum}).\n"
+            "Отправь только сумму костей по этому выражению — модификатор "
+            "характеристики бот прибавит сам, повторно его прибавлять не нужно."
+        )
+
+
 def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     pending = _get_pending(peer_id)
     if pending and pending[0] == int(user_id) and pending[1] == "spell_damage":
@@ -1693,6 +1715,7 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     if defender is None or weapon is None:
         _clear_pending(peer_id)
         raise ValueError("Цель или оружие больше недоступны. Начни атаку заново.")
+    _validate_physical_damage_total(int(total), str(payload.get("damage_expr") or ""))
     result = resolve_attack_with_rolls(
         attacker,
         defender,
