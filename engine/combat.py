@@ -207,6 +207,11 @@ class Combatant(BaseModel):
     combatant's next turn; cleared at their next turn start if unused."""
     ready_action: str = "attack"
     """Kind of readied action (only ``attack`` is supported)."""
+    grid_x: int | None = None
+    grid_y: int | None = None
+    """Optional tactical-grid coordinates (5 ft cells). Zones remain the
+    authoritative spatial model; grid coords are an additional layer used
+    for distance reporting and grid movement cost."""
 
 
 class DeathSaveResult(BaseModel):
@@ -2280,6 +2285,14 @@ def _on_damage_taken(
     save = check_concentration_save(combatant, damage)
     if save.outcome in (RollOutcome.FAILURE, RollOutcome.CRITICAL_FAILURE):
         drop_concentration(combatant, state)
+
+
+def grid_distance_feet(a: "Combatant", b: "Combatant") -> int | None:
+    """Chebyshev grid distance in feet (diagonals cost 5 ft), or None when
+    either combatant has no grid position."""
+    if a.grid_x is None or a.grid_y is None or b.grid_x is None or b.grid_y is None:
+        return None
+    return max(abs(a.grid_x - b.grid_x), abs(a.grid_y - b.grid_y)) * 5
 
 
 def effective_max_hp(combatant: "Combatant") -> int:

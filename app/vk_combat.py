@@ -1152,10 +1152,13 @@ def _initiative_text(state: CombatState, peer_id: int) -> str:
                 f" • спасброски смерти: успехи {death_saves.successes}, "
                 f"промахи {death_saves.failures}"
             )
+        grid_text = ""
+        if getattr(combatant, "grid_x", None) is not None and getattr(combatant, "grid_y", None) is not None:
+            grid_text = f" • клетка [{combatant.grid_x},{combatant.grid_y}]"
         lines.append(
             f"{marker} {index + 1}. {combatant.name} ({side}) — "
             f"инициатива {combatant.initiative}, ХП {combatant.character.hp}/"
-            f"{combatant.character.max_hp}, КЗ {combatant.character.ac}{death_saves_text}{owner_label}"
+            f"{combatant.character.max_hp}, КЗ {combatant.character.ac}{grid_text}{death_saves_text}{owner_label}"
         )
     return "\n".join(lines)
 
@@ -2742,7 +2745,56 @@ def combat_status(peer_id: int) -> str:
         if not state.is_active:
             messages.append(_finalize_if_needed(service, session, peer_id))
     text = _initiative_text(state, peer_id)
+    try:
+        from app.campaign_memory import list_quests
+
+        quests = list_quests(str(session.campaign.id), status="active")
+        if quests:
+            shown = quests[:5]
+            quest_lines = [f"- [{q['id']}] {q['title']}" for q in shown]
+            if len(quests) > len(shown):
+                quest_lines.append(f"…и ещё {len(quests) - len(shown)} (см. /квест)")
+            text += "\n\n🧭 Активные задания:\n" + "\n".join(quest_lines)
+    except Exception:
+        logger.exception("Failed to list active quests for combat status")
     return ("\n".join(messages) + "\n\n" + text).strip() if messages else text
+
+
+def move_grid_turn(peer_id: int, user_id: int, x: int, y: int) -> str:
+    """Move on the tactical grid (5 ft per cell, Chebyshev distance).
+
+    First placement is free (entering grid mode at spawn); afterwards
+    movement budget is spent. Zones remain authoritative for zone-based
+    rules; grid is an additional spatial layer.
+    """
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    x, y = int(x), int(y)
+    if not (-30 <= x <= 30 and -30 <= y <= 30):
+        raise ValueError("Координаты клетки должны быть от -30 до 30.")
+    if actor.grid_x is None or actor.grid_y is None:
+        actor.grid_x, actor.grid_y = x, y
+        record_combat_event(state, f"{actor.name} встаёт на клетку [{x},{y}].")
+        _persist(service, session, peer_id)
+        return f"🎯 {actor.name} занимает клетку [{x},{y}] (первая расстановка — бесплатно)."
+    steps = max(abs(x - actor.grid_x), abs(y - actor.grid_y))
+    cost = steps * 5
+    if cost > actor.action_budget.movement_remaining_feet:
+        raise ValueError(
+            f"Не хватает перемещения: нужно {cost} фт, осталось "
+            f"{actor.action_budget.movement_remaining_feet} фт."
+        )
+    consume_movement(actor, cost)
+    actor.grid_x, actor.grid_y = x, y
+    record_combat_event(
+        state, f"{actor.name} перемещается на клетку [{x},{y}] (−{cost} фт)."
+    )
+    _persist(service, session, peer_id)
+    return (
+        f"🎯 {actor.name} перемещается на клетку [{x},{y}] "
+        f"(−{cost} фт, осталось {actor.action_budget.movement_remaining_feet} фт)."
+    )
 
 
 

@@ -1309,6 +1309,7 @@ def handle_help_command(user_id, peer_id, text):
         "/бой защита — занять защитную стойку",
         "/бой отход — отход без атак по возможности (действие)",
         "/бой идти ЗОНА — переместиться в соседнюю боевую зону (не тратит действие)",
+        "/бой клетка X Y — переместиться по тактической сетке (5 фт/клетка, тратит перемещение)",
         "/бой помощь ИМЯ — помочь союзнику: следующая атака по цели с преимуществом",
         "/бой захват ИМЯ — попытка захвата; бросок отправить через /бросок атака N",
         "/бой толчок ИМЯ — попытка сбить с ног; бросок отправить через /бросок атака N",
@@ -1918,6 +1919,21 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"идти", "переместиться", "move"}:
         try:
             send_message(peer_id, vk_combat.move_turn(peer_id, user_id, argument))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"клетка", "grid"}:
+        coords = argument.replace(",", " ").split()
+        if len(coords) != 2:
+            send_message(peer_id, "Формат: /бой клетка X Y (например: /бой клетка 3 2).")
+            return
+        try:
+            gx, gy = int(coords[0]), int(coords[1])
+        except ValueError:
+            send_message(peer_id, "Координаты клетки — целые числа: /бой клетка 3 2.")
+            return
+        try:
+            send_message(peer_id, vk_combat.move_grid_turn(peer_id, user_id, gx, gy))
         except Exception as error:
             send_message(peer_id, str(error))
         return

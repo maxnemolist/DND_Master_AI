@@ -30,6 +30,7 @@ from engine.combat import (
     advance_turn,
     apply_damage,
     end_rage,
+    grid_distance_feet,
     resolve_attack,
     resolve_attack_with_rolls,
     resolve_spell,
@@ -1274,6 +1275,66 @@ class RitualsComponentsAndCatalogTests(unittest.TestCase):
         ), patch.object(vk_combat, "_get_pending", return_value=None):
             with self.assertRaisesRegex(ValueError, "10 минут"):
                 vk_combat.cast_combat_spell(1, 2, "Detect Magic", ritual=True)
+
+
+class GridAndQuestStatusTests(unittest.TestCase):
+    def _actor_state(self):
+        fighter, _ = make_combatant("Fighter", CharacterClass.FIGHTER)
+        fighter.side = CombatSide.PLAYER
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        state = CombatState(combatants=[fighter, goblin], current_turn_index=0)
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=None,
+            campaign=SimpleNamespace(id="campaign-a"),
+        )
+        return fighter, goblin, state, session
+
+    def test_grid_distance_chebyshev_and_none_without_position(self):
+        a, _ = make_combatant("A", CharacterClass.FIGHTER)
+        b, _ = make_combatant("B", CharacterClass.FIGHTER)
+        a.grid_x, a.grid_y = 0, 0
+        b.grid_x, b.grid_y = 3, 1
+        self.assertEqual(grid_distance_feet(a, b), 15)
+        b.grid_x = None
+        self.assertIsNone(grid_distance_feet(a, b))
+
+    def test_grid_move_first_placement_free_then_costs_movement(self):
+        fighter, goblin, state, session = self._actor_state()
+        fighter.action_budget.reset_for_new_turn(30)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=fighter
+        ), patch.object(vk_combat, "_persist"):
+            text = vk_combat.move_grid_turn(1, 2, 0, 0)
+            self.assertIn("бесплатно", text)
+            self.assertEqual(fighter.action_budget.movement_remaining_feet, 30)
+            text = vk_combat.move_grid_turn(1, 2, 2, 1)
+            self.assertIn("[2,1]", text)
+            self.assertEqual(fighter.action_budget.movement_remaining_feet, 20)
+            with self.assertRaises(ValueError):
+                vk_combat.move_grid_turn(1, 2, 20, 20)
+        self.assertEqual((fighter.grid_x, fighter.grid_y), (2, 1))
+
+    def test_combat_status_shows_active_quests_and_grid(self):
+        from app.campaign_memory import bind_peer_to_campaign, create_quest
+
+        fighter, goblin, state, session = self._actor_state()
+        fighter.grid_x, fighter.grid_y = 1, 2
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        db_path = str(Path(temp.name) / "campaign.db")
+        bind_peer_to_campaign(9001, "campaign-a", db_path)
+        create_quest("campaign-a", "Найди пропавшее ведро", giver_name="Староста", db_path=db_path)
+        with patch.object(vk_combat, "DB_PATH", db_path), patch(
+            "app.characters.DB_PATH", db_path
+        ), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(vk_combat.party, "get_party", return_value=[]):
+            text = vk_combat.combat_status(9001)
+        self.assertIn("Активные задания", text)
+        self.assertIn("Найди пропавшее ведро", text)
+        self.assertIn("[1,2]", text)
 
 
 if __name__ == "__main__":
