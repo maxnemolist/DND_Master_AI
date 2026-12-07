@@ -293,6 +293,47 @@ def _sync_feature_texts(data: dict[str, Any], level_now: int) -> None:
     ]
 
 
+def _sync_builder_resources(data: dict[str, Any], scores: dict[str, int], level_now: int) -> None:
+    """Refresh limited-use resource pools (Rage, Second Wind, ...) by level."""
+    sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else None
+    if sheet is None or sheet.get("source") != "builder":
+        return
+    member = _class_enum(data.get("class"))
+    if member is None:
+        return
+    try:
+        from app.character_builder import builder_resources
+    except Exception:
+        return
+    fresh = builder_resources(member, scores, level_now)
+    if not fresh:
+        return
+    existing = {
+        str(r.get("name")): r
+        for r in (sheet.get("resources") or [])
+        if isinstance(r, dict) and r.get("name")
+    }
+    synced: list[dict[str, Any]] = []
+    for entry in fresh:
+        old = existing.get(str(entry["name"]))
+        used = 0
+        if old is not None:
+            try:
+                used = max(0, int(old.get("max") or 0) - int(old.get("current") or 0))
+            except (TypeError, ValueError):
+                used = 0
+        entry = dict(entry)
+        entry["used"] = used
+        entry["current"] = max(0, int(entry["max"]) - used)
+        synced.append(entry)
+    sheet["resources"] = synced
+    data["resources"] = synced
+    state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
+    if isinstance(state, dict):
+        state["resources"] = synced
+        data["game_state"] = state
+
+
 def _sheet_armor_kind(
     data: dict[str, Any],
     old_scores: dict[str, int] | None = None,
@@ -384,6 +425,7 @@ def recompute_derived(
     data["proficiency_bonus"] = f"+{prof_new}"
 
     _sync_feature_texts(data, level_now)
+    _sync_builder_resources(data, new_scores, level_now)
     sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else None
     if sheet is not None:
         scores = sheet.get("ability_scores") if isinstance(sheet.get("ability_scores"), dict) else {}

@@ -660,6 +660,30 @@ def _phb_bonuses(spec: dict[str, Any], race: Race) -> dict[str, int]:
     return bonuses
 
 
+def builder_resources(char_class: CharacterClass, scores: dict[str, int], level: int = 1) -> list[dict[str, Any]]:
+    """Limited-use class resources shown on the sheet (panel + VK status)."""
+    proficiency = compute_proficiency_bonus(level)
+
+    def entry(name: str, maximum: int) -> dict[str, Any]:
+        return {
+            "name": name, "current": int(maximum), "max": int(maximum),
+            "used": 0, "restore_on": "long", "display_as": "pips",
+        }
+
+    if char_class is CharacterClass.BARBARIAN:
+        return [entry("Ярость", proficiency)]
+    if char_class is CharacterClass.FIGHTER:
+        resources = [entry("Второе дыхание", proficiency)]
+        if level >= 2:
+            resources.append(entry("Всплеск действий", 2 if level >= 17 else 1))
+        return resources
+    if char_class is CharacterClass.BARD:
+        return [entry("Вдохновение барда", max(1, compute_modifier(scores.get("CHA", 10))))]
+    if char_class is CharacterClass.PALADIN:
+        return [entry("Возложение рук (очки)", 5 * int(level))]
+    return []
+
+
 def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict[str, Any]:
     """Validate a wizard spec and build the Dice20-import-shaped data dict.
 
@@ -978,7 +1002,7 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
         ],
         "languages": languages,
         "currency": currency,
-        "resources": [],
+        "resources": builder_resources(char_class, final_scores, 1),
         "features": class_feature_lines,
         "racial_traits": racial_feature_lines,
         "feats": [background["feat"]] + ([f"Инструмент: {background['tool']}"] if background.get("tool") not in (None, "—") else []),
@@ -1031,7 +1055,7 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
         "equipment": "\n".join(dice20_sheet["equipment_lines"]),
         "languages": "\n".join(languages),
         "spells": dice20_sheet["spells"],
-        "resources": [],
+        "resources": dice20_sheet["resources"],
         "portrait_url": "",
         "biography": dice20_sheet["biography"] or f"Создано конструктором: {background['name']}.",
         "dice20_sheet": dice20_sheet,
@@ -1041,7 +1065,7 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
             "temporary_hp": 0,
             "gold": gold,
             "currency": currency,
-            "resources": [],
+            "resources": builder_resources(char_class, final_scores, 1),
             "spell_slots": [],
             "used_slots": [],
             "death_saves": {"successes": 0, "failures": 0},
