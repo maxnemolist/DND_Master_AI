@@ -538,6 +538,14 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
     (CharacterClass.BARBARIAN, "berserker"): [
         _subclass_feature("Path of the Berserker", "Barbarian", 3, "subclass_flavor")
     ],
+    # Bigby's Path of the Giant: registered as flavor features (no dedicated
+    # mechanics yet, like the other non-PHB flavor subclasses).
+    (CharacterClass.BARBARIAN, "giant"): [
+        _subclass_feature("Giant's Power", "Barbarian", 3, "subclass_flavor"),
+        _subclass_feature("Elemental Cleaver", "Barbarian", 6, "subclass_flavor"),
+        _subclass_feature("Mighty Impel", "Barbarian", 10, "subclass_flavor"),
+        _subclass_feature("Giant's Stature", "Barbarian", 14, "subclass_flavor"),
+    ],
     (CharacterClass.BARD, "lore"): [
         _subclass_feature("College of Lore", "Bard", 3, "subclass_flavor")
     ],
@@ -568,6 +576,7 @@ _SUBCLASS_ALIASES: dict[tuple[CharacterClass, str], tuple[str, ...]] = {
     (CharacterClass.SORCERER, "draconic"): ("дракон", "draconic"),
     (CharacterClass.WARLOCK, "fiend"): ("изверг", "fiend", "исчадие", "демон"),
     (CharacterClass.BARBARIAN, "berserker"): ("берсерк", "berserker"),
+    (CharacterClass.BARBARIAN, "giant"): ("великан", "гигант", "giant"),
     (CharacterClass.BARD, "lore"): ("мудрость", "lore"),
     (CharacterClass.DRUID, "land"): ("земли", "land"),
     (CharacterClass.MONK, "open_hand"): ("открытой ладони", "open hand"),

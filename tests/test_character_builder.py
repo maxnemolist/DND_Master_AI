@@ -224,6 +224,27 @@ class FiveERulesetTests(unittest.TestCase):
             build_character_data({**fighter5e, "class": "WIZARD", "skills": ["Arcana", "History"]})
 
 
+class GiantSubclassTests(unittest.TestCase):
+    def test_path_of_the_giant_resolves_and_flavors_level7(self):
+        from engine.character import CharacterClass, resolve_subclass_key
+
+        self.assertEqual(
+            resolve_subclass_key(CharacterClass.BARBARIAN, "Путь великана"), "giant"
+        )
+        spec = {
+            "name": "Фея-Варвар", "race": "FAIRY", "class": "BARBARIAN",
+            "subclass": "Путь великана", "background": "outlander", "ruleset": "5e",
+            "ability_method": "standard",
+            "ability_scores": {"STR": 15, "DEX": 13, "CON": 14, "INT": 8, "WIS": 12, "CHA": 10},
+            "racial_bonuses": {"STR": 2, "CON": 1},
+            "skills": ["Athletics", "Nature"],
+            "armor": "unarmored_barbarian", "weapon": "Greataxe",
+        }
+        data = build_character_data(spec)
+        self.assertEqual(data["subclass"], "Путь великана")
+        self.assertEqual(data["builder"]["ruleset"], "5e")
+
+
 class PersistenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
