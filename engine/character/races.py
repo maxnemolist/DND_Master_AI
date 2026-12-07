@@ -245,6 +245,16 @@ RACIAL_FEATURES[Race.FAIRY] = [
 ]
 
 
+RACIAL_FEATURES[Race.AARAKOCRA] = [
+    Feature(
+        name="Flight",
+        source=_RS,
+        source_name="Aarakocra",
+        description="You have a flying speed of 50 feet.",
+        effects=[MechanicalEffect(effect_type="flight", value=50)],
+    ),
+]
+
 # All remaining races and lineages listed by dnd.su are valid character origins.
 # Their imported ability scores are authoritative; no hidden score changes are
 # applied here. Entries without an individually implemented rules profile use

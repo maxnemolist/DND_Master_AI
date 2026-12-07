@@ -482,6 +482,7 @@ async function openCampaign(id){
     const summariesHtml='<hr><h3>Итоги сессий (recap)</h3>'+((c.summaries&&c.summaries.length)?c.summaries.map(s=>'<div class="notice"><div class="small muted">'+escapeHtml(s.start_interaction)+'–'+escapeHtml(s.end_interaction)+'</div>'+escapeHtml(s.text)+'</div>').join(''):'<div class="muted small">Сводок пока нет.</div>');
     const factsHtml='<hr><h3>Факты и журнал</h3>'+((c.facts&&c.facts.length)?c.facts.map(f=>'<div class="notice"><b>'+escapeHtml(f.category)+'</b> <span class="muted small">['+escapeHtml(f.id)+']</span><div>'+escapeHtml(f.fact)+'</div></div>').join(''):'<div class="muted small">Подтверждённых фактов пока нет.</div>');
     const recapsHtml=((c.recaps&&c.recaps.length)?c.recaps.map(r=>'<div class="notice"><div class="small muted">'+escapeHtml(r.created_at||'')+'</div><pre>'+escapeHtml(r.text)+'</pre></div>').join(''):'<div class="muted small">Итогов сессии пока нет — нажми «Собрать итоги».</div>');
+    const factionsHtml='<hr><h3>Часы фракций</h3>'+((c.factions&&c.factions.length)?c.factions.map(f=>'<div class="notice"><b>'+escapeHtml(f.name)+'</b> <span class="muted small">'+f.filled+'/'+f.total+(f.status==='completed'?' · завершено':'')+(f.note?' · '+escapeHtml(f.note):'')+'</span><div class="builder-progress" style="margin:6px 0"><div class="builder-progress-fill" style="width:'+Math.round(f.filled/Math.max(1,f.total)*100)+'%"></div></div><div class="row"><button class="btn" data-faction-delta="-1" data-fid="'+f.id+'">−1 сегмент</button><button class="btn" data-faction-delta="1" data-fid="'+f.id+'">+1 сегмент</button><button class="btn danger" data-faction-del="'+f.id+'">Удалить</button></div></div>').join(''):'<div class="muted small">Часов пока нет. Добавь угрозу или фракцию — при заполнении часов в журнал запишется слух.</div>')+'<div class="row"><input id="faction-name" placeholder="Название фракции / угрозы" style="max-width:250px"><input id="faction-total" type="number" min="1" max="12" value="6" style="width:80px"><input id="faction-note" placeholder="Заметка (необязательно)" style="max-width:220px"><button class="btn" id="faction-add">Добавить часы</button></div>';
     const stage6Html='<hr><h3>Итоги, снимки и пакет кампании</h3><div class="row"><button class="btn primary" id="build-recap">📜 Собрать итоги с прошлого раза</button><button class="btn" id="export-package">📦 Скачать пакет кампании (JSON)</button><span class="muted small">Снимков для отката: '+escapeHtml(c.snapshots_count??0)+' (откат — в VK: /мастер откат)</span></div><div id="recap-out">'+recapsHtml+'</div><div class="field" style="margin-top:12px"><label>Импорт пакета кампании (JSON из экспорта)</label><textarea id="import-package-text" style="min-height:90px" placeholder="Вставь JSON пакета…"></textarea></div><div class="row"><input id="import-package-name" placeholder="Название (необязательно)" style="max-width:260px"><input id="import-package-peer" type="number" placeholder="VK peer_id (необязательно)" style="max-width:200px"><button class="btn" id="import-package">Импортировать как новую кампанию</button></div>';
     $('campaign-detail').innerHTML=
       '<h3>'+escapeHtml(c.name)+'</h3>'+
@@ -502,6 +503,7 @@ async function openCampaign(id){
       summariesHtml+
       factsHtml+
       stage6Html+
+      factionsHtml+
       (archived?'':('<hr><h3>Новый NPC</h3><div class="field"><label>Имя NPC</label><input id="new-npc-name" maxlength="100" placeholder="Имя"></div><div class="field"><label>Описание</label><textarea id="new-npc-description"></textarea></div><div class="field"><label>Характер</label><textarea id="new-npc-personality"></textarea></div><button class="btn" id="create-npc">Создать NPC</button>'));
     const rename=$('rename-campaign');
     if(rename)rename.onclick=async()=>{
@@ -528,6 +530,20 @@ async function openCampaign(id){
     if(importPackage)importPackage.onclick=async()=>{
       let pkg;try{pkg=JSON.parse($('import-package-text').value);}catch(e){status('campaign-status','JSON пакета не разбирается: '+e.message,'error');return;}
       try{const r=await api('/api/campaigns/import-package',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:pkg,name:$('import-package-name').value||null,peer_id:$('import-package-peer').value||null})});status('campaign-status','Кампания импортирована: '+r.name+' (локаций '+r.locations+', NPC '+r.npcs+').','ok');await loadCampaigns();await openCampaign(r.id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    document.querySelectorAll('[data-faction-delta]').forEach(btn=>btn.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/factions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'adjust',id:Number(btn.dataset.fid),delta:Number(btn.dataset.factionDelta)})});await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    });
+    document.querySelectorAll('[data-faction-del]').forEach(btn=>btn.onclick=async()=>{
+      if(!confirm('Удалить эти часы фракций?'))return;
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/factions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'delete',id:Number(btn.dataset.factionDel)})});await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    });
+    const factionAdd=$('faction-add');
+    if(factionAdd)factionAdd.onclick=async()=>{
+      try{await api('/api/campaigns/'+encodeURIComponent(id)+'/factions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create',name:$('faction-name').value,total:Number($('faction-total').value)||6,note:$('faction-note').value})});await openCampaign(id);}
       catch(e){status('campaign-status',e.message,'error');}
     };
     const bind=$('bind-campaign');
@@ -792,7 +808,18 @@ function renderSheetSection(){
    ['Черты',c.feats]
   ];
   const blockHtml=(detailed?'<h3 style="margin-top:17px">Полный список особенностей</h3><div class="sheet-card-grid">'+detailed+'</div>':'')+blocks.map(([title,items])=>'<h3 style="margin-top:17px">'+title+'</h3>'+((items||[]).length?'<div class="sheet-list">'+items.map(x=>'<div class="sheet-row"><span>'+escapeHtml(x)+'</span></div>').join('')+'</div>':listEmpty('Нет распознанных записей.'))).join('');
-  root.innerHTML='<div class="sheet-section-head"><h3>Умения</h3><span class="sheet-count">'+(c.features.length+c.racial_traits.length+c.feats.length)+' записей</span></div><h3>Ресурсы</h3>'+(resources?'<div class="sheet-card-grid">'+resources+'</div>':listEmpty('Счётчики ограниченных умений пока не найдены в данных персонажа.'))+blockHtml;
+  const customForm='<article class="sheet-card"><h4>✏️ Своё умение</h4><div class="sheet-edit-grid"><div class="field"><label>Название</label><input id="ca-name" placeholder="Например, Пламя сердца"></div><div class="field"><label>Эффект</label><select id="ca-preset"><option value="flavor">Без механики (только текст)</option><option value="resistance">Сопротивление урону</option><option value="skill">Владение навыком</option><option value="darkvision">Тёмное зрение</option><option value="bonus_damage">Бонус к урону в мили</option></select></div></div><div class="field"><label>Описание</label><textarea id="ca-desc" style="min-height:55px"></textarea></div><div class="field"><label>Значение (тип урона / навык / футы / число)</label><input id="ca-value" placeholder="огонь · Восприятие · 60 · 2"></div><button class="btn primary" id="ca-add">Добавить умение</button></article>';
+  root.innerHTML='<div class="sheet-section-head"><h3>Умения</h3><span class="sheet-count">'+(c.features.length+c.racial_traits.length+c.feats.length)+' записей</span></div>'+customForm+'<h3 style="margin-top:16px">Ресурсы</h3>'+(resources?'<div class="sheet-card-grid">'+resources+'</div>':listEmpty('Счётчики ограниченных умений пока не найдены в данных персонажа.'))+blockHtml;
+  $('ca-add').onclick=async()=>{
+   const body={name:$('ca-name').value.trim(),description:$('ca-desc').value.trim(),preset:$('ca-preset').value,value:$('ca-value').value.trim()};
+   if(!body.name){status('character-status','Укажи название умения.','error');return;}
+   try{
+    const r=await api('/api/characters/'+c.id+'/custom-feature',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(r.character)selectedCharacterData=r.character;
+    renderCharacterSheet(selectedCharacterData);
+    status('character-status','Своё умение «'+body.name+'» добавлено. Оно появится в списке умений и будет работать с выбранным эффектом.','ok');
+   }catch(e){status('character-status',e.message,'error');}
+  };
  }else if(selectedCharacterTab==='equipment'){
   const inventoryItems=c.inventory_items||[];
   const itemRows=inventoryItems.map(item=>'<article class="sheet-card"><div class="sheet-section-head"><h4>'+escapeHtml(item.name)+'</h4><span class="sheet-count">×'+escapeHtml(item.quantity||1)+'</span></div><p>'+escapeHtml(({weapon:'Оружие',armor:'Доспех',tool:'Инструмент',gear:'Снаряжение',other:'Другое'}[item.category]||item.category||'Предмет'))+(item.equipped?' · экипировано':'')+'</p>'+(item.damage?'<p>Урон: '+escapeHtml(item.damage)+(item.damage_type?' · '+escapeHtml(item.damage_type):'')+'</p>':'')+(item.ac_value!==null&&item.ac_value!==undefined?'<p>КЗ: '+escapeHtml(item.ac_value)+'</p>':'')+(item.weight!==null&&item.weight!==undefined?'<p>Вес: '+escapeHtml(item.weight)+'</p>':'')+(item.cost?'<p>Цена: '+escapeHtml(item.cost)+'</p>':'')+((item.properties||[]).length?'<p>'+item.properties.map(escapeHtml).join(' · ')+'</p>':'')+'</article>').join('');
@@ -1794,6 +1821,7 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
             "facts": _campaign_facts(campaign_id),
             "recaps": _campaign_recaps(campaign_id),
             "snapshots_count": _campaign_snapshots_count(campaign_id),
+            "factions": _campaign_factions(campaign_id),
         }
 
 
@@ -2553,6 +2581,185 @@ def _translate_feature_lines(lines: object) -> list[str]:
     return result
 
 
+def _custom_feature_effect(preset: str, value: Any) -> tuple[str, Any]:
+    """Map a panel custom-feature preset to an engine (effect_type, value)."""
+    from engine.character.enums import Skill as _Skill
+    from engine.inventory import DamageType as _DT
+
+    preset = str(preset or "flavor").strip()
+    if preset == "resistance":
+        text = str(value or "").strip()
+        for member in _DT:
+            if text.casefold() in (member.value.casefold(), member.name.casefold()):
+                return "damage_resistance", member.value.casefold()
+        from app.character_builder import _DAMAGE_TYPE_RU
+
+        for member, ru in _DAMAGE_TYPE_RU.items():
+            if text.casefold() == ru.casefold():
+                return "damage_resistance", member.value.casefold()
+        raise ValueError("Тип урона для сопротивления не найден (например: огонь, холод, яд).")
+    if preset == "skill":
+        from app.character_builder import SKILL_BY_RU
+
+        skill = SKILL_BY_RU.get(str(value or "").strip().casefold())
+        if skill is None:
+            try:
+                skill = _Skill(str(value).strip())
+            except ValueError as exc:
+                raise ValueError("Навык не найден (например: Восприятие, Атлетика).") from exc
+        return "skill_proficiency", skill.value
+    if preset == "darkvision":
+        try:
+            feet = int(value or 60)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Тёмное зрение: укажи футы числом.") from exc
+        return "darkvision", max(10, min(120, feet))
+    if preset == "bonus_damage":
+        try:
+            amount = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Бонус к урону должен быть целым числом 1–5.") from exc
+        if not 1 <= amount <= 5:
+            raise ValueError("Бонус к урону должен быть от 1 до 5.")
+        return "bonus_damage", amount
+    if preset == "flavor":
+        return "custom_flavor", 1
+    raise ValueError(f"Неизвестный пресет умения: {preset}.")
+
+
+def add_custom_feature(character_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    """Add a player-made ability to the sheet (panel editor, Stage 8)."""
+    owner = _character_owner_id(character_id)
+    if owner is None:
+        raise ValueError("Персонаж не найден.")
+    name = str(payload.get("name") or "").strip()[:80]
+    description = str(payload.get("description") or "").strip()[:500]
+    if not name:
+        raise ValueError("Укажи название умения.")
+    effect_type, effect_value = _custom_feature_effect(
+        str(payload.get("preset") or "flavor"), payload.get("value")
+    )
+    entry = {
+        "name": name, "description": description,
+        "effect_type": effect_type, "effect_value": effect_value,
+    }
+
+    def mutate(data: dict[str, Any]) -> None:
+        custom = data.get("custom_features") if isinstance(data.get("custom_features"), list) else []
+        custom = [c for c in custom if not (isinstance(c, dict) and c.get("name") == name)]
+        custom.append(entry)
+        data["custom_features"] = custom
+        sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+        sheet_custom = sheet.get("custom_features") if isinstance(sheet.get("custom_features"), list) else []
+        sheet_custom = [c for c in sheet_custom if not (isinstance(c, dict) and c.get("name") == name)]
+        sheet_custom.append(entry)
+        sheet["custom_features"] = sheet_custom
+        try:
+            level_now = int(data.get("level") or 1)
+        except (TypeError, ValueError):
+            level_now = 1
+        details = sheet.get("feature_details") if isinstance(sheet.get("feature_details"), list) else []
+        details = [d for d in details if not (isinstance(d, dict) and d.get("name") == name and d.get("source") == "Своё умение")]
+        details.append({
+            "id": f"custom-{name.casefold().replace(' ', '-')}",
+            "name": name, "level": max(1, min(20, level_now)),
+            "source": "Своё умение", "description": description,
+            "resource": None, "activation": [],
+        })
+        sheet["feature_details"] = details
+        data["dice20_sheet"] = sheet
+        if effect_type == "skill_proficiency":
+            from app.character_builder import SKILL_NAME_RU
+            from engine.character.enums import Skill as _Skill
+
+            for skill_row in sheet.get("skills") or []:
+                try:
+                    skill_row["proficient"] = bool(skill_row.get("proficient")) or SKILL_NAME_RU[_Skill(str(effect_value))] == skill_row.get("name")
+                except Exception:
+                    pass
+            from app import levelup as _levelup
+
+            scores = {}
+            for code in _levelup.ABILITY_CODES:
+                word = _levelup._ABILITY_WORD[code]
+                raw = data.get(word) or (sheet.get("ability_scores") or {}).get(word, 10)
+                try:
+                    scores[code] = int(raw)
+                except (TypeError, ValueError):
+                    scores[code] = 10
+            _levelup.recompute_derived(data, scores, scores, old_level=level_now, new_level=level_now)
+
+    ok, _result = characters.update_character_data(owner, int(character_id), mutate)
+    if not ok:
+        raise ValueError("Персонаж не найден.")
+    return {"ok": True, "character": get_player_character_detail(character_id)}
+
+
+def delete_custom_feature(character_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    owner = _character_owner_id(character_id)
+    if owner is None:
+        raise ValueError("Персонаж не найден.")
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise ValueError("Не указано название умения.")
+
+    def mutate(data: dict[str, Any]) -> None:
+        for holder in (data, data.get("dice20_sheet") or {}):
+            if isinstance(holder.get("custom_features"), list):
+                holder["custom_features"] = [
+                    c for c in holder["custom_features"]
+                    if not (isinstance(c, dict) and c.get("name") == name)
+                ]
+        sheet = data.get("dice20_sheet") or {}
+        if isinstance(sheet.get("feature_details"), list):
+            sheet["feature_details"] = [
+                d for d in sheet["feature_details"]
+                if not (isinstance(d, dict) and d.get("name") == name and d.get("source") == "Своё умение")
+            ]
+            data["dice20_sheet"] = sheet
+
+    ok, _result = characters.update_character_data(owner, int(character_id), mutate)
+    if not ok:
+        raise ValueError("Персонаж не найден.")
+    return {"ok": True, "character": get_player_character_detail(character_id)}
+
+
+def _campaign_factions(campaign_id: str) -> list[dict[str, Any]]:
+    try:
+        from app import factions as factions_module
+
+        factions_module.init_factions()
+        return factions_module.list_clocks(str(campaign_id))
+    except Exception:
+        return []
+
+
+def campaign_factions_action(campaign_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    from app import factions as factions_module
+
+    factions_module.init_factions()
+    action = str(payload.get("action") or "create").strip()
+    if action == "create":
+        clock = factions_module.create_clock(
+            str(campaign_id), str(payload.get("name") or ""),
+            total=_try_int(payload.get("total")) or 6,
+            note=str(payload.get("note") or ""),
+        )
+        return {"ok": True, "clock": clock, "factions": factions_module.list_clocks(str(campaign_id))}
+    if action == "adjust":
+        clock = factions_module.adjust_clock(
+            str(campaign_id), _int_value(payload.get("id"), "ID часов", 1, 2_147_483_647),
+            int(payload.get("delta") or 0),
+        )
+        return {"ok": True, "clock": clock, "factions": factions_module.list_clocks(str(campaign_id))}
+    if action == "delete":
+        factions_module.delete_clock(
+            str(campaign_id), _int_value(payload.get("id"), "ID часов", 1, 2_147_483_647)
+        )
+        return {"ok": True, "factions": factions_module.list_clocks(str(campaign_id))}
+    raise ValueError(f"Неизвестное действие с часами фракций: {action}.")
+
+
 def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
     """Return a normalized, read-only view of one imported VK character."""
     path = Path(characters.DB_PATH)
@@ -3260,6 +3467,44 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
                 if spell_name and spell_name not in spells:
                     spells.append(spell_name)
 
+    # Structured spell entries (when the export carries them) let VK combat
+    # synthesize real spells for homebrew/imported spells outside the
+    # engine catalog; plain name lists stay name-only.
+    spell_details: list[dict[str, Any]] = []
+    _seen_spell_details: set[str] = set()
+
+    def _consider_spell_detail(entry: object) -> None:
+        if not isinstance(entry, dict):
+            return
+        detail_name = _dice20_name(entry)
+        if not detail_name or detail_name in _seen_spell_details:
+            return
+        _seen_spell_details.add(detail_name)
+        spell_details.append({
+            "name": detail_name,
+            "level": _dice20_int(entry.get("level"), 0) or 0,
+            "damage_dice": str(entry.get("damageDice") or entry.get("damage") or entry.get("dice") or ""),
+            "damage_type": str(entry.get("damageType") or entry.get("damage_type") or ""),
+            "healing_dice": str(entry.get("healingDice") or entry.get("healing") or ""),
+            "saving_throw": str(entry.get("savingThrow") or entry.get("save") or ""),
+            "spell_range": entry.get("range"),
+            "ritual": bool(entry.get("ritual")),
+            "description": str(entry.get("description") or ""),
+        })
+
+    for _spell_field in ("knownSpells", "preparedSpells"):
+        _raw = source.get(_spell_field)
+        if isinstance(_raw, dict):
+            for _value in _raw.values():
+                if isinstance(_value, list):
+                    for _entry in _value:
+                        _consider_spell_detail(_entry)
+                else:
+                    _consider_spell_detail(_value)
+        elif isinstance(_raw, list):
+            for _entry in _raw:
+                _consider_spell_detail(_entry)
+
     currency = source.get("currency") if isinstance(source.get("currency"), dict) else {}
     biography = str(source.get("biography") or "")
     alignment_match = re.search(
@@ -3352,6 +3597,7 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
         "feats": feat_names,
         "feature_details": feature_details,
         "spells": spells,
+        "spell_details": spell_details,
         "creatures": creatures,
         "portrait_url": portrait_url,
         "portrait_crop": source.get("portraitCrop") if isinstance(source.get("portraitCrop"), dict) else None,
@@ -4832,6 +5078,9 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True})
             elif path == "/api/campaigns/import-package":
                 self._json(201, import_campaign_package_endpoint(self._read_json()))
+            elif path.startswith("/api/campaigns/") and path.endswith("/factions"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/factions")]).strip("/")
+                self._json(200, campaign_factions_action(campaign_id, self._read_json()))
             elif path.startswith("/api/campaigns/") and path.endswith("/recap"):
                 campaign_id = unquote(path[len("/api/campaigns/"):-len("/recap")]).strip("/")
                 self._json(200, build_campaign_recap(campaign_id))
@@ -4862,6 +5111,12 @@ class AdminHandler(BaseHTTPRequestHandler):
                     "ok": True, "id": character_id,
                     "character": get_player_character_detail(character_id),
                 })
+            elif re.fullmatch(r"/api/characters/\d+/custom-feature", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                self._json(200, add_custom_feature(character_id, self._read_json()))
+            elif re.fullmatch(r"/api/characters/\d+/custom-feature/delete", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                self._json(200, delete_custom_feature(character_id, self._read_json()))
             elif re.fullmatch(r"/api/characters/\d+/levelup/next", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 self._json(200, level_up_next(character_id))

@@ -467,6 +467,46 @@ CLASS_FEATURES.update({
     ],
 })
 
+# Extra Attack: martial classes gain a second weapon attack at 5th level
+# (fighters a third at 11th). Counted by effect entries in engine.combat.
+for _cls in (
+    CharacterClass.BARBARIAN, CharacterClass.FIGHTER, CharacterClass.PALADIN,
+    CharacterClass.RANGER, CharacterClass.MONK, CharacterClass.BLOOD_HUNTER,
+    CharacterClass.WARLORD, CharacterClass.JAEGER,
+    CharacterClass.ALTERNATE_BARBARIAN, CharacterClass.ALTERNATE_FIGHTER,
+):
+    CLASS_FEATURES.setdefault(_cls, []).append(
+        Feature(
+            name="Extra Attack",
+            source=_CS,
+            source_name=_cls.value,
+            description="You can attack twice when you take the Attack action on your turn.",
+            effects=[MechanicalEffect(effect_type="extra_attack", value=1)],
+            level_requirement=5,
+        )
+    )
+CLASS_FEATURES[CharacterClass.FIGHTER].append(
+    Feature(
+        name="Extra Attack",
+        source=_CS,
+        source_name="Fighter",
+        description="You can attack three times when you take the Attack action on your turn.",
+        effects=[MechanicalEffect(effect_type="extra_attack", value=1)],
+        level_requirement=11,
+    )
+)
+CLASS_FEATURES[CharacterClass.FIGHTER].append(
+    Feature(
+        name="Extra Attack",
+        source=_CS,
+        source_name="Fighter",
+        description="You can attack four times when you take the Attack action on your turn.",
+        effects=[MechanicalEffect(effect_type="extra_attack", value=1)],
+        level_requirement=20,
+    )
+)
+
+
 # ── Subclasses (2024 PHB) ────────────────────────────────────────────────
 # Keyed by (class, normalized subclass key). Features with real engine
 # mechanics are marked in their effect_type; the rest are registered flavor
@@ -543,7 +583,7 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
     (CharacterClass.BARBARIAN, "giant"): [
         _subclass_feature("Giant's Power", "Barbarian", 3, "giant_power", ""),
         _subclass_feature("Elemental Cleaver", "Barbarian", 6, "elemental_cleaver", 1),
-        _subclass_feature("Mighty Impel", "Barbarian", 10, "subclass_flavor"),
+        _subclass_feature("Mighty Impel", "Barbarian", 10, "mighty_impel", 1),
         _subclass_feature("Giant's Stature", "Barbarian", 14, "subclass_flavor"),
     ],
     (CharacterClass.BARD, "lore"): [

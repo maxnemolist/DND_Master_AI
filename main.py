@@ -1346,6 +1346,10 @@ def handle_help_command(user_id, peer_id, text):
         "/персонаж — список персонажей",
         "/персонаж карточка — лист активного персонажа",
         "/уровень — доступные улучшения характеристики; /уровень выбрать +2 СИЛ — применить (или черту)",
+        "/ремесло — рецепты крафта; /ремесло создать Зелье лечения — изготовить из ингредиентов инвентаря",
+        "/фракция — часы фракций кампании (сегменты двигает мастер в панели)",
+        "/обучение НАВЫК — начать обучение навыку в простое; /обучение завершить НАВЫК — завершить (владение в лист)",
+        "/база [НАЗВАНИЕ | заметка] — база партии: показать или задать",
         "/персонаж создать — новый герой через конструктор в веб-панели (Dice20-шаги, каталог dnd.su)",
         "/персонаж состояние — ХП, золото и инвентарь",
         "/персонаж кз 15 — исправить класс защиты активного персонажа",
@@ -2828,6 +2832,92 @@ def handle_character_command(user_id, peer_id, text):
             send_message(peer_id, "Персонаж не найден или не принадлежит тебе.")
         return
 
+    if command == "ремесло":
+        active = characters.get_active_character(user_id, peer_id=peer_id)
+        if not active:
+            send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
+            return
+        from app import crafting
+
+        rest = " ".join(parts[2:]) if len(parts) > 2 else ""
+        if rest.casefold().startswith("создать"):
+            recipe_name = rest[len("создать"):].strip()
+            if not recipe_name:
+                send_message(peer_id, "Формат: /ремесло создать <название рецепта>. Список: /ремесло")
+                return
+            ok_craft, craft_result = crafting.apply_craft(
+                user_id, int(active["id"]), recipe_name, peer_id=peer_id
+            )
+            send_message(peer_id, craft_result)
+            return
+        send_message(peer_id, crafting.format_recipes(user_id, int(active["id"]), peer_id=peer_id))
+        return
+
+    if command == "фракция":
+        from app.campaign_memory import current_campaign_id
+        from app import factions as factions_module
+
+        campaign_id = current_campaign_id(peer_id)
+        if not campaign_id:
+            send_message(peer_id, "Нет активной кампании. Сначала создай или выбери кампанию: /кампания.")
+            return
+        factions_module.init_factions()
+        send_message(peer_id, factions_module.format_clocks(campaign_id))
+        return
+
+    if command == "база":
+        from app.campaign_memory import current_campaign_id
+        from app import downtime as downtime_module
+
+        campaign_id = current_campaign_id(peer_id)
+        if not campaign_id:
+            send_message(peer_id, "Нет активной кампании. Сначала создай или выбери кампанию: /кампания.")
+            return
+        rest = " ".join(parts[2:]) if len(parts) > 2 else ""
+        if rest:
+            name, _, note = rest.partition("|")
+            try:
+                base = downtime_module.set_base(campaign_id, name.strip(), note.strip())
+            except ValueError as exc:
+                send_message(peer_id, str(exc))
+                return
+            send_message(peer_id, f"🏠 База партии задана: {base['name']}")
+            return
+        send_message(peer_id, downtime_module.format_base(campaign_id))
+        return
+
+    if command == "обучение":
+        from app.campaign_memory import current_campaign_id
+        from app import downtime as downtime_module
+
+        campaign_id = current_campaign_id(peer_id)
+        if not campaign_id:
+            send_message(peer_id, "Нет активной кампании. Сначала создай или выбери кампанию: /кампания.")
+            return
+        active = characters.get_active_character(user_id, peer_id=peer_id)
+        if not active:
+            send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
+            return
+        rest = " ".join(parts[2:]) if len(parts) > 2 else ""
+        if rest.casefold().startswith("завершить"):
+            skill_name = rest[len("завершить"):].strip()
+            if not skill_name:
+                send_message(peer_id, "Формат: /обучение завершить <навык>.")
+                return
+            ok_train, train_result = downtime_module.complete_training(
+                campaign_id, user_id, int(active["id"]), skill_name, peer_id=peer_id
+            )
+            send_message(peer_id, train_result)
+            return
+        if rest:
+            ok_train, train_result = downtime_module.start_training(
+                campaign_id, user_id, int(active["id"]), rest, peer_id=peer_id
+            )
+            send_message(peer_id, train_result)
+            return
+        send_message(peer_id, downtime_module.format_training(campaign_id, int(active["id"])))
+        return
+
     if command == "уровень":
         active = characters.get_active_character(user_id, peer_id=peer_id)
         if not active:
@@ -3140,6 +3230,10 @@ def main():
     _snapshots.init_snapshots()
     from app import recap as _recap
     _recap.init_recaps()
+    from app import factions as _factions
+    _factions.init_factions()
+    from app import downtime as _downtime
+    _downtime.init_downtime()
     party.init_party()
     print("D&D Master запущен. PDF/Dice20 JSON-импорт, персонажи и учёт торговли подключены.")
 
@@ -3277,6 +3371,30 @@ def main():
                 if lower.startswith("/персонаж") or lower.startswith("!персонаж"):
                     party.register_member(peer_id, user_id)
                     handle_character_command(user_id, peer_id, text)
+                    continue
+
+                if lower.startswith(("/ремесло", "!ремесло")):
+                    party.register_member(peer_id, user_id)
+                    rewritten_craft = "/персонаж ремесло" + text[len("/ремесло"):]
+                    handle_character_command(user_id, peer_id, rewritten_craft)
+                    continue
+
+                if lower.startswith(("/фракция", "!фракция")):
+                    party.register_member(peer_id, user_id)
+                    rewritten_faction = "/персонаж фракция" + text[len("/фракция"):]
+                    handle_character_command(user_id, peer_id, rewritten_faction)
+                    continue
+
+                if lower.startswith(("/база", "!база")):
+                    party.register_member(peer_id, user_id)
+                    rewritten_base = "/персонаж база" + text[len("/база"):]
+                    handle_character_command(user_id, peer_id, rewritten_base)
+                    continue
+
+                if lower.startswith(("/обучение", "!обучение")):
+                    party.register_member(peer_id, user_id)
+                    rewritten_training = "/персонаж обучение" + text[len("/обучение"):]
+                    handle_character_command(user_id, peer_id, rewritten_training)
                     continue
 
                 if lower.startswith(("/уровень", "!уровень")):

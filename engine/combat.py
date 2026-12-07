@@ -195,6 +195,13 @@ class Combatant(BaseModel):
     rest (2024); a new encounter starts fresh, mirroring a rested character."""
     raging: bool = False
     """Barbarian Rage active (bonus damage + physical resistance)."""
+    attacks_this_turn: int = 0
+    """Weapon attacks already made this turn (Extra Attack accounting)."""
+    companion: bool = False
+    """True for allied companion/pet combatants acting automatically."""
+    flying: bool = False
+    """True when the combatant has a flying speed (fairy, aarakocra, ...).
+    Flying movers do not trigger opportunity attacks from grounded foes."""
     rage_attacked_this_turn: bool = False
     """Set when a raging combatant lands a weapon attack this turn."""
     rage_damaged_this_turn: bool = False
@@ -319,6 +326,8 @@ class AttackResult(BaseModel):
     cleave_damage: int = 0
     """Elemental Cleaver damage splashed onto a second nearby enemy."""
     cleave_target: str | None = None
+    impel_pushed: bool = False
+    """Mighty Impel shoved the defender (grid fights only)."""
 
 
 class SpellCastResult(BaseModel):
@@ -638,6 +647,7 @@ def advance_turn(state: CombatState) -> CombatState:
     # Reactions refresh at the start of this creature's next turn, not at
     # the start of the initiative round for every combatant.
     new_current.action_budget.reaction_used_this_round = False
+    new_current.attacks_this_turn = 0
     # Dodge (DEFEND) lasts until the start of the dodger's next turn
     # (SRD 5e) — it protected them through the enemy turns, clear it now.
     if has_condition(new_current.conditions, ConditionType.DODGING):
@@ -799,6 +809,47 @@ def _double_dice(dice_expr: str) -> str:
     return f"{count * 2}d{sides}{mod_str}"
 
 
+def extra_attacks_allowed(character: Character) -> int:
+    """Number of *additional* weapon attacks from Extra Attack features."""
+    return sum(1 for _ in get_feature_effects(character, "extra_attack"))
+
+
+def attacks_remaining(combatant: "Combatant") -> int:
+    """Weapon attacks left this turn (1 base + Extra Attack features)."""
+    allowed = 1 + extra_attacks_allowed(combatant.character)
+    return max(0, allowed - int(getattr(combatant, "attacks_this_turn", 0) or 0))
+
+
+def _custom_bonus_damage(character: Character) -> int:
+    """Flat bonus melee damage from custom features (builder presets)."""
+    total = 0
+    for effect in get_feature_effects(character, "bonus_damage"):
+        try:
+            total += int(effect.value)
+        except (TypeError, ValueError):
+            pass
+    return total
+
+
+def _apply_mighty_impel(state, attacker, defender) -> bool:
+    """Mighty Impel (giant 10th): shove the defender 2 cells in grid fights."""
+    if not attacker.raging or not get_feature_effects(attacker.character, "mighty_impel"):
+        return False
+    if defender.grid_x is None or defender.grid_y is None:
+        return False
+    if attacker.grid_x is None or attacker.grid_y is None:
+        return False
+    dx = defender.grid_x - attacker.grid_x
+    dy = defender.grid_y - attacker.grid_y
+    step_x = (dx > 0) - (dx < 0)
+    step_y = (dy > 0) - (dy < 0)
+    if step_x == 0 and step_y == 0:
+        step_x = 1
+    defender.grid_x = max(0, defender.grid_x + step_x * 2)
+    defender.grid_y = max(0, defender.grid_y + step_y * 2)
+    return True
+
+
 def _in_melee_range(attacker: "Combatant", defender: "Combatant") -> bool:
     """Return True if ``attacker`` is within melee (5 ft) of ``defender``.
 
@@ -806,6 +857,15 @@ def _in_melee_range(attacker: "Combatant", defender: "Combatant") -> bool:
     are not assigned to either combatant (legacy / non-zoned encounters),
     we default to True so the SRD rules still fire.
     """
+    if (
+        attacker.grid_x is not None and attacker.grid_y is not None
+        and defender.grid_x is not None and defender.grid_y is not None
+    ):
+        reach_cells = 1
+        if attacker.raging and get_feature_effects(attacker.character, "giant_power"):
+            reach_cells = 2  # Giant's Power: +5 ft reach while raging
+        chebyshev = max(abs(attacker.grid_x - defender.grid_x), abs(attacker.grid_y - defender.grid_y))
+        return chebyshev <= reach_cells
     if attacker.current_zone is None and defender.current_zone is None:
         return True
     return (
@@ -1366,6 +1426,8 @@ def resolve_attack(
         if outcome != RollOutcome.CRITICAL_FAILURE:
             outcome = RollOutcome.CRITICAL_SUCCESS
 
+    attacker.attacks_this_turn = int(getattr(attacker, "attacks_this_turn", 0) or 0) + 1
+
     # Damage
     damage = 0
     sneak_damage = 0
@@ -1394,6 +1456,8 @@ def resolve_attack(
             rage_damage = rage_damage_bonus(attacker.character)
             damage += rage_damage
             attacker.rage_attacked_this_turn = True
+        if not _is_ranged(weapon):
+            damage += _custom_bonus_damage(attacker.character)
 
     giant_damage = 0
     giant_damage_type = None
@@ -1415,6 +1479,8 @@ def resolve_attack(
         damage = weapon_damage + giant_damage
         apply_damage(defender, damage, state=state, critical=critical)
         _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
+
+    impel_pushed = bool(hit and _apply_mighty_impel(state, attacker, defender))
 
     _queue_ready_triggers(state, "attack", attacker, defender)
     return AttackResult(
@@ -1440,6 +1506,7 @@ def resolve_attack(
         giant_damage_type=giant_damage_type,
         cleave_damage=cleave_damage,
         cleave_target=cleave_target,
+        impel_pushed=impel_pushed,
     )
 
 
@@ -1501,6 +1568,7 @@ def resolve_attack_with_rolls(
     include_sneak_attack: bool = False,
     bardic_roll_total: int | None = None,
     include_colossus_slayer: bool = False,
+    count_attack: bool = True,
 ) -> AttackResult:
     """Resolve a weapon attack from physical dice results supplied by a player.
 
@@ -1595,6 +1663,11 @@ def resolve_attack_with_rolls(
 
     hit = raw_roll != 1 and (raw_roll >= _crit_threshold(attacker) or margin >= 0)
     critical = raw_roll >= _crit_threshold(attacker)
+    # count_attack=False for preview resolutions (VK asks for the damage
+    # roll after a hit and re-resolves then); counting there would burn an
+    # Extra Attack on a single swing.
+    if count_attack:
+        attacker.attacks_this_turn = int(getattr(attacker, "attacks_this_turn", 0) or 0) + 1
 
     if hit and _crit_eligible_helpless(defender) and _in_melee_range(attacker, defender):
         critical = True
@@ -1648,11 +1721,13 @@ def resolve_attack_with_rolls(
             attacker.action_budget.colossus_slayer_used = True
         if attacker.raging and not _is_ranged(weapon):
             rage_damage = rage_damage_bonus(attacker.character)
+        custom_bonus = 0 if _is_ranged(weapon) else _custom_bonus_damage(attacker.character)
         damage = max(
             0,
             damage_roll_total
             + compute_damage_modifier(attacker, weapon)
-            + rage_damage,
+            + rage_damage
+            + custom_bonus,
         )
         if hit and attacker.raging and not _is_ranged(weapon):
             giant_damage, giant_element_used, cleave_damage, cleave_target = _apply_giant_damage(
@@ -1668,6 +1743,13 @@ def resolve_attack_with_rolls(
             damage = weapon_damage + giant_damage
             apply_damage(defender, damage, state=state, critical=critical)
             _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
+
+    # Mighty Impel only when damage actually lands (damage_roll_total given);
+    # preview resolutions must not shove the defender before the damage roll.
+    impel_pushed = bool(
+        hit and damage_roll_total is not None
+        and _apply_mighty_impel(state, attacker, defender)
+    )
 
     _queue_ready_triggers(state, "attack", attacker, defender)
     return AttackResult(
@@ -1691,6 +1773,7 @@ def resolve_attack_with_rolls(
         giant_damage_type=giant_damage_type,
         cleave_damage=cleave_damage,
         cleave_target=cleave_target,
+        impel_pushed=impel_pushed,
     )
 
 
@@ -2731,6 +2814,10 @@ def move_combatant_to_zone(
             if enemy.current_zone != source_zone:
                 continue
             if enemy.action_budget.reaction_used_this_round:
+                continue
+            # A flying mover passes over grounded foes: no opportunity
+            # attack unless the enemy can fly too.
+            if combatant.flying and not enemy.flying:
                 continue
 
             try:

@@ -1257,7 +1257,9 @@ class RitualsComponentsAndCatalogTests(unittest.TestCase):
         self.assertTrue(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Acid Splash"]))
         self.assertTrue(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Ray of Sickness"]))
         self.assertTrue(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Dispel Magic"]))
-        self.assertFalse(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Shatter"]))
+        # Stage 9: area spells (Shatter, Fireball, ...) are connected in VK.
+        self.assertTrue(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Shatter"]))
+        self.assertTrue(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Fireball"]))
         self.assertFalse(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Detect Magic"]))
 
     def test_vk_ritual_cast_rejected_in_combat(self):

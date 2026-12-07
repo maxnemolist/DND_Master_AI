@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import re
 import sqlite3
 from collections import deque
@@ -31,10 +32,12 @@ from engine.character.classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING
 from engine.character.features import has_feature
 from engine.combat import (
     CombatEndReason,
+    Combatant,
     CombatSide,
     CombatState,
     advance_turn,
     attack_damage_dice,
+    attacks_remaining,
     attack_requires_two_d20,
     apply_prone_attack_rules,
     apply_zone_attack_rules,
@@ -102,7 +105,9 @@ from engine.inventory import (
 from engine.spells import (
     SPELL_CATALOG,
     CastingTime,
+    Spell,
     SpellRange,
+    SpellSchool,
     can_cast_spell,
     cast_spell,
     compute_spell_attack_bonus,
@@ -407,10 +412,16 @@ def _apply_imported_spell_state(spellcaster, data: dict[str, Any], state: dict[s
     if not isinstance(raw_spells, list):
         raw_spells = state.get("spells_known")
     if isinstance(raw_spells, list):
+        def _known_name(entry: Any) -> str:
+            text = ""
+            if isinstance(entry, dict):
+                text = str(entry.get("name") or "").strip()
+            elif isinstance(entry, str):
+                text = entry.strip()
+            return _canonical_spell_name(text) or text
+
         spellcaster.spells_known = list(dict.fromkeys(
-            _canonical_spell_name(str(name).strip()) or str(name).strip()
-            for name in raw_spells
-            if isinstance(name, str) and name.strip()
+            name for name in (_known_name(entry) for entry in raw_spells) if name
         ))
 
     raw_slots = state.get("spell_slots")
@@ -696,6 +707,27 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
                 for effect in feature.effects:
                     if effect.effect_type == "giant_power":
                         effect.value = element
+    # Player-added custom abilities (panel editor): preset effects only.
+    _sheet_for_custom = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+    for _custom in (data.get("custom_features") or _sheet_for_custom.get("custom_features") or []):
+        if not isinstance(_custom, dict) or not str(_custom.get("name") or "").strip():
+            continue
+        from engine.character.features import Feature as _Feature, FeatureSource as _FS, MechanicalEffect as _ME
+
+        char.features.append(
+            _Feature(
+                name=str(_custom["name"])[:80],
+                source=_FS.BACKGROUND,
+                source_name="Custom",
+                description=str(_custom.get("description") or ""),
+                effects=[
+                    _ME(
+                        effect_type=str(_custom.get("effect_type") or "custom_flavor"),
+                        value=_custom.get("effect_value", 1),
+                    )
+                ],
+            )
+        )
 
     inventory = create_inventory()
     equipment_text = str(
@@ -742,6 +774,7 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
 
     spellcaster = create_spellcaster_state(char_class, level)
     spellcaster = _apply_imported_spell_state(spellcaster, data, state)
+    spellcaster = _apply_custom_sheet_spells(spellcaster, data)
     return char, inventory, spellcaster, weapon.name
 
 
@@ -1006,6 +1039,142 @@ def _materialize_explicit_combat_npc(service, session, name: str):
         db_session.close()
 
 
+def _build_companion_combatants(members: list[dict[str, Any]]) -> list[Combatant]:
+    """Allied companions from active sheet creatures (Dice20 ``creatures``).
+
+    Each active creature becomes a PLAYER-side combatant acting
+    automatically (scripted brain) with a simple minion stat block built
+    from its Dice20 profile (AC/HP/attack when present, sane defaults
+    otherwise). Companions are not persisted into session.characters.
+    """
+    from engine.character import Ability as _Ability
+    from engine.character import AbilityScores as _Scores
+    from engine.character import Character as _Char
+    from engine.character import CharacterClass as _Cls
+    from engine.character import Race as _Race
+    from engine.character import Size as _Size
+    from engine.inventory import DamageType as _DT
+    from engine.npc_stat_block import (
+        BehaviorProfile as _BP,
+        NPCAttack as _Atk,
+        NPCStatBlock as _SB,
+        NPCTier as _Tier,
+    )
+
+    companions: list[Combatant] = []
+    used_names = {str(m.get("name") or "").casefold() for m in members}
+    for member in members:
+        data = member.get("data") or {}
+        sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+        creatures = sheet.get("creatures") or data.get("creatures") or []
+        try:
+            owner_level = int(data.get("level") or 1)
+        except (TypeError, ValueError):
+            owner_level = 1
+        for creature in creatures if isinstance(creatures, list) else []:
+            if not isinstance(creature, dict) or not creature.get("active"):
+                continue
+            profile = creature.get("profile") if isinstance(creature.get("profile"), dict) else {}
+            name = str(creature.get("name") or "Компаньон").strip()[:60]
+            if not name:
+                continue
+            if name.casefold() in used_names:
+                name = f"{name} ({member.get('name')})"[:60]
+            used_names.add(name.casefold())
+
+            def _int_value(source, key, default):
+                try:
+                    return int(source.get(key))
+                except (TypeError, ValueError, AttributeError):
+                    return default
+
+            max_hp = max(1, _int_value(profile, "hp", 0) or _int_value(creature, "current_hp", 8) or 8)
+            current_hp = _int_value(creature, "current_hp", max_hp)
+            if current_hp <= 0:
+                continue
+            ac = _int_value(profile, "ac", 12)
+            speed = _int_value(profile, "speed", 30)
+            abilities_raw = profile.get("abilities") if isinstance(profile.get("abilities"), dict) else {}
+            def _score(key, default):
+                key_l = key.casefold()
+                for k, v in abilities_raw.items():
+                    if str(k).casefold() in (key_l, key):
+                        try:
+                            return int(v)
+                        except (TypeError, ValueError):
+                            pass
+                return default
+
+            scores = _Scores(
+                STR=_score("STR", 14), DEX=_score("DEX", 12), CON=_score("CON", 12),
+                INT=_score("INT", 8), WIS=_score("WIS", 12), CHA=_score("CHA", 8),
+            )
+            char = _Char(
+                name=name,
+                race=_Race.HUMAN,
+                char_class=_Cls.FIGHTER,
+                level=max(1, min(20, owner_level)),
+                ability_scores=scores,
+                hp=min(current_hp, max_hp),
+                max_hp=max_hp,
+                ac=ac,
+                speed=max(0, speed),
+                proficiency_bonus=2,
+                saving_throw_proficiencies=(_Ability.STR, _Ability.CON),
+                hit_die="1d8",
+                size=_Size.SMALL if str(profile.get("size") or "").casefold().startswith("small") else _Size.MEDIUM,
+            )
+            damage_dice = str(profile.get("damage") or profile.get("attack_damage") or "1d6")
+            damage_type_raw = str(profile.get("damage_type") or "Slashing")
+            try:
+                damage_type = _DT(damage_type_raw)
+            except ValueError:
+                damage_type = _DT.SLASHING
+            stat_block = _SB(
+                tier=_Tier.MINION,
+                archetype="companion",
+                attacks=[
+                    _Atk(
+                        name=str(profile.get("attack_name") or "Атака компаньона")[:60],
+                        damage_dice=damage_dice,
+                        damage_type=damage_type,
+                        to_hit_bonus=_int_value(profile, "to_hit", 3),
+                    )
+                ],
+                behavior_profile=_BP.AGGRESSIVE,
+                armor_class=ac,
+                hit_points=max_hp,
+            )
+            inventory = create_inventory()
+            weapon_name = str(profile.get("weapon") or "")
+            catalog_weapon = next(
+                (item for item in ITEM_CATALOG.values()
+                 if isinstance(item, Weapon) and item.name.casefold() == weapon_name.casefold()),
+                None,
+            )
+            if catalog_weapon is None:
+                catalog_weapon = ITEM_CATALOG.get("Shortsword")
+            if isinstance(catalog_weapon, Weapon):
+                add_item(inventory, catalog_weapon)
+                equip_item(inventory, catalog_weapon.name, EquipmentSlot.MAIN_HAND)
+            dex_mod = (scores.DEX - 10) // 2
+            companions.append(
+                Combatant(
+                    name=name,
+                    side=CombatSide.PLAYER,
+                    character=char,
+                    inventory=inventory,
+                    stat_block=stat_block,
+                    companion=True,
+                    initiative=random.randint(1, 20) + dex_mod,
+                    vk_user_id=int(member["user_id"]) if member.get("user_id") is not None else None,
+                    character_id=int(member["id"]) if member.get("id") is not None else None,
+                )
+            )
+    return companions
+
+
+
 def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
     service, session = _service_session(peer_id)
     if session.combat_state is not None and session.combat_state.is_active:
@@ -1049,6 +1218,11 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
     )
     built = enter_combat(session, trigger)
     session.combat_state = engine_start_combat(built.combatants, trigger)
+    companions = _build_companion_combatants(members)
+    if companions:
+        session.combat_state.combatants.extend(companions)
+        session.combat_state.combatants.sort(key=lambda c: c.initiative, reverse=True)
+        session.combat_state.current_turn_index = 0
     session.combat_state.is_active = True
     member_by_name = {member["name"].casefold(): member for member in members}
     for combatant in session.combat_state.combatants:
@@ -1058,6 +1232,13 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
         if member is not None:
             combatant.vk_user_id = int(member["user_id"])
             combatant.character_id = int(member["id"])
+            # Flying races (fairy, aarakocra, ...) fly in grid/zone combat.
+            try:
+                from engine.combat import get_feature_effects as _gfe
+
+                combatant.flying = bool(_gfe(combatant.character, "flight"))
+            except Exception:
+                combatant.flying = False
             try:
                 _gs = characters.get_game_state({"data": member.get("data") or {}})
                 _exhaustion = int(_gs.get("exhaustion") or 0)
@@ -1163,6 +1344,8 @@ def _initiative_text(state: CombatState, peer_id: int) -> str:
         grid_text = ""
         if getattr(combatant, "grid_x", None) is not None and getattr(combatant, "grid_y", None) is not None:
             grid_text = f" • клетка [{combatant.grid_x},{combatant.grid_y}]"
+        if getattr(combatant, "flying", False):
+            grid_text += " • 🪽 в полёте"
         lines.append(
             f"{marker} {index + 1}. {combatant.name} ({side}) — "
             f"инициатива {combatant.initiative}, ХП {combatant.character.hp}/"
@@ -1193,6 +1376,37 @@ def _journal_pending_combat_events(session) -> None:
         state.journaled_event_count += 1
 
 
+def _sync_companion_hp(combatant) -> None:
+    """Write a companion's post-combat HP back into its owner's sheet.
+
+    The creature lives in the Dice20 sheet (``creatures[].current_hp``),
+    not in campaign overlay state, so this updates the character row
+    directly (mirroring how Dice20 tracks creature HP)."""
+    user_id = getattr(combatant, "vk_user_id", None)
+    character_id = getattr(combatant, "character_id", None)
+    if user_id is None or character_id is None:
+        return
+    hp_now = max(0, int(combatant.character.hp))
+    combatant_name = combatant.name.casefold()
+
+    def mutate(data: dict[str, Any]) -> None:
+        sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+        creatures = sheet.get("creatures") or data.get("creatures") or []
+        for creature in creatures if isinstance(creatures, list) else []:
+            if not isinstance(creature, dict):
+                continue
+            creature_name = str(creature.get("name") or "").casefold()
+            # Builder may suffix the combatant name with the owner on a
+            # name collision ("Волк (Лириэль)").
+            if creature_name == combatant_name or combatant_name.startswith(creature_name + " ("):
+                creature["current_hp"] = hp_now
+
+    try:
+        characters.update_character_data(int(user_id), int(character_id), mutate)
+    except Exception:
+        logger.exception("Failed to sync companion HP for %s", combatant.name)
+
+
 def _sync_player_hp(peer_id: int, session) -> None:
     """Persist combat state by stable character identity into its owning campaign."""
     state = session.combat_state
@@ -1207,6 +1421,9 @@ def _sync_player_hp(peer_id: int, session) -> None:
     campaign_id = str(getattr(getattr(session, "campaign", None), "id", "") or "")
     for combatant in state.combatants:
         if combatant.side != CombatSide.PLAYER:
+            continue
+        if getattr(combatant, "companion", False):
+            _sync_companion_hp(combatant)
             continue
         user_id = getattr(combatant, "vk_user_id", None)
         character_id = getattr(combatant, "character_id", None)
@@ -1317,6 +1534,25 @@ def _require_current_player(peer_id: int, user_id: int, state: CombatState):
 
 _SPELL_NAME_ALIASES = {
     "огненный снаряд": "Fire Bolt",
+    "мистический выстрел": "Eldritch Blast",
+    "ледяное прикосновение": "Chill Touch",
+    "осколок разума": "Mind Sliver",
+    "ведьмин болт": "Witch Bolt",
+    "хаотический снаряд": "Chaos Bolt",
+    "диссонирующий шёпот": "Dissonant Whispers",
+    "лунный луч": "Moonbeam",
+    "паутина": "Web",
+    "огненная сфера": "Flaming Sphere",
+    "стражи духов": "Spirit Guardians",
+    "массовое лечащее слово": "Mass Healing Word",
+    "ледяная буря": "Ice Storm",
+    "стена огня": "Wall of Fire",
+    "конус холода": "Cone of Cold",
+    "цепная молния": "Chain Lightning",
+    "исцеление": "Heal",
+    "огненный шар": "Fireball",
+    "молния": "Lightning Bolt",
+    "разрушение": "Shatter",
     "священное пламя": "Sacred Flame",
     "луч холода": "Ray of Frost",
     "свет": "Light",
@@ -1352,10 +1588,121 @@ def _canonical_spell_name(name: str) -> str | None:
     return None
 
 
+_SAVE_ABILITY_RU = {
+    "strength": "STR", "сила": "STR", "силы": "STR",
+    "dexterity": "DEX", "ловкость": "DEX", "ловкости": "DEX",
+    "constitution": "CON", "телосложение": "CON", "выносливость": "CON",
+    "intelligence": "INT", "интеллект": "INT", "интеллекта": "INT",
+    "wisdom": "WIS", "мудрость": "WIS", "мудрости": "WIS",
+    "charisma": "CHA", "харизма": "CHA", "харизмы": "CHA",
+}
+
+
+def _find_custom_spell(caster, name: str):
+    """Sheet-synthesized spell of this caster by (case-insensitive) name."""
+    custom = getattr(getattr(caster, "spellcaster", None), "custom_spells", None) or {}
+    wanted = str(name or "").strip().casefold()
+    for spell in custom.values():
+        if spell.name.casefold() == wanted:
+            return spell
+    return None
+
+
+def _custom_spell_from_detail(detail: dict[str, Any]) -> Spell | None:
+    """Build an engine Spell from a structured imported-sheet spell entry."""
+    name = str(detail.get("name") or "").strip()
+    if not name or name in SPELL_CATALOG:
+        return None
+
+    def _dice_field(*keys: str) -> str | None:
+        for key in keys:
+            text = str(detail.get(key) or "").strip().replace(" ", "")
+            if re.fullmatch(r"\d+d\d+([+-]\d+)?", text):
+                return text
+        return None
+
+    damage_dice = _dice_field("damage_dice", "damageDice", "damage", "dice")
+    healing_dice = _dice_field("healing_dice", "healingDice", "healing")
+    if not damage_dice and not healing_dice:
+        return None
+    try:
+        level = max(0, min(9, int(detail.get("level") or 1)))
+    except (TypeError, ValueError):
+        level = 1
+    damage_type = None
+    type_text = str(detail.get("damage_type") or detail.get("damageType") or "").strip()
+    if type_text:
+        damage_type = _RUSSIAN_DAMAGE_TYPES.get(type_text.casefold())
+        if damage_type is None:
+            try:
+                damage_type = DamageType(type_text.casefold())
+            except ValueError:
+                damage_type = None
+    saving_throw = None
+    save_text = _SAVE_ABILITY_RU.get(str(detail.get("saving_throw") or detail.get("save") or "").strip().casefold())
+    if save_text:
+        from engine.character import Ability as _Ability
+
+        saving_throw = _Ability(save_text)
+    spell_range = SpellRange.FEET_60
+    range_raw = detail.get("spell_range", detail.get("range"))
+    try:
+        range_ft = int(range_raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        range_ft = 60
+    for candidate in SpellRange:
+        match = re.search(r"\d+", candidate.value)
+        if match and int(match.group(0)) == range_ft:
+            spell_range = candidate
+            break
+    return Spell(
+        name=name[:80],
+        level=level,
+        school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION,
+        spell_range=spell_range,
+        damage_dice=damage_dice,
+        damage_type=damage_type,
+        healing_dice=healing_dice,
+        saving_throw=saving_throw,
+        requires_attack_roll=bool(damage_dice and saving_throw is None and not healing_dice),
+        ritual=bool(detail.get("ritual")),
+        description=str(detail.get("description") or "Своё заклинание из листа персонажа.")[:500],
+    )
+
+
+def _apply_custom_sheet_spells(spellcaster, data: dict[str, Any]):
+    """Synthesize homebrew spells from structured entries in the sheet.
+
+    Sources, in order: ``dice20_sheet.spell_details`` (Dice20 normalize),
+    dict entries inside ``data['spells']``. Name-only spells stay listed
+    as not-yet-connected, exactly as before.
+    """
+    if spellcaster is None:
+        return None
+    sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+    details: list[Any] = []
+    for source in (sheet.get("spell_details") or [], data.get("spell_details") or []):
+        if isinstance(source, list):
+            details.extend(source)
+    raw_spells = data.get("spells")
+    if isinstance(raw_spells, list):
+        details.extend(entry for entry in raw_spells if isinstance(entry, dict))
+    custom: dict[str, Spell] = dict(getattr(spellcaster, "custom_spells", {}) or {})
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        spell = _custom_spell_from_detail(detail)
+        if spell is not None:
+            custom[spell.name] = spell
+    spellcaster.custom_spells = custom
+    return spellcaster
+
+
 def _spell_is_supported_in_vk(spell) -> bool:
-    # Only single-target spells with fully modeled mechanics are enabled.
-    if spell.name in {"Burning Hands", "Thunderwave", "Fireball", "Lightning Bolt", "Shatter"}:
-        return False
+    # Single-target spells plus zone-based area spells (Stage 9).
+    if getattr(spell, "area_radius_ft", None):
+        return bool(spell.damage_dice or spell.healing_dice)
     if spell.name in {"Dispel Magic", "Remove Curse"}:
         return True
     if spell.requires_attack_roll:
@@ -1374,6 +1721,8 @@ def list_known_combat_spells(peer_id: int, user_id: int) -> str:
     for raw_name in caster.spellcaster.spells_known:
         canonical = _canonical_spell_name(raw_name)
         spell = SPELL_CATALOG.get(canonical) if canonical else None
+        if spell is None:
+            spell = _find_custom_spell(caster, raw_name)
         if spell is None:
             known.append(f"• {raw_name} — пока нет в каталоге движка")
             continue
@@ -1434,6 +1783,36 @@ def _validate_spell_range(caster, target, spell, location) -> None:
     )
 
 
+def _area_spell_targets(state, caster, primary_target, spell) -> list:
+    """Combatants caught by an area spell in the VK zone model.
+
+    Self-centered areas (cone/wave around the caster) use the caster's
+    zone; pointed areas use the primary target's zone. Zone-less fights
+    fall back to all enemies (damage) or all allies (healing).
+    """
+    healing = spell.healing_dice is not None
+    if spell.spell_range == SpellRange.SELF:
+        zone = caster.current_zone
+    else:
+        zone = primary_target.current_zone
+    targets = []
+    for combatant in state.combatants:
+        if combatant is caster and spell.spell_range == SpellRange.SELF:
+            continue
+        if not combatant.is_alive and not (healing and combatant.character.hp == 0):
+            continue
+        if zone is not None:
+            if combatant.current_zone != zone:
+                continue
+        elif healing:
+            if combatant.side != caster.side:
+                continue
+        elif combatant.side == caster.side:
+            continue
+        targets.append(combatant)
+    return targets
+
+
 def cast_combat_spell(
     peer_id: int,
     user_id: int,
@@ -1455,12 +1834,14 @@ def cast_combat_spell(
     if pending is not None:
         raise ValueError("Сначала заверши ожидаемый бросок атаки или урона.")
     canonical = _canonical_spell_name(spell_name)
-    if canonical is None:
+    spell = SPELL_CATALOG.get(canonical) if canonical else None
+    if spell is None:
+        spell = _find_custom_spell(caster, spell_name)
+    if spell is None:
         raise ValueError(
             f"Заклинание «{spell_name}» не найдено в каталоге. "
             "Посмотри доступные: /бой заклинания."
         )
-    spell = SPELL_CATALOG[canonical]
     if ritual:
         if not spell.ritual:
             raise ValueError(f"«{spell.name}» нельзя сотворить ритуально.")
@@ -1563,6 +1944,44 @@ def cast_combat_spell(
         consume_action(caster)
     else:
         consume_bonus_action(caster)
+
+    if getattr(spell, "area_radius_ft", None):
+        targets = _area_spell_targets(state, caster, target, spell)
+        if not targets:
+            targets = [target]
+        slots_before: dict | None = (
+            dict(caster.spellcaster.spell_slots_remaining)
+            if caster.spellcaster is not None else None
+        )
+        slots_after_first: dict | None = None
+        lines: list[str] = []
+        for idx, area_target in enumerate(targets):
+            # resolve_spell spends the slot per target; restore the
+            # pre-cast pool before every subsequent target so exactly one
+            # slot is spent for the whole area (restored after the loop).
+            if idx > 0 and slots_before is not None and caster.spellcaster is not None:
+                caster.spellcaster.spell_slots_remaining = dict(slots_before)
+            area_result = resolve_spell(caster, spell, area_target, slot_level, state)
+            if idx == 0 and caster.spellcaster is not None:
+                slots_after_first = dict(caster.spellcaster.spell_slots_remaining)
+            record_combat_event(
+                state,
+                f"{caster.name} накладывает «{spell.name}» на {area_target.name}: "
+                f"урон {area_result.damage}, лечение {area_result.healing}, "
+                f"эффект {area_result.condition_applied or 'нет'}.",
+            )
+            if area_result.negated_by_counterspell:
+                lines.append(f"«{spell.name}» развеяно контрзаклинанием {area_result.counterspelled_by}.")
+                break
+            lines.append(
+                f"{area_target.name}: урон {area_result.damage}, лечение {area_result.healing}"
+                + (f", состояние {area_result.condition_applied}" if area_result.condition_applied else "")
+                + (f" (спасбросок: {'провален' if area_result.target_failed_save else 'успешен'})" if area_result.save_outcome is not None else "")
+            )
+        if caster.spellcaster is not None and slots_after_first is not None:
+            caster.spellcaster.spell_slots_remaining = dict(slots_after_first)
+        summary = f"✨ {caster.name} накладывает «{spell.name}» по площади ({len(targets)} целей):\n" + "\n".join("• " + line for line in lines)
+        return _finish_player_turn(peer_id, service, session, summary)
 
     result = resolve_spell(caster, spell, target, slot_level, state)
     record_combat_event(
@@ -1738,9 +2157,12 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     )
     if weapon is None:
         raise ValueError("Оружие больше не экипировано.")
+    # Preview resolution: a hit is re-resolved at the damage roll (which
+    # counts the attack), so do not count it here. A final miss counts below.
     result = resolve_attack_with_rolls(
         attacker, defender, weapon, rolls, state=state,
         location=getattr(session, "current_location", None),
+        count_attack=False,
     )
     if not result.hit:
         bardic_expr = bardic_inspiration_die_expr(attacker.conditions)
@@ -1759,13 +2181,14 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
                     "брось её и отправь /бросок урон 4 — или заверши ход /бой пропустить."
                 )
         consume_action(attacker)
+        _count_weapon_attack(attacker)
         record_combat_event(
             state,
             f"{attacker.name} промахнулся по {defender.name} ({result.attack_total} против КЗ {result.ac}).",
         )
         _clear_pending(peer_id)
-        return _finish_player_turn(
-            peer_id, service, session,
+        return _finish_or_extra_attack(
+            peer_id, service, session, attacker,
             f"❌ Промах! {result.attack_roll} + {result.attack_total - result.attack_roll} "
             f"= {result.attack_total} против КЗ {result.ac}.",
         )
@@ -1850,17 +2273,19 @@ def process_bardic_roll(peer_id: int, user_id: int, total: int) -> str:
         attacker, defender, weapon, rolls, state=state,
         location=getattr(session, "current_location", None),
         bardic_roll_total=int(total),
+        count_attack=False,
     )
     if not result.hit:
         consume_action(attacker)
+        _count_weapon_attack(attacker)
         record_combat_event(
             state,
             f"{attacker.name} промахнулся по {defender.name} даже с Bardic Inspiration "
             f"({result.attack_total} против КЗ {result.ac}).",
         )
         _clear_pending(peer_id)
-        return _finish_player_turn(
-            peer_id, service, session,
+        return _finish_or_extra_attack(
+            peer_id, service, session, attacker,
             f"❌ Промах! С Bardic Inspiration {result.attack_total} против КЗ {result.ac}.",
         )
     return _damage_pending_after_hit(
@@ -1969,7 +2394,9 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     if target is None:
         _clear_pending(peer_id)
         raise ValueError("Цель больше недоступна.")
-    spell = SPELL_CATALOG[payload["spell_name"]]
+    spell = SPELL_CATALOG.get(payload["spell_name"]) or _find_custom_spell(caster, payload["spell_name"])
+    if spell is None:
+        raise ValueError("Заклинание больше недоступно. Начни действие заново.")
     count, sides, modifier = parse_dice(payload["damage_expr"])
     minimum = count + modifier
     maximum = count * sides + modifier
@@ -2128,15 +2555,18 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         notes += f" (+{result.giant_damage} {result.giant_damage_type or ''} великана)"
     if result.cleave_damage and result.cleave_target:
         notes += f" (раскалывание по {result.cleave_target}: {result.cleave_damage})"
+    if result.impel_pushed:
+        notes += " (толчок великана)"
     record_combat_event(
         state,
         f"{attacker.name} нанёс {defender.name} {result.damage} {_damage_type_ru(result.damage_type)} урона{notes}.",
     )
     _clear_pending(peer_id)
-    return _finish_player_turn(
+    return _finish_or_extra_attack(
         peer_id,
         service,
         session,
+        attacker,
         f"⚔️ {attacker.name} наносит {defender.name} {result.damage} "
         f"{_damage_type_ru(result.damage_type)} урона{notes}. Осталось ХП: {defender.character.hp}/{defender.character.max_hp}.",
     )
@@ -2799,13 +3229,14 @@ def move_grid_turn(peer_id: int, user_id: int, x: int, y: int) -> str:
         )
     consume_movement(actor, cost)
     actor.grid_x, actor.grid_y = x, y
+    fly_note = " (в полёте 🪽)" if getattr(actor, "flying", False) else ""
     record_combat_event(
-        state, f"{actor.name} перемещается на клетку [{x},{y}] (−{cost} фт)."
+        state, f"{actor.name} перемещается на клетку [{x},{y}] (−{cost} фт){fly_note}."
     )
     _persist(service, session, peer_id)
     return (
         f"🎯 {actor.name} перемещается на клетку [{x},{y}] "
-        f"(−{cost} фт, осталось {actor.action_budget.movement_remaining_feet} фт)."
+        f"(−{cost} фт, осталось {actor.action_budget.movement_remaining_feet} фт){fly_note}."
     )
 
 
@@ -2852,6 +3283,29 @@ def _lost_concentration_messages(state: CombatState, before: dict[int, tuple[str
     return messages
 
 
+def _count_weapon_attack(combatant) -> None:
+    """Count one resolved weapon attack (final-miss paths in the VK flow)."""
+    combatant.attacks_this_turn = int(getattr(combatant, "attacks_this_turn", 0) or 0) + 1
+
+
+def _finish_or_extra_attack(peer_id: int, service, session, attacker, message: str) -> str:
+    """End the turn, unless Extra Attack grants another weapon attack."""
+    state = session.combat_state
+    if (
+        state is not None and state.is_active
+        and attacks_remaining(attacker) > 0
+        and any(c.side == CombatSide.ENEMY and c.is_alive and c.character.hp > 0 for c in state.combatants)
+    ):
+        attacker.action_budget.action_used = False
+        _persist(service, session, peer_id)
+        return (
+            message
+            + f"\n⚔️ Дополнительная атака! Осталось атак: {attacks_remaining(attacker)}. "
+            "Команды: /бой атака ИМЯ_ПРОТИВНИКА или /бой пропустить."
+        )
+    return _finish_player_turn(peer_id, service, session, message)
+
+
 def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
     # Any pending physical roll belongs to the turn that just ended.
     _clear_pending(peer_id)
@@ -2889,51 +3343,69 @@ def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
 
 
 def _run_npc_turns(session) -> list[str]:
+    """Run automatic turns: enemies and allied companions (Stage 10).
+
+    Human players stop the loop (their action is awaited); companions act
+    automatically with the scripted NPC brain, like enemies.
+    """
     messages: list[str] = []
     state = session.combat_state
     guard = 0
     guard_limit = max(30, len(state.combatants) + 10) if state is not None else 30
     while state is not None and state.is_active and guard < guard_limit:
         current = get_current_combatant(state)
-        if current.side == CombatSide.PLAYER:
+        is_companion = bool(getattr(current, "companion", False))
+        if current.side == CombatSide.PLAYER and not is_companion:
             break
         guard += 1
+        prefix = "🐾" if is_companion else "👹"
         if cannot_act_due_to_surprise(current.conditions):
             summary = f"{current.name} застигнут врасплох и пропускает первый ход."
             record_combat_event(state, summary)
-            messages.append(f"👹 {summary}")
+            messages.append(f"{prefix} {summary}")
             advance_turn(state)
             continue
         if current.stat_block is not None:
             plan = decide_action_for(current, state, session.current_location)
             summary = execute_action_plan(current, plan, state, session.current_location)
         else:
-            target = min(
-                (
-                    c for c in state.combatants
-                    if c.side == CombatSide.PLAYER and c.is_alive
-                    and not c.fled and c.character.hp > 0
-                ),
-                key=lambda c: (c.character.hp, c.character.ac),
-                default=None,
-            )
             weapon = current.inventory.equipped.get(EquipmentSlot.MAIN_HAND)
-            if target is not None and isinstance(weapon, Weapon) and not current.action_budget.action_used:
+            summaries: list[str] = []
+            first_attack = True
+            while (
+                isinstance(weapon, Weapon)
+                and attacks_remaining(current) > 0
+            ):
+                target = min(
+                    (
+                        c for c in state.combatants
+                        if c.side != current.side and c.is_alive
+                        and not c.fled and c.character.hp > 0
+                    ),
+                    key=lambda c: (c.character.hp, c.character.ac),
+                    default=None,
+                )
+                if target is None:
+                    break
                 result = resolve_attack(current, target, weapon, state=state, location=getattr(session, "current_location", None))
-                consume_action(current)
+                if first_attack and not current.action_budget.action_used:
+                    consume_action(current)
+                first_attack = False
                 if result.hit:
-                    summary = (
+                    summaries.append(
                         f"{current.name} попадает по {target.name}: "
                         f"{result.damage} урона. ХП цели: {target.character.hp}/{target.character.max_hp}."
                     )
                 else:
-                    summary = f"{current.name} промахивается по {target.name}."
+                    summaries.append(f"{current.name} промахивается по {target.name}.")
+            if summaries:
+                summary = " ".join(summaries)
             else:
                 summary = f"{current.name} не может совершить атаку и пропускает ход."
                 if not current.action_budget.action_used:
                     consume_action(current)
         record_combat_event(state, summary)
-        messages.append(f"👹 {summary}")
+        messages.append(f"{prefix} {summary}")
         advance_turn(state)
     return messages
 

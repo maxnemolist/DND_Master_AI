@@ -81,6 +81,9 @@ class Spell(BaseModel):
     requires_attack_roll: bool = False
     condition_applied: str | None = None  # ConditionType name as string
     higher_level_dice: str | None = None  # extra dice per slot above base level
+    area_radius_ft: int | None = None
+    """Area radius in feet for area spells (VK zone model: the target's
+    combat zone). None for single-target spells."""
     ritual: bool = False
     """Can be cast as a ritual (+10 minutes, no spell slot)."""
     material_component: str | None = None
@@ -95,6 +98,9 @@ class SpellcasterState(BaseModel):
 
     spellcasting_ability: Ability
     spells_known: list[str] = Field(default_factory=list)  # spell names
+    custom_spells: dict[str, Spell] = Field(default_factory=dict)
+    """Homebrew/imported spells synthesized from the character sheet,
+    keyed by spell name. Catalog spells resolve via SPELL_CATALOG instead."""
     spell_slots_max: dict[int, int] = Field(default_factory=dict)  # {1: 4, 2: 3}
     spell_slots_remaining: dict[int, int] = Field(default_factory=dict)
     concentration_spell: str | None = None
@@ -793,3 +799,126 @@ SPELL_CATALOG: dict[str, Spell] = {
         description="Up to ten creatures can breathe underwater for 24 hours.",
     ),
 }
+
+# --- Stage 9 additions: more PHB spells on the same mechanics ---
+SPELL_CATALOG.update({
+    "Eldritch Blast": Spell(
+        name="Eldritch Blast", level=0, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_120,
+        components=["V", "S"], damage_dice="1d10", damage_type=DamageType.FORCE,
+        requires_attack_roll=True,
+        description="A beam of crackling energy streaks toward a creature.",
+    ),
+    "Chill Touch": Spell(
+        name="Chill Touch", level=0, school=SpellSchool.NECROMANCY,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_120,
+        components=["V", "S"], damage_dice="1d8", damage_type=DamageType.NECROTIC,
+        requires_attack_roll=True,
+        description="A ghostly chill briefly prevents the target from regaining hit points.",
+    ),
+    "Mind Sliver": Spell(
+        name="Mind Sliver", level=0, school=SpellSchool.ENCHANTMENT,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V"], damage_dice="1d6", damage_type=DamageType.PSYCHIC,
+        saving_throw=Ability.INT,
+        description="A psychic spike drives into the target's mind (Intelligence save).",
+    ),
+    "Witch Bolt": Spell(
+        name="Witch Bolt", level=1, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
+        components=["V", "S", "M"], damage_dice="1d12", damage_type=DamageType.LIGHTNING,
+        requires_attack_roll=True,
+        description="A crackling beam of lightning lashes out at a creature.",
+    ),
+    "Chaos Bolt": Spell(
+        name="Chaos Bolt", level=1, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_120,
+        components=["V", "S"], damage_dice="2d8", damage_type=DamageType.FORCE,
+        requires_attack_roll=True,
+        description="A bolt of chaotic energy (type varies in the full rules; force here).",
+    ),
+    "Dissonant Whispers": Spell(
+        name="Dissonant Whispers", level=1, school=SpellSchool.ENCHANTMENT,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V"],
+        damage_dice="3d6", damage_type=DamageType.PSYCHIC, saving_throw=Ability.WIS,
+        description="A discordant whisper rattles a creature's mind (Wisdom save).",
+    ),
+    "Moonbeam": Spell(
+        name="Moonbeam", level=2, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_120,
+        components=["V", "S", "M"], damage_dice="2d10", damage_type=DamageType.RADIANT,
+        saving_throw=Ability.CON,
+        description="A shaft of moonlight strikes the target (Constitution save).",
+    ),
+    "Web": Spell(
+        name="Web", level=2, school=SpellSchool.CONJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S", "M"], saving_throw=Ability.DEX,
+        condition_applied="Restrained",
+        description="Sticky webs restrain creatures in the area (Dexterity save).",
+    ),
+    "Flaming Sphere": Spell(
+        name="Flaming Sphere", level=2, school=SpellSchool.CONJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S", "M"], damage_dice="2d6", damage_type=DamageType.FIRE,
+        requires_attack_roll=True,
+        description="A burning sphere slams into a creature (attack roll).",
+    ),
+    "Spirit Guardians": Spell(
+        name="Spirit Guardians", level=3, school=SpellSchool.CONJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.SELF,
+        components=["V", "S", "M"], damage_dice="3d8", damage_type=DamageType.RADIANT,
+        saving_throw=Ability.WIS, area_radius_ft=15,
+        description="Guardian spirits punish enemies around you (Wisdom save).",
+    ),
+    "Mass Healing Word": Spell(
+        name="Mass Healing Word", level=3, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.BONUS_ACTION, spell_range=SpellRange.FEET_60,
+        components=["V"], healing_dice="1d4", area_radius_ft=20,
+        description="As Healing Word, affecting several allies at once.",
+    ),
+    "Ice Storm": Spell(
+        name="Ice Storm", level=4, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_300 if hasattr(SpellRange, "FEET_300") else SpellRange.FEET_150,
+        components=["V", "S", "M"], damage_dice="4d6", damage_type=DamageType.COLD,
+        saving_throw=Ability.DEX, area_radius_ft=20,
+        description="Ice and hail pummel the area (Dexterity save; bludgeoning half simplified away).",
+    ),
+    "Wall of Fire": Spell(
+        name="Wall of Fire", level=4, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_120,
+        components=["V", "S", "M"], damage_dice="5d8", damage_type=DamageType.FIRE,
+        saving_throw=Ability.DEX, area_radius_ft=20,
+        description="A sheet of flame burns creatures in the area (Dexterity save).",
+    ),
+    "Cone of Cold": Spell(
+        name="Cone of Cold", level=5, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.SELF,
+        components=["V", "S", "M"], damage_dice="8d8", damage_type=DamageType.COLD,
+        saving_throw=Ability.CON, area_radius_ft=15,
+        description="A blast of cold air (Constitution save).",
+    ),
+    "Chain Lightning": Spell(
+        name="Chain Lightning", level=6, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_150,
+        components=["V", "S", "M"], damage_dice="10d8", damage_type=DamageType.LIGHTNING,
+        saving_throw=Ability.DEX, area_radius_ft=15,
+        description="Lightning leaps between creatures in the area (Dexterity save).",
+    ),
+    "Heal": Spell(
+        name="Heal", level=6, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S"], healing_dice="10d4",
+        description="A powerful restoring touch (plus spellcasting modifier).",
+    ),
+})
+
+# Mark the pre-existing area spells.
+for _area_name, _radius in (
+    ("Burning Hands", 15), ("Thunderwave", 15), ("Fireball", 20),
+    ("Lightning Bolt", 15), ("Shatter", 10),
+):
+    if _area_name in SPELL_CATALOG:
+        SPELL_CATALOG[_area_name].area_radius_ft = _radius
+
