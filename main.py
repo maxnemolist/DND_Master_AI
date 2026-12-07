@@ -343,13 +343,20 @@ def clear_pending_check(user_id, peer_id):
 def _processed_vk_db():
     import sqlite3
     db = sqlite3.connect(characters.DB_PATH)
+    # VK Long Poll message_new events carry id=0 (live-verified 2026-12-07:
+    # every event in a chat arrives with id 0), so the message id cannot
+    # be a dedup key — it swallowed every event after the first one.
+    # The superseded table is dropped; events are keyed by
+    # (peer_id, event date, text hash, user) instead.
+    db.execute("DROP TABLE IF EXISTS processed_vk_messages")
     db.execute("""
-        CREATE TABLE IF NOT EXISTS processed_vk_messages (
+        CREATE TABLE IF NOT EXISTS processed_vk_events (
             peer_id INTEGER NOT NULL,
-            message_id INTEGER NOT NULL,
+            event_date INTEGER NOT NULL,
+            text_hash TEXT NOT NULL,
             vk_user_id INTEGER NOT NULL,
             processed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (peer_id, message_id)
+            PRIMARY KEY (peer_id, event_date, text_hash, vk_user_id)
         )
     """)
     return db
@@ -360,30 +367,47 @@ def init_processed_vk_messages():
         db.commit()
 
 
-def _vk_message_already_processed(peer_id, message_id) -> bool:
+def _vk_event_key(msg):
+    """Dedup key for a Long Poll event, or None when it cannot be keyed.
+
+    Events without a date are never deduped (safe direction: process).
+    """
+    import hashlib
+
+    if not isinstance(msg, dict):
+        return None
+    date = msg.get("date")
+    if not date:
+        return None
+    text_hash = hashlib.sha256(str(msg.get("text") or "").encode("utf-8")).hexdigest()
+    return (int(date), text_hash)
+
+
+def _vk_message_already_processed(peer_id, event_key, user_id) -> bool:
     """True when this VK event was already handled (Long Poll redelivery)."""
-    if message_id in (None, ""):
+    if not event_key:
         return False
     try:
         with _processed_vk_db() as db:
             row = db.execute(
-                "SELECT 1 FROM processed_vk_messages WHERE peer_id=? AND message_id=?",
-                (int(peer_id), int(message_id)),
+                "SELECT 1 FROM processed_vk_events"
+                " WHERE peer_id=? AND event_date=? AND text_hash=? AND vk_user_id=?",
+                (int(peer_id), int(event_key[0]), str(event_key[1]), int(user_id)),
             ).fetchone()
     except Exception:
         return False
     return row is not None
 
 
-def _mark_vk_message_processed(peer_id, message_id, user_id) -> None:
-    if message_id in (None, ""):
+def _mark_vk_message_processed(peer_id, event_key, user_id) -> None:
+    if not event_key:
         return
     try:
         with _processed_vk_db() as db:
             db.execute(
-                "INSERT OR IGNORE INTO processed_vk_messages"
-                " (peer_id, message_id, vk_user_id) VALUES (?, ?, ?)",
-                (int(peer_id), int(message_id), int(user_id)),
+                "INSERT OR IGNORE INTO processed_vk_events"
+                " (peer_id, event_date, text_hash, vk_user_id) VALUES (?, ?, ?, ?)",
+                (int(peer_id), int(event_key[0]), str(event_key[1]), int(user_id)),
             )
             db.commit()
     except Exception:
@@ -2826,10 +2850,11 @@ def main():
 
                 # Long Poll can redeliver the same update after a reconnect
                 # or restart; handling it again would double-charge a turn.
-                vk_message_id = msg.get("id")
-                if _vk_message_already_processed(peer_id, vk_message_id):
+                # NOTE: msg["id"] is 0 on live events, so key by date+text.
+                vk_event_key = _vk_event_key(msg)
+                if _vk_message_already_processed(peer_id, vk_event_key, user_id):
                     continue
-                _mark_vk_message_processed(peer_id, vk_message_id, user_id)
+                _mark_vk_message_processed(peer_id, vk_event_key, user_id)
 
                 digital_kind = digital_roll_kind_from_message(msg)
                 if digital_kind:

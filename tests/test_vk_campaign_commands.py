@@ -133,17 +133,28 @@ class VKCampaignCommandTests(unittest.TestCase):
         self.assertNotIn("VK campaign 2000000001", text)
 
     def test_vk_message_dedup_mark_and_check(self):
+        # Live VK Long Poll events carry id=0, so dedup keys on (date, text
+        # hash): two different messages at different seconds must both pass,
+        # a redelivery of the same event must not.
         import tempfile
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = str(Path(tmp) / "campaign.db")
+            first = {"id": 0, "date": 1796652866, "text": "/мастер привет"}
+            second = {"id": 0, "date": 1796652900, "text": "/мастер ещё"}
             with patch.object(main.characters, "DB_PATH", db_path):
-                self.assertFalse(main._vk_message_already_processed(PEER_ID, 777))
-                main._mark_vk_message_processed(PEER_ID, 777, ADMIN_ID)
-                self.assertTrue(main._vk_message_already_processed(PEER_ID, 777))
-                self.assertFalse(main._vk_message_already_processed(PEER_ID, 778))
-                self.assertFalse(main._vk_message_already_processed(PEER_ID, None))
+                key1 = main._vk_event_key(first)
+                key2 = main._vk_event_key(second)
+                self.assertIsNotNone(key1)
+                self.assertNotEqual(key1, key2)
+                self.assertFalse(main._vk_message_already_processed(PEER_ID, key1, ADMIN_ID))
+                main._mark_vk_message_processed(PEER_ID, key1, ADMIN_ID)
+                self.assertTrue(main._vk_message_already_processed(PEER_ID, key1, ADMIN_ID))
+                self.assertFalse(main._vk_message_already_processed(PEER_ID, key2, ADMIN_ID))
+                self.assertFalse(main._vk_message_already_processed(PEER_ID, None, ADMIN_ID))
+                # Events without a date are never deduped (safe direction).
+                self.assertIsNone(main._vk_event_key({"id": 0, "text": "/мастер"}))
 
     def test_split_vk_message_chunks_long_text_at_line_boundaries(self):
         text = "\n".join(f"line {i} " + "x" * 50 for i in range(200))
