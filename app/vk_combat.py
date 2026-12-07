@@ -73,8 +73,11 @@ from engine.conditions import (
 from engine.dice import parse_dice
 from engine.inventory import (
     ITEM_CATALOG,
+    DamageType,
     EquipmentSlot,
     Weapon,
+    WeaponCategory,
+    WeaponProperty,
     add_item,
     create_inventory,
     default_weapon_for_class,
@@ -421,6 +424,146 @@ def _apply_imported_spell_state(spellcaster, data: dict[str, Any], state: dict[s
     return spellcaster
 
 
+# Russian damage-type names as written on imported sheets (Dice20/PDF).
+_RUSSIAN_DAMAGE_TYPES = {
+    "рубящий": DamageType.SLASHING, "режущий": DamageType.SLASHING,
+    "колющий": DamageType.PIERCING,
+    "дробящий": DamageType.BLUDGEONING,
+    "огонь": DamageType.FIRE, "холод": DamageType.COLD,
+    "молния": DamageType.LIGHTNING, "гром": DamageType.THUNDER,
+    "яд": DamageType.POISON, "излучение": DamageType.RADIANT,
+    "некроз": DamageType.NECROTIC, "сила": DamageType.FORCE,
+    "кислота": DamageType.POISON,
+}
+
+# Russian weapon names on sheets -> English catalog keys. Long phrases must
+# precede their short forms («двуручный меч» before «меч»-style matches).
+_RUSSIAN_WEAPON_ALIASES = (
+    ("двуручный меч", "Greatsword"),
+    ("длинный меч", "Longsword"),
+    ("короткий меч", "Shortsword"),
+    ("боевой молот", "Warhammer"),
+    ("двуручный топор", "Greataxe"),
+    ("секира", "Greataxe"),
+    ("короткий лук", "Shortbow"),
+    ("длинный лук", "Longbow"),
+    ("метательное копьё", "Spear"),
+    ("копьё", "Spear"),
+    ("копье", "Spear"),
+    ("рапира", "Rapier"),
+    ("кинжал", "Dagger"),
+    ("булава", "Mace"),
+    ("моргенштерн", "Mace"),
+    ("топор", "Handaxe"),
+    ("боевой посох", "Quarterstaff"),
+    ("посох", "Quarterstaff"),
+)
+
+_WEAPON_NAME_RU = {
+    "Greatsword": "Двуручный меч",
+    "Longsword": "Длинный меч",
+    "Shortsword": "Короткий меч",
+    "Greataxe": "Секира",
+    "Warhammer": "Боевой молот",
+    "Shortbow": "Короткий лук",
+    "Longbow": "Длинный лук",
+    "Spear": "Копьё",
+    "Rapier": "Рапира",
+    "Dagger": "Кинжал",
+    "Mace": "Булава",
+    "Handaxe": "Топор",
+    "Quarterstaff": "Боевой посох",
+}
+
+
+def _equipped_weapon_names(equipment_text: str) -> list[str]:
+    """Names marked «надето» in the sheet equipment list, in listed order."""
+    names = []
+    for line in str(equipment_text or "").splitlines():
+        if "надето" not in line.casefold():
+            continue
+        name = line.split("·")[0].strip()
+        if name:
+            names.append(name.casefold())
+    return names
+
+
+def _weapon_from_sheet_attacks(data: dict, equipment_text: str) -> Weapon | None:
+    """Build the main-hand weapon from the sheet's own attack list.
+
+    Imported sheets (Dice20) carry Russian weapon names with Russian dice
+    notation («Двуручный меч», 2к6); the English catalog substring match in
+    ``_build_player_character`` cannot see them and used to fall back to the
+    class default (Longsword 1d8 for a fighter) regardless of the sheet.
+    The equipped weapon wins; thrown/ranged attacks are skipped when a
+    melee attack is available.
+    """
+    attacks = data.get("attacks") or []
+    if not isinstance(attacks, list) or not attacks:
+        return None
+    equipped = _equipped_weapon_names(equipment_text)
+
+    def _rank(indexed):
+        index, attack = indexed
+        name = str(attack.get("name") or "").casefold()
+        notes = str(attack.get("notes") or "").casefold()
+        equip_rank = equipped.index(name) if name in equipped else len(equipped) + index
+        ranged = any(word in f"{name} {notes}" for word in ("метательн", "лук", "арбалет"))
+        return (equip_rank, 1 if ranged else 0, index)
+
+    ordered = [
+        attack for _index, attack in sorted(
+            enumerate(
+                a for a in attacks
+                if isinstance(a, dict) and str(a.get("name") or "").strip()
+            ),
+            key=_rank,
+        )
+    ]
+    for attack in ordered:
+        raw_damage = str(attack.get("damage") or "").casefold().replace("к", "d").replace("х", "d")
+        match = re.search(r"(\d+)\s*d\s*(\d+)", raw_damage)
+        if not match:
+            continue
+        name = str(attack.get("name")).strip()
+        notes = str(attack.get("notes") or "").casefold()
+        identity = f"{name} {notes}".casefold()
+        damage_key = str(attack.get("damage_type") or "").strip().casefold()
+        try:
+            damage_type = DamageType(damage_key.title()) if damage_key else DamageType.SLASHING
+        except ValueError:
+            damage_type = _RUSSIAN_DAMAGE_TYPES.get(damage_key, DamageType.SLASHING)
+        properties = []
+        if "двуруч" in identity:
+            properties.append(WeaponProperty.TWO_HANDED)
+        if "тяжёл" in identity or "тяжел" in identity:
+            properties.append(WeaponProperty.HEAVY)
+        if "досягаем" in identity or "reach" in identity:
+            properties.append(WeaponProperty.REACH)
+        return Weapon(
+            name=name,
+            weight=0.0,
+            value_gp=0,
+            damage_dice=f"{match.group(1)}d{match.group(2)}",
+            damage_type=damage_type,
+            weapon_category=WeaponCategory.MARTIAL_MELEE,
+            properties=properties,
+        )
+    return None
+
+
+def _catalog_weapon_from_equipment(equipment_text: str, equipped_text: str) -> Weapon | None:
+    """Russian sheet weapon names -> catalog weapon; equipped lines first."""
+    haystacks = [equipped_text.casefold(), str(equipment_text or "").casefold()]
+    for haystack in haystacks:
+        if not haystack:
+            continue
+        for phrase, catalog_name in _RUSSIAN_WEAPON_ALIASES:
+            if phrase in haystack and isinstance(ITEM_CATALOG.get(catalog_name), Weapon):
+                return ITEM_CATALOG[catalog_name].model_copy()
+    return None
+
+
 def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any, str]:
     data = member["data"]
     fields = data.get("fields") or {}
@@ -533,14 +676,30 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         if isinstance(item, dict) and item.get("name")
     ]
     equipment_text += " " + " ".join(str(x) for x in extra_items + purchased_names).casefold()
-    weapons = [
-        item for name, item in ITEM_CATALOG.items()
-        if isinstance(item, Weapon) and name.casefold() in equipment_text
-    ]
-    weapon = max(weapons, key=lambda item: len(item.name)) if weapons else default_weapon_for_class(char_class)
+    # The sheet's own attack list is authoritative (Russian names/dice);
+    # catalog aliases and the class default are only fallbacks for sheets
+    # without parsed attacks.
+    equipped_lines = "\n".join(
+        line for line in str(
+            fields.get("textarea_260nudr") or fields.get("снаряжение") or data.get("equipment") or ""
+        ).splitlines()
+        if "надето" in line.casefold()
+    )
+    weapon = (
+        _weapon_from_sheet_attacks(data, str(data.get("equipment") or ""))
+        or _catalog_weapon_from_equipment(equipment_text, equipped_lines)
+    )
+    if weapon is None:
+        weapons = [
+            item for name, item in ITEM_CATALOG.items()
+            if isinstance(item, Weapon) and name.casefold() in equipment_text
+        ]
+        weapon = max(weapons, key=lambda item: len(item.name)) if weapons else default_weapon_for_class(char_class)
     weapon = weapon.model_copy()
     add_item(inventory, weapon)
     equip_item(inventory, weapon.name, EquipmentSlot.MAIN_HAND)
+    # Display the Russian name in VK messages; the inventory object is shared.
+    weapon.name = _WEAPON_NAME_RU.get(weapon.name, weapon.name)
 
     spellcaster = create_spellcaster_state(char_class, level)
     spellcaster = _apply_imported_spell_state(spellcaster, data, state)
@@ -2057,6 +2216,7 @@ def end_combat(peer_id: int, forced: bool = False) -> str:
     else:
         state.end_reason = check_combat_end(state) or CombatEndReason.TRUCE
     summary = finalize_combat(session, state.end_reason)
+    _journal_combat_loot(peer_id, summary)
     _clear_pending(peer_id)
     _persist(service, session, peer_id)
     return (
@@ -2222,6 +2382,25 @@ def _drain_combat_messages(state: CombatState) -> list[str]:
     return result
 
 
+def _journal_combat_loot(peer_id: int, summary) -> None:
+    """Mirror a won fight into the typed journal (loot category, best effort)."""
+    killed = list(getattr(summary, "killed_enemies", []) or [])
+    if not killed:
+        return
+    try:
+        from app.campaign_memory import add_journal_entry
+
+        add_journal_entry(
+            int(peer_id),
+            "лут",
+            f"Побеждены противники: {', '.join(killed)}. "
+            f"Опыт каждому выжившему: {summary.xp_earned}.",
+            str(DB_PATH),
+        )
+    except Exception:
+        pass  # the journal must never break combat finalisation
+
+
 def _finalize_if_needed(service, session, peer_id: int) -> str:
     state = session.combat_state
     if state is None:
@@ -2230,9 +2409,16 @@ def _finalize_if_needed(service, session, peer_id: int) -> str:
     if reason is None:
         return ""
     summary = finalize_combat(session, reason)
+    _journal_combat_loot(peer_id, summary)
     _persist(service, session, peer_id)
+    reason_ru = {
+        "victory": "победа",
+        "defeat": "поражение",
+        "truce": "перемирие",
+        "fled": "отступление",
+    }.get(str(reason.value).casefold(), reason.value)
     return (
-        f"🏁 Бой завершён: {reason.value}.\n"
+        f"🏁 Бой завершён: {reason_ru}.\n"
         f"Побеждённые противники: {', '.join(summary.killed_enemies) or 'нет'}.\n"
         f"Опыт каждому выжившему: {summary.xp_earned}."
     )

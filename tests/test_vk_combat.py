@@ -433,6 +433,55 @@ class VKCharacterStateHydrationTests(unittest.TestCase):
             ],
         )
 
+    def test_player_builder_uses_equipped_sheet_weapon_over_class_default(self) -> None:
+        member = {
+            "id": 4,
+            "user_id": 42,
+            "name": "Гном Гномыч",
+            "data": {
+                "race": "гном",
+                "class": "Воин",
+                "level": "3",
+                "strength": "17",
+                "dexterity": "14",
+                "constitution": "16",
+                "intelligence": "10",
+                "wisdom": "11",
+                "charisma": "11",
+                "hp": "31",
+                "max_hp": "31",
+                "armor_class": "16",
+                "equipment": (
+                    "Двуручный меч · надето · 2к6\n"
+                    "Цеп · надето · 1к8\n"
+                    "Кольчужный доспех · надето"
+                ),
+                "attacks": [
+                    {
+                        "name": "Двуручный меч",
+                        "attack_bonus": 5,
+                        "damage": "2к6",
+                        "damage_type": "Рубящий",
+                        "notes": "Тяжёлое, Двуручное",
+                    },
+                    {"name": "Цеп", "attack_bonus": 5, "damage": "1к8",
+                     "damage_type": "Дробящий", "notes": ""},
+                ],
+            },
+        }
+        with patch.object(vk_combat.characters, "get_game_state", return_value={
+            "current_hp": 31, "max_hp": 31,
+        }), patch.object(vk_combat.characters, "update_character_data"):
+            _character, inventory, _spellcaster, weapon_name = (
+                vk_combat._build_player_character(member)
+            )
+
+        self.assertEqual(weapon_name, "Двуручный меч")
+        from engine.inventory import EquipmentSlot
+
+        equipped = inventory.equipped[EquipmentSlot.MAIN_HAND]
+        self.assertEqual(equipped.damage_dice, "2d6")
+
     def test_sync_player_hp_persists_temporary_hp(self) -> None:
         member = {"id": 7, "user_id": 42, "name": "Hero"}
         combatant = SimpleNamespace(

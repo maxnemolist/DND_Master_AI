@@ -557,6 +557,29 @@ class VKScenePickupTests(unittest.TestCase):
         change.assert_not_called()
         self.assertIn("Уточни, что именно", result)
 
+    def test_reflexive_climb_is_not_a_pickup_intent(self):
+        # «Поднимаюсь к руинам» climbed in the movement playtest and was
+        # answered with the no-items pickup message instead of moving.
+        self.assertIsNone(
+            _handle_vk_scene_pickup(
+                SimpleNamespace(current_location=SimpleNamespace(items_available=[])),
+                user_id=100,
+                active_character={"id": 7, "name": "Магнус"},
+                player_message="Поднимаюсь к руинам у вершины",
+                db_factory=lambda: None,
+            )
+        )
+        # Genuine «поднимаю предмет» still counts as pickup intent (item
+        # resolution then runs and reports the empty scene).
+        result = _handle_vk_scene_pickup(
+            SimpleNamespace(current_location=SimpleNamespace(items_available=[])),
+            user_id=100,
+            active_character={"id": 7, "name": "Магнус"},
+            player_message="Поднимаю ключ с пола",
+            db_factory=lambda: None,
+        )
+        self.assertIn("нет доступных для подбора предметов", result)
+
     def test_not_picking_up_an_item_falls_through_to_normal_pipeline(self):
         self.assertIsNone(
             _handle_vk_scene_pickup(

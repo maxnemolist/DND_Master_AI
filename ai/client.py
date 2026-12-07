@@ -209,8 +209,11 @@ class AIClient:
             # application explicitly disables thinking, also disable upstream
             # reasoning so it cannot consume the completion budget before the
             # user-facing content is generated. Preserve provider defaults for
-            # calls that explicitly request thinking.
-            if provider == "vega" and not think:
+            # calls that explicitly request thinking. Stealth endpoints
+            # (stealth/tinsel-alpha) reject effort="none" outright
+            # ("Reasoning is mandatory…"), so never send it there — the
+            # 400-retry below still covers other mandatory endpoints.
+            if provider == "vega" and not think and not str(effective_model).startswith("stealth/"):
                 request_payload["reasoning"] = {"effort": "none"}
             headers = {"Content-Type": "application/json"}
             api_key = get_provider_api_key(provider)
@@ -245,6 +248,25 @@ class AIClient:
                 headers=headers,
                 timeout=request_timeout,
             )
+            # Some VEGA reasoning endpoints (e.g. stealth/tinsel-alpha)
+            # reject reasoning.effort="none" as mandatory-reasoning 400s.
+            # Retry once without the reasoning field (and with a token
+            # floor, since mandatory reasoning now consumes budget).
+            if (
+                getattr(response, "status_code", 200) == 400
+                and "reasoning" in request_payload
+                and "reasoning is mandatory" in (getattr(response, "text", "") or "").casefold()
+            ):
+                request_payload.pop("reasoning", None)
+                limit = request_payload.get("max_tokens")
+                if isinstance(limit, int) and limit < 4096:
+                    request_payload["max_tokens"] = 4096
+                response = self._client.post(
+                    endpoint,
+                    json=request_payload,
+                    headers=headers,
+                    timeout=request_timeout,
+                )
             response.raise_for_status()
         except httpx.ConnectError as exc:
             _record_ai_failure(provider, effective_model, time.monotonic() - start, str(exc))
@@ -405,6 +427,18 @@ class AIClient:
         content, data = self._post_chat(
             payload, messages, effective_model, timeout, think=False,
         )
+        if not content.strip() and load_provider_settings()["provider"] != "ollama":
+            # Reasoning models occasionally spend the whole token budget
+            # before any user-facing content (done=length, empty text).
+            # One retry with a doubled budget usually returns content.
+            options = payload.setdefault("options", {})
+            current = options.get("num_predict")
+            options["num_predict"] = max(
+                4096, current * 2 if isinstance(current, int) and current > 0 else 4096
+            )
+            content, data = self._post_chat(
+                payload, messages, effective_model, timeout, think=False,
+            )
         if not content.strip():
             raise LLMParseError(
                 f"LLM returned empty content (model={effective_model}, "
@@ -465,6 +499,19 @@ class AIClient:
             request_timeout,
             think=think,
         )
+        if not content.strip() and load_provider_settings()["provider"] != "ollama":
+            options = payload.setdefault("options", {})
+            current = options.get("num_predict")
+            options["num_predict"] = max(
+                4096, current * 2 if isinstance(current, int) and current > 0 else 4096
+            )
+            content, data = self._post_chat(
+                payload,
+                messages,
+                effective_model,
+                request_timeout,
+                think=think,
+            )
         if not content.strip():
             finish_reason = data.get("done_reason", "unknown")
             if data.get("choices") and isinstance(data["choices"][0], dict):

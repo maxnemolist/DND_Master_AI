@@ -10,7 +10,33 @@ from ai.client import AIClient
 import ai.provider_config as provider_config
 
 
+class MandatoryReasoningResponse:
+    status_code = 400
+    text = '{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled."}}'
+
+    def raise_for_status(self):
+        raise AssertionError("first response must be retried, not raised")
+
+
+class EmptyContentResponse:
+    status_code = 200
+    text = ""
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return {
+            "choices": [{
+                "message": {"role": "assistant", "content": ""},
+                "finish_reason": "length",
+            }],
+            "usage": {},
+        }
+
+
 class FakeOpenAIResponse:
+    status_code = 200
     text = ""
 
     def raise_for_status(self):
@@ -61,6 +87,71 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertNotIn("think", payload)
         self.assertNotIn("keep_alive", payload)
         self.assertEqual(payload["reasoning"], {"effort": "none"})
+
+    @patch("ai.client.get_provider_api_key", return_value="vega_test_key")
+    @patch("ai.client.load_provider_settings", return_value={
+        "provider": "vega",
+        "model": "mock/reasoning-model",
+        "base_url": "https://api.vega.chat/api/v1",
+    })
+    @patch("ai.client.httpx.Client")
+    def test_mandatory_reasoning_endpoint_retries_without_effort_none(
+        self, client_class, _settings, _key
+    ):
+        client_class.return_value.post.side_effect = [
+            MandatoryReasoningResponse(), FakeOpenAIResponse(),
+        ]
+        result = AIClient().chat_json(
+            "mock/reasoning-model",
+            [{"role": "user", "content": "Осмотрись"}],
+            num_predict=256,
+        )
+        self.assertEqual(result, {"action_type": "LOOK"})
+        self.assertEqual(client_class.return_value.post.call_count, 2)
+        retry_payload = client_class.return_value.post.call_args_list[1].kwargs["json"]
+        self.assertNotIn("reasoning", retry_payload)
+        self.assertGreaterEqual(retry_payload["max_tokens"], 2048)
+
+    @patch("ai.client.get_provider_api_key", return_value="vega_test_key")
+    @patch("ai.client.load_provider_settings", return_value={
+        "provider": "vega",
+        "model": "stealth/tinsel-alpha",
+        "base_url": "https://api.vega.chat/api/v1",
+    })
+    @patch("ai.client.httpx.Client")
+    def test_stealth_model_never_sends_reasoning_effort_none(
+        self, client_class, _settings, _key
+    ):
+        client_class.return_value.post.return_value = FakeOpenAIResponse()
+        AIClient().chat_json(
+            "stealth/tinsel-alpha",
+            [{"role": "user", "content": "Осмотрись"}],
+        )
+        payload = client_class.return_value.post.call_args.kwargs["json"]
+        self.assertNotIn("reasoning", payload)
+
+    @patch("ai.client.get_provider_api_key", return_value="vega_test_key")
+    @patch("ai.client.load_provider_settings", return_value={
+        "provider": "vega",
+        "model": "stealth/tinsel-alpha",
+        "base_url": "https://api.vega.chat/api/v1",
+    })
+    @patch("ai.client.httpx.Client")
+    def test_empty_content_retries_with_doubled_budget(
+        self, client_class, _settings, _key
+    ):
+        client_class.return_value.post.side_effect = [
+            EmptyContentResponse(), FakeOpenAIResponse(),
+        ]
+        result = AIClient().chat_json(
+            "stealth/tinsel-alpha",
+            [{"role": "user", "content": "Осмотрись"}],
+            num_predict=256,
+        )
+        self.assertEqual(result, {"action_type": "LOOK"})
+        self.assertEqual(client_class.return_value.post.call_count, 2)
+        retry_payload = client_class.return_value.post.call_args_list[1].kwargs["json"]
+        self.assertGreaterEqual(retry_payload["max_tokens"], 4096)
 
     @patch("ai.client.get_provider_api_key", return_value="vega_test_key")
     @patch("ai.client.load_provider_settings", return_value={

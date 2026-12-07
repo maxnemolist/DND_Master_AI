@@ -85,6 +85,51 @@ class CharacterImportRegressionTests(unittest.TestCase):
         self.assertIn("\n❤️ Хиты:", rendered)
         self.assertNotIn(r"\n", rendered)
 
+    def test_character_state_shows_dice20_equipment_and_campaign_experience(self):
+        character = {
+            "name": "Гном Гномыч",
+            "data": {
+                "equipment": "Двуручный меч · надето · 2к6\nКольчужный доспех · надето",
+                "game_state": {
+                    "current_hp": 27,
+                    "max_hp": 31,
+                    "gold": 16,
+                    "experience": 50,
+                },
+                "fields": {},
+            },
+        }
+        rendered = characters.format_game_state(character)
+        self.assertIn("Двуручный меч", rendered)
+        self.assertIn("⭐ Опыт: 50", rendered)
+        self.assertNotIn("не указано", rendered)
+
+    def test_character_card_experience_comes_from_game_state(self):
+        character = {
+            "id": 4,
+            "name": "Гном Гномыч",
+            "data": {
+                "experience": "",
+                "game_state": {"current_hp": 31, "max_hp": 31, "experience": 50},
+                "fields": {},
+            },
+        }
+        rendered = characters.format_character(character)
+        self.assertIn("Опыт: 50", rendered)
+
+    def test_full_character_card_keeps_long_features_whole(self):
+        features = ("Длинное умение работает так. " * 60) + "ФИНАЛЬНЫЙ ХВОСТ"
+        character = {
+            "id": 4,
+            "name": "Герой",
+            "data": {"features": features, "fields": {}},
+        }
+        capped = characters.format_character(character)
+        self.assertTrue(capped.rstrip().endswith("…"))
+        self.assertNotIn("ФИНАЛЬНЫЙ ХВОСТ", capped)
+        full = characters.format_character(character, full=True)
+        self.assertIn("ФИНАЛЬНЫЙ ХВОСТ", full)
+
     def test_legacy_temporary_hp_key_is_loaded_into_combat_character(self):
         member = {
             "id": 7,

@@ -43,14 +43,16 @@ from app import characters
 logger = logging.getLogger(__name__)
 
 
+# Reflexive «поднимаюсь» (climbing up to a place) must not read as
+# «поднимаю [предмет]»: the lookahead excludes поднимаюсь/поднимается.
 _PICKUP_INTENT_RE = re.compile(
     r"\b(?:забира\w*|забрат\w*|беру|взять|возьму|подбира\w*|"
-    r"подбер\w*|поднима\w*|подним\w*|хвата\w*|pick\s+up|take)\b",
+    r"подбер\w*|поднима(?!юсь|ется|лась|лся)\w*|подним(?!аюсь|ается)\w*|хвата\w*|pick\s+up|take)\b",
     re.IGNORECASE,
 )
 _PICKUP_NEGATION_RE = re.compile(
     r"\bне\s+(?:забира\w*|забрат\w*|беру|взять|возьму|"
-    r"подбира\w*|подбер\w*|поднима\w*|подним\w*|хвата\w*)\b",
+    r"подбира\w*|подбер\w*|поднима(?!юсь|ется)\w*|подним(?!аюсь|ается)\w*|хвата\w*)\b",
     re.IGNORECASE,
 )
 _ITEM_WORD_STOPLIST = {
@@ -140,6 +142,40 @@ def _journal_category_for_reveal(text: str) -> str:
     return "квест" if _QUEST_MARKER_RE.search(text or "") else "слух"
 
 
+def _reveal_visible_in_dialogue(reveal: str, dialogue: str) -> bool:
+    """True when the shown dialogue plausibly contains this reveal.
+
+    The NPC agent sometimes lists ``revealed_info`` items the narrator
+    never actually said (playtest: a whole invented quest appeared in the
+    journal but not in the reply). Compare 4-char word stems so Russian
+    inflections («корни»/«корнях») still match; require at least two
+    shared stems, or a verbatim substring.
+    """
+    shown = str(dialogue or "").casefold()
+    item = str(reveal or "").casefold().strip()
+    if not shown or not item:
+        return False
+    if item in shown:
+        return True
+
+    def stems(text: str) -> set[str]:
+        return {
+            word[:4]
+            for word in re.findall(r"[a-zа-яё]{4,}", text)
+        }
+
+    return len(stems(item) & stems(shown)) >= 2
+
+
+def _dialogue_quest_sentence(dialogue: str) -> str | None:
+    """First shown sentence carrying a task marker, verbatim."""
+    for sentence in re.findall(r"[^.!?\n]+[.!?]?", str(dialogue or "")):
+        cleaned = sentence.strip().strip("«»\"")
+        if cleaned and _QUEST_MARKER_RE.search(cleaned):
+            return cleaned
+    return None
+
+
 def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
     """Persist NPC dialogue revelations into the VK fact journal.
 
@@ -148,15 +184,26 @@ def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
     is journalled as a whole. Identical entries are de-duplicated so
     repeated conversations do not flood the journal. Best-effort:
     journaling must never break the turn itself.
+
+    When the player-visible dialogue is known, reveals it never said are
+    dropped (the agent can invent items the narrator omitted); if none
+    survive, the shown line itself is journalled when it carries a
+    task/lore marker. When the shown line itself contains a task
+    sentence, that verbatim sentence is the quest entry (status:
+    выдан) instead of the agent's paraphrase in ``revealed_info``.
     """
     from app.campaign_memory import add_journal_entry, list_journal_entries
 
     texts = [str(item).strip() for item in (reveals or []) if str(item).strip()]
-    if not texts and dialogue and (
-        _QUEST_MARKER_RE.search(dialogue) or _LORE_MARKER_RE.search(dialogue)
-    ):
-        # No structured reveals: a substantive task/lore line is still a
-        # journal-worthy rumor (or quest, when it carries a task marker).
+    if texts and dialogue:
+        visible = [t for t in texts if _reveal_visible_in_dialogue(t, dialogue)]
+        texts = visible
+    quest_sentence = _dialogue_quest_sentence(dialogue) if dialogue else None
+    if quest_sentence:
+        texts = [quest_sentence]
+    if not texts and dialogue and _LORE_MARKER_RE.search(dialogue):
+        # No structured reveals and no task sentence: a substantive lore
+        # line is still a journal-worthy rumor.
         texts = [str(dialogue).strip()]
     if not texts or not npc_name:
         return 0
@@ -167,15 +214,144 @@ def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
     }
     written = 0
     for text in texts:
-        entry = f"{npc_name}: {text}"[:500]
+        category = _journal_category_for_reveal(text)
+        suffix = " (статус: выдано)" if category == "квест" else ""
+        entry = f"{npc_name}: {text}{suffix}"[:500]
         if entry in existing:
             continue
-        add_journal_entry(
-            peer_id, _journal_category_for_reveal(text), entry, db_path
-        )
+        add_journal_entry(peer_id, category, entry, db_path)
         existing.add(entry)
         written += 1
     return written
+
+
+_WALK_TO_TALK_RE = re.compile(
+    r"\b(?:иду|подхожу|подойду|направляюсь)\b[^.]{0,60}\b(?:"
+    r"поговорить|спросить|сказать|узнать|расспросить|побеседовать|обратиться)\b",
+    re.IGNORECASE,
+)
+
+
+def _address_follow_up_to_recent_npc(session, player_message: str) -> str:
+    """Route an unaddressed follow-up question to the recent dialogue partner.
+
+    Playtest finding: after talking to the elder, «а где искать корни?»
+    (no addressee) was classified as a surroundings QUESTION and answered
+    by the narrator with pure atmosphere, while the same text prefixed
+    with «Спрашиваю старосту:» reached the NPC agent and got a concrete
+    answer. When exactly one present NPC has dialogue history here,
+    address the follow-up to them explicitly.
+
+    Movement playtest finding: «Иду к дому старосты поговорить с ним» was
+    classified as MOVE and snapped to the current location's only exit
+    (Чёрный тракт), teleporting the party out of town instead of starting
+    the conversation. A walk-to-talk phrasing naming exactly one present
+    NPC is likewise addressed to them explicitly.
+    """
+    text = str(player_message or "")
+    if not text.strip() or session is None:
+        return text
+    from ai.npc_agent import _CONCRETE_QUESTION_RE
+
+    is_question = bool(_CONCRETE_QUESTION_RE.search(text))
+    is_walk_to_talk = bool(_WALK_TO_TALK_RE.search(text))
+    if not is_question and not is_walk_to_talk:
+        return text
+    npcs = list(getattr(session, "npcs", {}).values()) if isinstance(
+        getattr(session, "npcs", None), dict
+    ) else list(getattr(session, "npcs", {}) or [])
+    lowered = text.casefold()
+    text_words = re.findall(r"[a-zа-яё]+", lowered)
+
+    def _mentions(npc) -> bool:
+        names = [getattr(npc, "name", ""), *(getattr(npc, "aliases", None) or [])]
+        for name in names:
+            stem = str(name or "").casefold().strip()
+            # «староста» in the text may appear as «старосту/старосте».
+            if stem and (stem in lowered or (
+                len(stem) >= 5 and any(w.startswith(stem[:5]) for w in text_words)
+            )):
+                return True
+        return False
+
+    current_name = getattr(getattr(session, "current_location", None), "name", None)
+    present_names = {
+        str(name).casefold()
+        for name in (getattr(getattr(session, "current_location", None), "npcs_present", None) or [])
+    }
+
+    def _is_present(npc) -> bool:
+        if current_name and getattr(npc, "location_name", None) == current_name:
+            return True
+        npc_name = str(getattr(npc, "name", "") or "").casefold()
+        return any(
+            present == npc_name or present[:5] == npc_name[:5]
+            for present in present_names if present
+        )
+
+    if is_walk_to_talk:
+        mentioned = [
+            npc for npc in npcs
+            if getattr(npc, "is_alive", True) and _mentions(npc) and _is_present(npc)
+        ]
+        if len(mentioned) == 1:
+            return f"Спрашиваю {mentioned[0].name} напрямую: {text}"
+        if mentioned:
+            return text
+    if any(_mentions(npc) for npc in npcs):
+        return text
+    talked = [
+        npc for npc in npcs
+        if getattr(npc, "is_alive", True) and getattr(npc, "dialogue_history", None)
+    ]
+    here = [npc for npc in talked if _is_present(npc)]
+    candidates = here if len(here) == 1 else talked
+    if len(candidates) != 1:
+        return text
+    npc = candidates[0]
+    return f"Спрашиваю {npc.name} напрямую: {text}"
+
+
+# Narrator meta-leaks seen in playtests («Сейчас пока жди ответа, Гномыч.»):
+# the model sometimes addresses the player as the operator instead of
+# staying in-scene. Strip those sentences from the framing narrative.
+_META_LEAK_RE = re.compile(
+    r"[^.!?\n]*\bжди\s+ответа\b[^.!?\n]*[.!?]?",
+    re.IGNORECASE,
+)
+_LATIN_IN_CYRILLIC = {
+    "a": "а", "b": "в", "c": "с", "d": "д", "e": "е", "g": "г",
+    "h": "н", "i": "и", "j": "й", "k": "к", "l": "л", "m": "м",
+    "n": "п", "o": "о", "p": "р", "r": "р", "s": "с", "t": "т",
+    "u": "у", "v": "в", "w": "в", "x": "х", "y": "у", "z": "з",
+}
+
+
+def _fix_mixed_script(text: str) -> str:
+    """Repair words mixing Cyrillic and Latin letters («Эdda» → «Эдда»)."""
+
+    def _repl(match: re.Match) -> str:
+        token = match.group(0)
+        has_cyrillic = re.search(r"[А-Яа-яЁё]", token) is not None
+        has_latin = re.search(r"[A-Za-z]", token) is not None
+        if not (has_cyrillic and has_latin):
+            return token
+        fixed = []
+        for char in token:
+            if char.isascii() and char.isalpha():
+                replacement = _LATIN_IN_CYRILLIC.get(char.casefold(), char)
+                fixed.append(replacement.upper() if char.isupper() else replacement)
+            else:
+                fixed.append(char)
+        return "".join(fixed)
+
+    return re.sub(r"[A-Za-zА-Яа-яЁё]+", _repl, text)
+
+
+def _clean_narrator_text(text: str) -> str:
+    cleaned = _META_LEAK_RE.sub("", str(text or "")).strip()
+    cleaned = _fix_mixed_script(cleaned)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
 def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
@@ -186,8 +362,8 @@ def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
     ActionPipelineResult.npc_dialogue field. Discord renders that field in
     its own embed, but VK must combine both fields into one message.
     """
-    narrative = str(getattr(result, "narrative", "") or "").strip()
-    dialogue = str(getattr(result, "npc_dialogue", "") or "").strip()
+    narrative = _clean_narrator_text(str(getattr(result, "narrative", "") or ""))
+    dialogue = _fix_mixed_script(str(getattr(result, "npc_dialogue", "") or "").strip())
     npc_name = str(getattr(result, "npc_name", "") or "").strip()
 
     if dialogue:
@@ -196,6 +372,47 @@ def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
         return f"{dialogue_line}\n\n{narrative}" if narrative else dialogue_line
 
     return narrative or None
+
+
+def _movement_progress_note(session, result, player_message: str, location_names) -> str:
+    """Clarify a hop-by-hop move that stopped at an intermediate location.
+
+    Playtest finding: «Возвращаюсь в Воронец» from Каменный Зуб moved the
+    party only to Чёрный тракт, but the reply read like an arrival, so the
+    player believed they were already in town. When the destination named
+    (last) in the player's text differs from where the party actually is
+    after a MOVE, say so explicitly.
+    """
+    action = getattr(result, "interpreted_action", None)
+    action_type = getattr(action, "action_type", None)
+    if str(getattr(action_type, "value", action_type) or "").casefold() != "move":
+        return ""
+    current = getattr(getattr(session, "current_location", None), "name", None)
+    if not current:
+        return ""
+    text = str(player_message or "").casefold()
+    word_matches = [(m.group(0), m.start()) for m in re.finditer(r"[a-zа-яё]+", text)]
+    destination = None
+    destination_at = -1
+    for location in location_names or []:
+        name = str(getattr(location, "name", location) or "")
+        if not name:
+            continue
+        # Destination names appear inflected («Каменного Зуба», «в Воронца»):
+        # match by the 4-letter stem of the first word, last mention wins.
+        stem = name.casefold().split()[0][:4]
+        at = max(
+            (pos for word, pos in word_matches if word.startswith(stem)),
+            default=-1,
+        )
+        if at > destination_at:
+            destination, destination_at = name, at
+    if not destination or destination.casefold() == current.casefold():
+        return ""
+    return (
+        f"\n\nСейчас вы находитесь в месте «{current}» — это промежуточная "
+        f"точка пути к месту «{destination}». Нужно ещё одно действие, чтобы идти дальше."
+    )
 
 
 def _find_visible_item(location: Any, player_message: str) -> str | None:
@@ -875,6 +1092,7 @@ class RealmVKService:
                 session=session,
                 db_factory=self.db_factory,
             )
+            player_message = _address_follow_up_to_recent_npc(session, player_message)
             future = asyncio.run_coroutine_threadsafe(
                 _run_pipeline_locked(pipeline, session, player_message),
                 self._async_loop,
@@ -932,7 +1150,19 @@ class RealmVKService:
                         "Пока не удалось создать стартовую сцену: модель не вернула корректное описание. "
                         "Проверь, что локальный Ollama запущен и модель из OLLAMA_MODEL загружена, затем повтори вопрос."
                     )
-                return _format_vk_pipeline_answer(result)
+                answer = _format_vk_pipeline_answer(result)
+                if answer:
+                    try:
+                        with self.db_factory() as _db:
+                            _names = LocationRepository(_db).list_by_campaign(
+                                session.campaign.id
+                            )
+                        answer += _movement_progress_note(
+                            session, result, player_message, _names
+                        )
+                    except Exception:
+                        logger.debug("movement progress note failed", exc_info=True)
+                return answer
             if isinstance(result, UnknownEntityResult):
                 # Existing VK world facts can contain entities that are not
                 # yet promoted to RealmAI domain records; let legacy path

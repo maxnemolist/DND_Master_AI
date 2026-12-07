@@ -54,6 +54,18 @@ class OllamaClientTests(unittest.TestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+        # Isolate from any live data/ai_provider.json on this machine (the
+        # operator may have switched the bot to a remote provider).
+        self.settings_patch = patch(
+            "ai.client.load_provider_settings",
+            return_value={
+                "provider": "ollama",
+                "model": "qwen3.5:4b",
+                "base_url": "http://localhost:11434",
+            },
+        )
+        self.settings_patch.start()
+        self.addCleanup(self.settings_patch.stop)
 
     @patch("ai.client.httpx.Client")
     def test_chat_json_uses_native_ollama_endpoint_and_json_mode(self, http_client_cls) -> None:

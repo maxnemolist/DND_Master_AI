@@ -136,6 +136,52 @@ def create_exit_stubs(
     return created
 
 
+def repair_misspelled_connections(
+    loc_repo: LocationRepository,
+    campaign_id: str,
+) -> list[tuple[str, str, str]]:
+    """Rewrite dangling misspelled connections to their canonical names.
+
+    Stored rows generated before canonicalisation kept typos such as
+    «Ворнец» in ``connections`` forever, so the graph validator warned on
+    every persist. This repair is the one-off (scriptable) migration:
+    a connection naming no existing location is replaced by the closest
+    existing name (dropped when that is the location itself); connections
+    with no close match are left untouched for the validator to report.
+
+    Returns ``(location, old, new_or_"")`` records for every change.
+    """
+    locations = loc_repo.list_by_campaign(campaign_id)
+    existing = {loc.name.casefold() for loc in locations}
+    changes: list[tuple[str, str, str]] = []
+    for location in locations:
+        new_connections: list[str] = []
+        changed = False
+        for conn in location.connections:
+            replacement = conn
+            if conn.casefold() not in existing:
+                canonical = closest_existing_location_name(
+                    loc_repo, conn, campaign_id
+                )
+                if canonical is not None and canonical.casefold() != location.name.casefold():
+                    replacement = canonical
+                    changes.append((location.name, conn, canonical))
+                    changed = True
+                elif canonical is not None:
+                    # Misspelling of the location itself: a self-link.
+                    changes.append((location.name, conn, ""))
+                    changed = True
+                    continue
+            if replacement.casefold() == location.name.casefold():
+                continue
+            if replacement not in new_connections:
+                new_connections.append(replacement)
+        if changed or new_connections != list(location.connections):
+            location.connections = new_connections
+            loc_repo.upsert(location, campaign_id)
+    return changes
+
+
 async def generate_destination(
     session: "GameSession",
     destination_name: str,

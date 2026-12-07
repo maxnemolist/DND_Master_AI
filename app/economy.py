@@ -275,6 +275,34 @@ def create_offer(
         return int(cur.lastrowid)
 
 
+# Baseline travelling-merchant stock, created on demand so /торговля список
+# never dead-ends on "нет предложений" in campaigns where the DM has not
+# issued any offers yet. Prices follow the PHB-ish basics; the potion is
+# deliberately unaffordable at starting gold (reward/loot still matters).
+DEFAULT_TRADE_OFFERS = (
+    ("Торговец", "Факел", 1),
+    ("Торговец", "Масло (фляга)", 2),
+    ("Торговец", "Зелье лечения", 50),
+)
+
+
+def ensure_default_offers(
+    vk_user_id: int, character_id: int, peer_id: int | None = None
+) -> list[dict[str, Any]]:
+    """Create missing baseline offers for this character/campaign, then list."""
+    existing = {
+        (offer["npc_name"], offer["item_name"])
+        for offer in list_offers(vk_user_id, character_id, peer_id=peer_id)
+    }
+    for npc_name, item_name, price_gp in DEFAULT_TRADE_OFFERS:
+        if (npc_name, item_name) not in existing:
+            try:
+                create_offer(vk_user_id, character_id, npc_name, item_name, price_gp, peer_id=peer_id)
+            except ValueError:
+                continue
+    return list_offers(vk_user_id, character_id, peer_id=peer_id)
+
+
 def list_offers(
     vk_user_id: int, character_id: int, peer_id: int | None = None
 ) -> list[dict[str, Any]]:

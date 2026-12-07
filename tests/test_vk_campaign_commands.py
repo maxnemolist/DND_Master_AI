@@ -112,6 +112,47 @@ class VKCampaignCommandTests(unittest.TestCase):
         self.assertIn("28 локац.", send.call_args.args[1])
         self.assertFalse(main._pending_campaign_switches)
 
+    def test_campaign_list_hides_empty_placeholder_campaigns(self):
+        stub = {
+            "id": "campaign-stub",
+            "name": "VK campaign 2000000001",
+            "status": "active",
+            "current_location": "",
+            "location_count": 0,
+            "npc_count": 0,
+            "vk_peer_id": None,
+        }
+        with (
+            patch.object(admin_server, "list_campaigns", return_value=[dict(CAMPAIGN), stub]),
+            patch.object(main, "send_message") as send,
+        ):
+            main.handle_campaign_command(ADMIN_ID + 1, PEER_ID, "/кампания")
+
+        text = send.call_args.args[1]
+        self.assertIn("Пепел и Корона", text)
+        self.assertNotIn("VK campaign 2000000001", text)
+
+    def test_vk_message_dedup_mark_and_check(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "campaign.db")
+            with patch.object(main.characters, "DB_PATH", db_path):
+                self.assertFalse(main._vk_message_already_processed(PEER_ID, 777))
+                main._mark_vk_message_processed(PEER_ID, 777, ADMIN_ID)
+                self.assertTrue(main._vk_message_already_processed(PEER_ID, 777))
+                self.assertFalse(main._vk_message_already_processed(PEER_ID, 778))
+                self.assertFalse(main._vk_message_already_processed(PEER_ID, None))
+
+    def test_split_vk_message_chunks_long_text_at_line_boundaries(self):
+        text = "\n".join(f"line {i} " + "x" * 50 for i in range(200))
+        chunks = main._split_vk_message(text, limit=400)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(chunk) <= 400 for chunk in chunks))
+        self.assertIn("line 0", chunks[0])
+        self.assertIn("line 199", chunks[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

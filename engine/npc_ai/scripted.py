@@ -37,6 +37,33 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Stat-block attacks carry English names; VK/Discord summaries are Russian,
+# so translate the common ones for display (internal names stay canonical).
+_ATTACK_NAME_RU = {
+    "bite": "укус",
+    "claw": "коготь",
+    "claws": "когти",
+    "punch": "удар",
+    "slam": "удар",
+    "longsword": "длинный меч",
+    "shortsword": "короткий меч",
+    "greatsword": "двуручный меч",
+    "greataxe": "секира",
+    "mace": "булава",
+    "dagger": "кинжал",
+    "rapier": "рапира",
+    "shortbow": "короткий лук",
+    "longbow": "длинный лук",
+    "spear": "копьё",
+    "handaxe": "топор",
+    "quarterstaff": "боевой посох",
+    "warhammer": "боевой молот",
+}
+
+
+def _attack_display_name(name: str) -> str:
+    return _ATTACK_NAME_RU.get(str(name or "").strip().casefold(), name)
+
 
 # ---------------------------------------------------------------------------
 # Plan model
@@ -278,12 +305,13 @@ def _execute_attack(
 
     consume_action(combatant)
     result = resolve_npc_attack(combatant, target, npc_attack, state=state, location=location)
+    display_name = _attack_display_name(npc_attack.name)
     if result.hit:
         return (
-            f"{combatant.name} попадает по {target.name} ({npc_attack.name}) "
+            f"{combatant.name} попадает по {target.name} ({display_name}) "
             f"— {result.damage} урона"
         )
-    return f"{combatant.name} промахивается по {target.name} ({npc_attack.name})"
+    return f"{combatant.name} промахивается по {target.name} ({display_name})"
 
 
 def _execute_move(

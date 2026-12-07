@@ -340,6 +340,56 @@ def clear_pending_check(user_id, peer_id):
         """, (user_id, peer_id))
 
 
+def _processed_vk_db():
+    import sqlite3
+    db = sqlite3.connect(characters.DB_PATH)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS processed_vk_messages (
+            peer_id INTEGER NOT NULL,
+            message_id INTEGER NOT NULL,
+            vk_user_id INTEGER NOT NULL,
+            processed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (peer_id, message_id)
+        )
+    """)
+    return db
+
+
+def init_processed_vk_messages():
+    with _processed_vk_db() as db:
+        db.commit()
+
+
+def _vk_message_already_processed(peer_id, message_id) -> bool:
+    """True when this VK event was already handled (Long Poll redelivery)."""
+    if message_id in (None, ""):
+        return False
+    try:
+        with _processed_vk_db() as db:
+            row = db.execute(
+                "SELECT 1 FROM processed_vk_messages WHERE peer_id=? AND message_id=?",
+                (int(peer_id), int(message_id)),
+            ).fetchone()
+    except Exception:
+        return False
+    return row is not None
+
+
+def _mark_vk_message_processed(peer_id, message_id, user_id) -> None:
+    if message_id in (None, ""):
+        return
+    try:
+        with _processed_vk_db() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO processed_vk_messages"
+                " (peer_id, message_id, vk_user_id) VALUES (?, ?, ?)",
+                (int(peer_id), int(message_id), int(user_id)),
+            )
+            db.commit()
+    except Exception:
+        pass
+
+
 
 def resolve_skill_check(die, bonus, dc):
     """Resolve an ability/skill check using its total only.
@@ -457,6 +507,32 @@ def detect_pending_check_from_answer(answer, active_character):
     save_key = _saving_throw_key_from_text(normalized, require_marker=True)
     if save_key:
         return save_key, dc, active_character["id"], "Спасбросок, назначенный мастером"
+    return None
+
+
+_SECOND_ACTION_VERB_RE = re.compile(
+    r"\b(?:поднимаюсь|поднимается|взбираюсь|спускаюсь|иду|подхожу|направляюсь|"
+    r"бегу|лезу|карабкаюсь|открываю|говорю|сажусь|встаю)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_second_action(reason: str) -> str | None:
+    """Second clause of a combined player action, when present.
+
+    The pending-check reason carries the original action text
+    («Осматриваюсь вокруг и поднимаюсь на крепостную стену»). After the
+    roll resolves the check, that trailing clause would otherwise be
+    lost because the LOOK/scene shortcut answers only the first part.
+    """
+    marker = "Исходное действие игрока:"
+    if marker not in str(reason or ""):
+        return None
+    original = str(reason).split(marker, 1)[1].strip()
+    parts = [part.strip() for part in original.split(" и ") if part.strip()]
+    for part in parts[1:]:
+        if _SECOND_ACTION_VERB_RE.search(part):
+            return part[0].upper() + part[1:]
     return None
 
 
@@ -578,7 +654,9 @@ def handle_roll_command(user_id, peer_id, text):
         outcome = (
             f"Игрок бросил физический d20 для проверки {skill_name}. "
             f"Причина: {reason}. Результат: {die} {bonus:+d} = {total}. "
-            f"КС {dc}. {result}. Опиши последствия в текущей сцене."
+            f"КС {dc}. {result}. Опиши последствия в текущей сцене. "
+            "Если в исходном действии игрока была вторая часть после проверки "
+            "(например, движение или действие), выполни её в сцене, а не теряй."
         )
         try:
             answer = ask_master(peer_id, user_id, outcome)
@@ -588,6 +666,23 @@ def handle_roll_command(user_id, peer_id, text):
         except Exception as error:
             print(f"Ошибка описания результата броска: {error}")
             send_message(peer_id, "Результат проверки рассчитан, но мастер не смог описать последствия.")
+
+        # Combined actions: execute the trailing clause («…и поднимаюсь
+        # на стену») as its own turn so it is not swallowed by the
+        # check's scene description.
+        second_action = _extract_second_action(reason)
+        if second_action:
+            try:
+                follow_up = ask_master(
+                    peer_id, user_id,
+                    f"Продолжая после проверки, игрок выполняет действие: {second_action}. "
+                    "Опиши выполнение именно этого действия в текущей сцене.",
+                )
+                if follow_up:
+                    save_history(peer_id, "assistant", follow_up)
+                    send_message(peer_id, follow_up)
+            except Exception as error:
+                print(f"Ошибка выполнения второй части действия: {error}")
 
 def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
     """Roll digitally only after the player explicitly presses the fallback button."""
@@ -863,15 +958,47 @@ def menu_command_from_message(message, peer_id=None):
     return _MENU_COMMAND_BY_LABEL.get(label)
 
 
+def _split_vk_message(message, limit=4000):
+    """Split a long text into VK-sized chunks at line/word boundaries.
+
+    Rich character cards exceed the single-message limit; slicing at a
+    fixed character used to cut them mid-sentence. Chunks are sent as
+    consecutive messages instead.
+    """
+    chunks: list[str] = []
+    current = ""
+    for raw_line in str(message or "").split("\n"):
+        line = raw_line
+        while len(line) > limit:
+            cut = line.rfind(" ", 0, limit)
+            if cut <= 0:
+                cut = limit
+            chunks.append(line[:cut].rstrip())
+            line = line[cut:].lstrip()
+        candidate = line if not current else current + "\n" + line
+        if len(candidate) <= limit:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+            current = line
+    if current or not chunks:
+        chunks.append(current)
+    return chunks
+
+
 def send_message(peer_id, message, keyboard=None):
-    params = {
-        "peer_id": peer_id,
-        "random_id": random.randint(1, 2**31 - 1),
-        "message": message[:4000],
-    }
     active_keyboard = keyboard if keyboard is not None else make_navigation_keyboard(peer_id=peer_id)
-    params["keyboard"] = json.dumps(active_keyboard, ensure_ascii=False)
-    vk_api("messages.send", **params)
+    chunks = _split_vk_message(message)
+    for index, chunk in enumerate(chunks):
+        params = {
+            "peer_id": peer_id,
+            "random_id": random.randint(1, 2**31 - 1),
+            "message": chunk,
+        }
+        if index == len(chunks) - 1:
+            params["keyboard"] = json.dumps(active_keyboard, ensure_ascii=False)
+        vk_api("messages.send", **params)
 
 def save_history(peer_id, role, content):
     from app.campaign_memory import save_message
@@ -1116,8 +1243,59 @@ def handle_session_command(user_id, peer_id, text):
 _pending_campaign_switches = {}
 _pending_new_campaigns = {}
 # (peer_id, user_id) pairs that already received the first-contact hint
-# for plain (non-/мастер) text; in-memory only, resets with the process.
+# for plain (non-/мастер) text. Persisted in campaign.db (in-memory set is
+# only a cache): an in-memory-only set greeted every veteran again after
+# each bot restart.
 _first_contact_greeted: set[tuple[int, int]] = set()
+
+
+def _first_contact_db():
+    import sqlite3
+    db = sqlite3.connect(characters.DB_PATH)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS first_contact_greetings (
+            peer_id INTEGER NOT NULL,
+            vk_user_id INTEGER NOT NULL,
+            greeted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (peer_id, vk_user_id)
+        )
+    """)
+    return db
+
+
+def init_first_contact_greetings():
+    with _first_contact_db() as db:
+        db.commit()
+
+
+def _first_contact_already_greeted(key) -> bool:
+    if key in _first_contact_greeted:
+        return True
+    try:
+        with _first_contact_db() as db:
+            row = db.execute(
+                "SELECT 1 FROM first_contact_greetings WHERE peer_id=? AND vk_user_id=?",
+                key,
+            ).fetchone()
+    except Exception:
+        return False
+    if row:
+        _first_contact_greeted.add(key)
+        return True
+    return False
+
+
+def _mark_first_contact_greeted(key) -> None:
+    _first_contact_greeted.add(key)
+    try:
+        with _first_contact_db() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO first_contact_greetings (peer_id, vk_user_id) VALUES (?, ?)",
+                key,
+            )
+            db.commit()
+    except Exception:
+        pass
 
 
 def _maybe_greet_first_contact(user_id, peer_id) -> bool:
@@ -1128,9 +1306,9 @@ def _maybe_greet_first_contact(user_id, peer_id) -> bool:
     who write «привет» or describe an action without the prefix.
     """
     key = (int(peer_id), int(user_id))
-    if key in _first_contact_greeted:
+    if _first_contact_already_greeted(key):
         return False
-    _first_contact_greeted.add(key)
+    _mark_first_contact_greeted(key)
     send_message(
         peer_id,
         "Привет! Я бот-мастер этой беседы 🎲\n"
@@ -1319,6 +1497,15 @@ def handle_campaign_command(user_id, peer_id, text):
         (item for item in active_campaigns if item.get("vk_peer_id") == conversation_id),
         None,
     )
+    # Auto-created placeholder campaigns (0 locations, never imported) are
+    # noise for a player choosing where to play; hide them from the list
+    # and from the numbered selection, keeping the current bound campaign
+    # visible even if it is still an empty stub.
+    display_campaigns = [
+        item for item in active_campaigns
+        if int(item.get("location_count") or 0) > 0
+        or (current is not None and item.get("id") == current.get("id"))
+    ]
 
     if subcommand in {"список", "статус", "помощь", "help"}:
         lines = ["📚 КАМПАНИИ ЭТОЙ БЕСЕДЫ"]
@@ -1326,12 +1513,12 @@ def handle_campaign_command(user_id, peer_id, text):
             lines.append(f"Текущая кампания: «{current['name']}».")
         else:
             lines.append("К этой беседе пока не привязана кампания.")
-        if not active_campaigns:
+        if not display_campaigns:
             lines.append("Нет доступных активных кампаний.")
         else:
             lines.append("")
             lines.append("Доступные кампании:")
-            for index, campaign in enumerate(active_campaigns, 1):
+            for index, campaign in enumerate(display_campaigns, 1):
                 location = campaign.get("current_location") or "стартовая локация не задана"
                 lines.append(
                     f"{index}. {campaign.get('name', 'Без названия')} — "
@@ -1350,14 +1537,14 @@ def handle_campaign_command(user_id, peer_id, text):
         if not argument:
             send_message(peer_id, "Формат: /кампания выбрать НОМЕР. Сначала посмотри /кампания.")
             return
-        if not active_campaigns:
+        if not display_campaigns:
             send_message(peer_id, "Нет активных кампаний, которые можно подключить.")
             return
-        index = parse_bounded_int(argument, 1, len(active_campaigns))
+        index = parse_bounded_int(argument, 1, len(display_campaigns))
         if index is None:
-            send_message(peer_id, f"Укажи номер кампании от 1 до {len(active_campaigns)}.")
+            send_message(peer_id, f"Укажи номер кампании от 1 до {len(display_campaigns)}.")
             return
-        selected = active_campaigns[index - 1]
+        selected = display_campaigns[index - 1]
         bound_peer = selected.get("vk_peer_id")
         if bound_peer is not None and int(bound_peer) != conversation_id:
             send_message(
@@ -2304,7 +2491,7 @@ def handle_character_command(user_id, peer_id, text):
 
         import json
         character = {"id": row[0], "name": row[1], "data": json.loads(row[2])}
-        send_message(peer_id, characters.format_character(character))
+        send_message(peer_id, characters.format_character(character, full=True))
         return
 
     if command == "выбрать":
@@ -2547,7 +2734,7 @@ def handle_economy_command(user_id, peer_id, text):
             )
             return
         if sub == "список":
-            offers = economy.list_offers(user_id, character_id, peer_id=peer_id)
+            offers = economy.ensure_default_offers(user_id, character_id, peer_id=peer_id)
             if not offers:
                 send_message(peer_id, "Нет активных торговых предложений.")
             else:
@@ -2586,6 +2773,8 @@ def main():
     vk_combat.init_combat_storage()
     init_pending_checks()
     init_pending_portrait_uploads()
+    init_first_contact_greetings()
+    init_processed_vk_messages()
     from app import economy
     economy.init_economy()
     party.init_party()
@@ -2634,6 +2823,13 @@ def main():
 
                 if user_id == -GROUP_ID:
                     continue
+
+                # Long Poll can redeliver the same update after a reconnect
+                # or restart; handling it again would double-charge a turn.
+                vk_message_id = msg.get("id")
+                if _vk_message_already_processed(peer_id, vk_message_id):
+                    continue
+                _mark_vk_message_processed(peer_id, vk_message_id, user_id)
 
                 digital_kind = digital_roll_kind_from_message(msg)
                 if digital_kind:
@@ -2830,10 +3026,14 @@ def main():
                             continue
 
                         # Only save the pending check after its authoritative
-                        # character-sheet bonus has been found.
+                        # character-sheet bonus has been found. Keep the
+                        # player's full original action in the reason: a
+                        # combined action («осматриваюсь и поднимаюсь…»)
+                        # must not lose its second part after the roll.
                         save_pending_check(
                             user_id, peer_id, skill_key, dc,
-                            character_id, reason
+                            character_id,
+                            f"{reason} Исходное действие игрока: {player_message}",
                         )
                         send_message(
                             peer_id,

@@ -694,6 +694,90 @@ class DialogueJournalTests(_DbTestCase):
             ["Нужно найти пропавшего брата в подвалах"], dialogue="",
         ), 0)
 
+    def test_reveals_never_shown_to_player_are_not_journalled(self):
+        from app.realm_service import _journal_npc_dialogue
+
+        written = _journal_npc_dialogue(
+            9001, "староста",
+            [
+                "Принеси раненому принцу корни, выращенные из пепла короны",
+                "Найди тайный путь под старым мостом к руинам замка",
+            ],
+            dialogue=(
+                "Принц отчаянно просит помощи и нуждается в корнях из "
+                "пепла, чтобы удержать тень злодея."
+            ),
+        )
+        self.assertEqual(written, 1)
+        quests = self.world.list_journal_entries(9001, "квест")
+        facts = [e["fact"] for e in quests]
+        self.assertTrue(any("корн" in f for f in facts))
+        self.assertFalse(any("мостом" in f for f in facts))
+
+    def test_unaddressed_follow_up_is_routed_to_recent_npc(self):
+        from app.realm_service import _address_follow_up_to_recent_npc
+
+        elder = SimpleNamespace(
+            name="староста", aliases=[], is_alive=True,
+            dialogue_history=[SimpleNamespace(player_said="чем помочь?", npc_said="...")],
+            location_name="Воронец",
+        )
+        session = SimpleNamespace(
+            npcs={"староста": elder},
+            current_location=SimpleNamespace(name="Воронец"),
+        )
+        routed = _address_follow_up_to_recent_npc(
+            session, "Подождите, а где искать эти корни?"
+        )
+        self.assertTrue(routed.startswith("Спрашиваю староста напрямую:"))
+        # Already addressed / no concrete question: untouched.
+        self.assertEqual(
+            _address_follow_up_to_recent_npc(session, "Спрашиваю старосту: где корни?"),
+            "Спрашиваю старосту: где корни?",
+        )
+        self.assertEqual(
+            _address_follow_up_to_recent_npc(session, "Осматриваюсь вокруг"),
+            "Осматриваюсь вокруг",
+        )
+
+    def test_walk_to_talk_is_addressed_not_a_move(self):
+        from app.realm_service import _address_follow_up_to_recent_npc
+
+        # Movement playtest: «Иду к дому старосты поговорить с ним» was
+        # classified MOVE and snapped to the town's only exit (Чёрный тракт).
+        elder = SimpleNamespace(
+            name="староста", aliases=[], is_alive=True,
+            dialogue_history=[], location_name="Воронец",
+        )
+        session = SimpleNamespace(
+            npcs={"староста": elder},
+            current_location=SimpleNamespace(name="Воронец", npcs_present=["староста"]),
+        )
+        routed = _address_follow_up_to_recent_npc(
+            session, "Иду к дому старосты поговорить с ним"
+        )
+        self.assertTrue(routed.startswith("Спрашиваю староста напрямую:"))
+        # Pure movement without a talk verb stays a movement.
+        self.assertEqual(
+            _address_follow_up_to_recent_npc(session, "Иду к дому старосты"),
+            "Иду к дому старосты",
+        )
+
+    def test_quest_entry_is_verbatim_spoken_sentence_with_status(self):
+        from app.realm_service import _journal_npc_dialogue
+
+        written = _journal_npc_dialogue(
+            9001, "староста",
+            ["Найди брата где-то в городе"],
+            dialogue="Ветер воет. Найди пропавшего брата в подвалах у Рынка и приведи его сюда.",
+        )
+        self.assertEqual(written, 1)
+        quests = self.world.list_journal_entries(9001, "квест")
+        facts = [e["fact"] for e in quests]
+        self.assertTrue(any("Найди пропавшего брата в подвалах у Рынка" in f for f in facts))
+        self.assertTrue(any("статус: выдано" in f for f in facts))
+        self.assertFalse(any("где-то в городе" in f for f in facts))
+
     def test_dialogue_fallback_requires_task_marker(self):
         from app.realm_service import _journal_npc_dialogue
 
@@ -786,21 +870,144 @@ class NpcQuestAgentTests(unittest.TestCase):
         agent.respond(self._npc(), "Привет, как дела?", "Воронец", language="ru")
         self.assertEqual(len(client.calls), 1)
 
+    def test_concrete_question_adds_answer_instruction(self):
+        agent, _client = self._agent([])
+        msg = agent._build_user_message(
+            self._npc(), "А где искать эти корни из пепла?", "Воронец"
+        )
+        self.assertIn("Answer the question concretely", msg)
+        calm = agent._build_user_message(self._npc(), "Привет, как дела?", "Воронец")
+        self.assertNotIn("Answer the question concretely", calm)
+
+    def test_retry_when_answer_misses_concrete_question(self):
+        agent, client = self._agent([
+            {"dialogue": "Ветер воет о сером цвете стен и шуме чужбины.",
+             "disposition_change": 0, "revealed_info": []},
+            {"dialogue": "Корни из пепла растут у Чёрного тракта, за старыми дубами.",
+             "disposition_change": 0, "revealed_info": []},
+        ])
+        response = agent.respond(
+            self._npc(),
+            "Подождите, а где искать эти корни из пепла?",
+            "Воронец, пограничный город.", language="ru",
+        )
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("корн", response.dialogue.casefold())
+
+
+class NarratorCleanupTests(unittest.TestCase):
+    """Movement/narrator playtest leaks must not reach the player."""
+
+    def test_meta_leak_sentence_is_stripped(self):
+        from app.realm_service import _clean_narrator_text
+
+        cleaned = _clean_narrator_text(
+            "Ветер воет над крышами.\nСейчас пока жди ответа, Гномыч."
+        )
+        self.assertNotIn("жди ответа", cleaned)
+        self.assertIn("Ветер воет", cleaned)
+
+    def test_mixed_script_name_is_repaired(self):
+        from app.realm_service import _fix_mixed_script
+
+        self.assertIn("Эдда", _fix_mixed_script("Травница Эdda стоит у двери"))
+        self.assertEqual(_fix_mixed_script("Longsword"), "Longsword")
+
+    def test_second_action_extracted_from_pending_reason(self):
+        import main
+
+        reason = (
+            "Внимательное восприятие. Исходное действие игрока: "
+            "Осматриваюсь вокруг и поднимаюсь на крепостную стену"
+        )
+        self.assertEqual(
+            main._extract_second_action(reason),
+            "Поднимаюсь на крепостную стену",
+        )
+        self.assertIsNone(
+            main._extract_second_action("Проверка, назначенная мастером")
+        )
+        self.assertIsNone(
+            main._extract_second_action(
+                "Исходное действие игрока: Осматриваюсь вокруг"
+            )
+        )
+
+    def test_movement_note_marks_intermediate_stop(self):
+        from app.realm_service import _movement_progress_note
+
+        session = SimpleNamespace(
+            current_location=SimpleNamespace(name="Чёрный тракт")
+        )
+        result = SimpleNamespace(
+            interpreted_action=SimpleNamespace(
+                action_type=SimpleNamespace(value="move")
+            )
+        )
+        note = _movement_progress_note(
+            session, result, "Возвращаюсь по Чёрному тракту в Воронец",
+            ["Воронец", "Чёрный тракт", "Каменный Зуб"],
+        )
+        self.assertIn("промежуточная", note)
+        self.assertIn("Воронец", note)
+        # Inflected destination («Каменного Зуба») is still recognised.
+        inflected = _movement_progress_note(
+            session, result, "Иду по Чёрному тракту в сторону Каменного Зуба",
+            ["Воронец", "Чёрный тракт", "Каменный Зуб"],
+        )
+        self.assertIn("Каменный Зуб", inflected)
+        # Arrived at the named destination: no note.
+        session.current_location.name = "Воронец"
+        self.assertEqual(
+            _movement_progress_note(
+                session, result, "Иду в Воронец",
+                ["Воронец", "Чёрный тракт"],
+            ),
+            "",
+        )
+
 
 class FirstContactGreetingTests(unittest.TestCase):
     """Playtest finding: plain text must not fall into silent void."""
+
+    def setUp(self):
+        import main
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self._db_patch = patch.object(
+            main.characters, "DB_PATH", str(Path(self._tmp.name) / "campaign.db")
+        )
+        self._db_patch.start()
+        main._first_contact_greeted.clear()
+
+    def tearDown(self):
+        import main
+
+        main._first_contact_greeted.clear()
+        self._db_patch.stop()
+        self._tmp.cleanup()
 
     def test_greeting_sent_once_per_player_and_peer(self):
         import main
 
         sent = []
-        main._first_contact_greeted.clear()
         with patch.object(main, "send_message", lambda peer, text, **k: sent.append(text)):
             self.assertTrue(main._maybe_greet_first_contact(42, 9001))
             self.assertFalse(main._maybe_greet_first_contact(42, 9001))
             self.assertTrue(main._maybe_greet_first_contact(43, 9001))
         self.assertEqual(len(sent), 2)
         self.assertIn("/мастер", sent[0])
+
+    def test_greeting_not_repeated_after_process_restart(self):
+        import main
+
+        sent = []
+        with patch.object(main, "send_message", lambda peer, text, **k: sent.append(text)):
+            self.assertTrue(main._maybe_greet_first_contact(42, 9001))
+            # Simulate a restart: only the persisted record survives.
+            main._first_contact_greeted.clear()
+            self.assertFalse(main._maybe_greet_first_contact(42, 9001))
+        self.assertEqual(len(sent), 1)
 
 
 class LocationCanonicalizationTests(unittest.TestCase):
@@ -859,6 +1066,23 @@ class LocationCanonicalizationTests(unittest.TestCase):
             self.assertIsNone(repo.get_by_name("Ворнец", campaign_id))
             voronets = repo.get_by_name("Воронец", campaign_id)
             self.assertIn("Староста", voronets.connections)
+
+    def test_repair_rewrites_stored_misspelled_connections(self):
+        from bot.world_navigation import repair_misspelled_connections
+
+        factory, campaign, _elder = self._repo()
+        campaign_id = campaign.id
+        with factory() as db:
+            from db.repositories.location_repo import LocationRepository
+
+            loc_repo = LocationRepository(db)
+            changes = repair_misspelled_connections(loc_repo, campaign_id)
+            db.commit()
+            self.assertEqual(changes, [("Староста", "Ворнец", "Воронец")])
+            elder = loc_repo.get_by_name("Староста", campaign_id)
+            self.assertEqual(elder.connections, ["Воронец"])
+            issues = loc_repo.validate_campaign_graph(campaign_id)
+            self.assertFalse(any("Ворнец" in issue for issue in issues))
 
     def test_change_location_canonicalises_misspelled_destination(self):
         import asyncio

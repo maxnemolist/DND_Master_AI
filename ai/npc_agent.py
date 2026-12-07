@@ -33,6 +33,15 @@ _TASK_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Direct follow-up questions about a known topic («где искать корни?»).
+# Unlike help-seeking, these need a concrete answer, not a new task.
+_CONCRETE_QUESTION_RE = re.compile(
+    r"\b(?:где|куда|кто|когда|почему|зачем|откуда)\b|"
+    r"что (?:за|это|там)|\bкак (?:найти|пройти|добраться|попасть|сделать)\b|"
+    r"что делать|что нужно|where|when|who|why|how (?:do i|can i|to)",
+    re.IGNORECASE,
+)
+
 _SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system_npc_agent.txt").read_text()
 
 
@@ -119,6 +128,37 @@ class NPCAgent:
             retry_response = self._parse_response(retry_data)
             if self._has_task(retry_response):
                 response = retry_response
+        elif self._is_concrete_question(player_input) and self._misses_question(response, player_input):
+            # Playtest finding: a direct follow-up («где искать корни?»)
+            # got pure atmosphere back, stranding the player. Retry once
+            # with an explicit instruction to answer the actual question.
+            logger.info(
+                "NPC %s did not answer a concrete question %r; retrying once",
+                npc.name, player_input[:80],
+            )
+            retry_messages = [
+                {
+                    "role": "system",
+                    "content": system_prompt
+                    + "\n\nIMPORTANT RETRY: your previous answer did not address "
+                    "the player's question. Answer again in character and "
+                    "concretely: name the specific place, person, object or "
+                    "direction asked about (from your Knowledge and this "
+                    "location), or honestly say in character that you do "
+                    "not know and point to who/what does. Do not substitute "
+                    "atmosphere or repeat your previous line.",
+                },
+                messages[1],
+            ]
+            retry_data = self._client.chat_json(
+                self.MODEL, retry_messages, temperature=0.5,
+                num_predict=self.NUM_PREDICT,
+            )
+            retry_response = self._parse_response(retry_data)
+            if retry_response.dialogue.strip() and not self._misses_question(
+                retry_response, player_input
+            ):
+                response = retry_response
         logger.info(
             "NPC name=%s input=%r disposition_change=%+d revealed=%d",
             npc.name, player_input[:80],
@@ -138,6 +178,24 @@ class NPCAgent:
     def _has_task(response: NPCResponse) -> bool:
         haystack = " ".join([response.dialogue, *response.revealed_info])
         return bool(_TASK_MARKER_RE.search(haystack))
+
+    @staticmethod
+    def _is_concrete_question(player_input: str) -> bool:
+        return bool(_CONCRETE_QUESTION_RE.search(player_input or ""))
+
+    @staticmethod
+    def _misses_question(response: NPCResponse, player_input: str) -> bool:
+        """True when the reply never touches the question's topic words."""
+        dialogue = (response.dialogue or "").strip()
+        if not dialogue:
+            return True
+        if response.revealed_info:
+            return False
+
+        def stems(text: str) -> set[str]:
+            return {word[:4] for word in re.findall(r"[a-zа-яё]{4,}", text.casefold())}
+
+        return not (stems(player_input or "") & stems(dialogue))
 
     @staticmethod
     def _build_npc_sheet(npc: NPC) -> str:
@@ -195,5 +253,15 @@ class NPCAgent:
                 "put that exact task sentence as the FIRST revealed_info item, "
                 "phrased as a task (for example: «Найди ...», «Сходи ...», "
                 "«Принеси ...», «Разберись, что ...»)."
+            )
+        elif _CONCRETE_QUESTION_RE.search(player_input or ""):
+            sections.append(
+                "## Answer the question concretely\n"
+                "The player asks a direct question. In your dialogue address THAT "
+                "question with specifics from your Knowledge and this place: "
+                "name the place, person, object or direction asked about. If "
+                "you genuinely do not know, say so in character and point to "
+                "who or what could know — atmosphere alone is not an answer, "
+                "and do not repeat a previous line verbatim."
             )
         return "\n\n".join(s for s in sections if s.strip())

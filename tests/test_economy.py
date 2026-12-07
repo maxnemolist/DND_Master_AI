@@ -54,6 +54,13 @@ class EconomyTests(unittest.TestCase):
         self.assertEqual(economy.adjust_balance(100, 1, -10), (True, "Золото: 25 зм."))
         self.assertEqual(economy.get_balance(100, 1), 25)
 
+    def test_ensure_default_offers_creates_baseline_stock_once(self):
+        offers = economy.ensure_default_offers(100, 1)
+        names = [offer["item_name"] for offer in offers]
+        self.assertEqual(names, ["Факел", "Масло (фляга)", "Зелье лечения"])
+        again = economy.ensure_default_offers(100, 1)
+        self.assertEqual([o["id"] for o in again], [o["id"] for o in offers])
+
     def test_purchase_debits_wallet_and_adds_inventory(self):
         economy.set_balance(100, 1, 50)
         offer_id = economy.create_offer(100, 1, "Торговец", "Зелье лечения", 20)

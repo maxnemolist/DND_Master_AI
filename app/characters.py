@@ -2882,15 +2882,33 @@ def format_game_state(character):
         hp = str(character["data"].get("hp") or "не распознаны")
     gold = f"{state['gold']} зм." if "gold" in state else "не задано"
     fields = character["data"].get("fields", {})
-    original = fields.get("textarea_260nudr", "не указано")
-    extra = ", ".join(state.get("extra_inventory", [])) or "нет"
-    return (
-        f"📜 {character['name']}\n"
-        f"❤️ Хиты: {hp}\n"
-        f"💰 Золото: {gold}\n"
-        f"🎒 Снаряжение из PDF: {original}\n"
-        f"➕ Дополнительный инвентарь: {extra}"
+    # Dice20/PDF sheets store equipment in data["equipment"], not only in
+    # the legacy PDF field; mirror format_character's lookup so the state
+    # screen does not claim "не указано" for a fully equipped hero.
+    equipment = (
+        character["data"].get("equipment")
+        or _field_value(fields, "textarea_260nudr", "снаряжение", "экипировка")
+        or "не указано"
     )
+    equipment_text = str(equipment).strip().replace("\n", "; ")
+    if len(equipment_text) > 300:
+        equipment_text = equipment_text[:297].rstrip() + "…"
+    experience = state.get("experience")
+    if experience in (None, ""):
+        experience = character["data"].get("experience")
+    extra = ", ".join(state.get("extra_inventory", [])) or "нет"
+    lines = [
+        f"📜 {character['name']}",
+        f"❤️ Хиты: {hp}",
+        f"💰 Золото: {gold}",
+    ]
+    if experience not in (None, ""):
+        lines.append(f"⭐ Опыт: {experience}")
+    lines.extend([
+        f"🎒 Снаряжение из PDF: {equipment_text}",
+        f"➕ Дополнительный инвентарь: {extra}",
+    ])
+    return "\n".join(lines)
 
 
 def get_skill_bonus(character, skill_key):
@@ -2965,7 +2983,24 @@ def get_saving_throw_bonus(character, ability_key):
     return None
 
 
-def format_character(character):
+def _clipped(text, limit):
+    """Truncate at a sentence/word boundary with an ellipsis, never mid-word."""
+    value = str(text or "")
+    if len(value) <= limit:
+        return value
+    cut = value[:limit]
+    boundary = max(cut.rfind(". "), cut.rfind("\n"), cut.rfind(" "))
+    if boundary >= limit // 2:
+        cut = cut[:boundary + 1].rstrip()
+    return cut.rstrip() + "…"
+
+
+def format_character(character, *, full=False):
+    """Render the sheet. ``full=True`` (VK card display) keeps long feature
+    blocks whole — the sender chunks them; the default capped rendering is
+    for LLM prompt context, where it now clips cleanly at boundaries."""
+    def _block(text, limit):
+        return str(text or "") if full else _clipped(text, limit)
     data = character["data"]
     fields = data.get("fields") or {}
     game_state = get_game_state(character)
@@ -3028,11 +3063,11 @@ def format_character(character):
     feats = data.get("feats") or ""
     feature_blocks = []
     if feats:
-        feature_blocks.append("Черты: " + feats[:300])
+        feature_blocks.append("Черты: " + _block(feats, 300))
     if racial_traits:
-        feature_blocks.append("Расовые особенности: " + racial_traits[:450])
+        feature_blocks.append("Расовые особенности: " + _block(racial_traits, 450))
     if features:
-        feature_blocks.append("Умения: " + features[:650])
+        feature_blocks.append("Умения: " + _block(features, 650))
 
     lines = [
         f"📜 ПЕРСОНАЖ: {character['name']} (ID {character['id']})",
@@ -3040,7 +3075,7 @@ def format_character(character):
         + (f" ({subclass})" if subclass else "")
         + f" · ур. {level}",
         f"Предыстория: {background}",
-        f"Мировоззрение: {data.get('alignment') or 'не указано'} · Опыт: {data.get('experience') or 'не указан'}",
+        f"Мировоззрение: {data.get('alignment') or 'не указано'} · Опыт: {game_state.get('experience') or data.get('experience') or 'не указан'}",
         "",
         f"❤️ Хиты: {current_hp if current_hp is not None else (data.get('hp') or 'не указаны')}"
         + (f"/{max_hp}" if max_hp else ""),
@@ -3058,7 +3093,10 @@ def format_character(character):
         lines.extend(["", "НАВЫКИ", *skill_lines[:18]])
     if attack_lines:
         lines.extend(["", "АТАКИ", *attack_lines])
-    lines.extend(["", f"Языки: {str(languages)[:450]}", f"Снаряжение: {str(equipment)[:800]}"])
+    lines.extend(["", f"Языки: {_block(languages, 450)}", f"Снаряжение: {_block(equipment, 800)}"])
     if feature_blocks:
         lines.extend(["", *feature_blocks])
-    return "\n".join(lines)[:3900]
+    # No hard slice here: the VK sender splits long texts into several
+    # messages, so a rich sheet reaches the player whole instead of being
+    # cut mid-sentence at an arbitrary character.
+    return "\n".join(lines)
