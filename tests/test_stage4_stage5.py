@@ -714,6 +714,79 @@ class DialogueJournalTests(_DbTestCase):
         self.assertTrue(any("исчезают" in e["fact"] for e in rumors))
 
 
+class NpcQuestAgentTests(unittest.TestCase):
+    """Starosta playtest: help-seeking players must leave with a task."""
+
+    def _npc(self):
+        from engine.character import AbilityScores, Race
+        from world.npc import NPC, NPCDisposition
+
+        return NPC(
+            name="староста", race=Race.HUMAN,
+            ability_scores=AbilityScores(STR=10, DEX=10, CON=10, INT=10, WIS=10, CHA=10),
+            hp=10, max_hp=10, ac=10, disposition=NPCDisposition.FRIENDLY,
+            personality="Медлительный, добрый, напуганный.",
+            knowledge=["Люди исчезают в Воронце после полуночи"],
+        )
+
+    def _agent(self, responses):
+        from ai.npc_agent import NPCAgent
+
+        class FakeClient:
+            def __init__(self):
+                self._responses = iter(responses)
+                self.calls = []
+
+            def chat_json(self, model, messages, **kwargs):
+                self.calls.append(messages)
+                return next(self._responses)
+
+        client = FakeClient()
+        return NPCAgent(client), client
+
+    def test_help_seeking_adds_task_required_instruction(self):
+        agent, _client = self._agent([])
+        npc = self._npc()
+        help_msg = agent._build_user_message(
+            npc, "Подхожу к старосте: что случилось и чем я могу помочь?", "Воронец"
+        )
+        self.assertIn("Task required", help_msg)
+        calm_msg = agent._build_user_message(npc, "Привет, как дела?", "Воронец")
+        self.assertNotIn("Task required", calm_msg)
+
+    def test_retry_when_first_answer_has_no_task(self):
+        agent, client = self._agent([
+            {"dialogue": "Ветер шепчет о беде, земля вокруг Рынка изменила цвет.",
+             "disposition_change": 0, "revealed_info": []},
+            {"dialogue": "Люди исчезают после полуночи. Найди пропавшего брата Эдды в подвалах у Рынка.",
+             "disposition_change": 1,
+             "revealed_info": ["Найди пропавшего брата Эдды в подвалах у Рынка"]},
+        ])
+        response = agent.respond(
+            self._npc(),
+            "Что случилось в Воронце и чем я могу помочь?",
+            "Воронец, пограничный город.", language="ru",
+        )
+        self.assertEqual(len(client.calls), 2)
+        self.assertTrue(any("подвалах" in item for item in response.revealed_info))
+
+    def test_no_retry_when_task_present_or_not_help_seeking(self):
+        agent, client = self._agent([
+            {"dialogue": "Нужно найти пропавшего брата в подвалах.",
+             "disposition_change": 1,
+             "revealed_info": ["Нужно найти пропавшего брата в подвалах"]},
+        ])
+        agent.respond(self._npc(), "Чем я могу помочь?", "Воронец", language="ru")
+        self.assertEqual(len(client.calls), 1)
+
+        agent, client = self._agent([
+            {"dialogue": "Хорошая погода сегодня.", "disposition_change": 0,
+             "revealed_info": []},
+        ])
+        agent.respond(self._npc(), "Привет, как дела?", "Воронец", language="ru")
+        self.assertEqual(len(client.calls), 1)
+
+
 class FirstContactGreetingTests(unittest.TestCase):
     """Playtest finding: plain text must not fall into silent void."""
 

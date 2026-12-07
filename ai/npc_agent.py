@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from pathlib import Path
 
 from ai.client import OllamaClient
@@ -15,6 +16,22 @@ from ai.prompt_safety import (
 from world.npc import NPC
 
 logger = logging.getLogger(__name__)
+
+# The player is explicitly asking the NPC for work/a task. Keep in sync
+# with the quest markers used by the VK journal classifier.
+_HELP_SEEKING_RE = re.compile(
+    r"чем (?:я )?могу помочь|как (?:я )?могу помочь|что случилось|"
+    r"что произошло|есть (?:ли )?работа|нужна (?:ли )?помощь|помоги|"
+    r"how can i help|what happened|is there (?:any )?(?:work|a task|something)"
+    r"|can you help|i can help|i.?ll help|i will help",
+    re.IGNORECASE,
+)
+_TASK_MARKER_RE = re.compile(
+    r"\b(?:нужн\w*|надо|сходи\w*|принес\w*|принеси|найди\w*|найдите|спаси\w*|"
+    r"убей\w*|разберись\w*|помоги\w*|помощь нужна|задание|квест|"
+    r"quest|must|need to|find|bring|save|kill)\b",
+    re.IGNORECASE,
+)
 
 _SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system_npc_agent.txt").read_text()
 
@@ -72,17 +89,55 @@ class NPCAgent:
         data = self._client.chat_json(
             self.MODEL, messages, temperature=0.7, num_predict=self.NUM_PREDICT,
         )
-        response = NPCResponse(
-            dialogue=str(data.get("dialogue", "")),
-            disposition_change=int(data.get("disposition_change", 0)),
-            revealed_info=list(data.get("revealed_info", [])),
-        )
+        response = self._parse_response(data)
+
+        # Help-seeking players must leave with a concrete task, not just
+        # atmosphere. One corrective retry when the first answer carries
+        # no task marker anywhere (small local models often drift into
+        # mood-setting even with the instruction in context).
+        if _HELP_SEEKING_RE.search(player_input or "") and not self._has_task(response):
+            logger.info(
+                "NPC %s gave no concrete task to a help-seeking player; retrying once",
+                npc.name,
+            )
+            retry_messages = [
+                {
+                    "role": "system",
+                    "content": system_prompt
+                    + "\n\nIMPORTANT RETRY: your previous answer contained no concrete "
+                    "task. Answer again in character, but now name ONE concrete "
+                    "actionable task (who needs what, where to look/act) in your "
+                    "dialogue and put that exact task sentence as the FIRST "
+                    "revealed_info item.",
+                },
+                messages[1],
+            ]
+            retry_data = self._client.chat_json(
+                self.MODEL, retry_messages, temperature=0.7,
+                num_predict=self.NUM_PREDICT,
+            )
+            retry_response = self._parse_response(retry_data)
+            if self._has_task(retry_response):
+                response = retry_response
         logger.info(
             "NPC name=%s input=%r disposition_change=%+d revealed=%d",
             npc.name, player_input[:80],
             response.disposition_change, len(response.revealed_info),
         )
         return response
+
+    @staticmethod
+    def _parse_response(data: dict) -> NPCResponse:
+        return NPCResponse(
+            dialogue=str(data.get("dialogue", "")),
+            disposition_change=int(data.get("disposition_change", 0) or 0),
+            revealed_info=[str(item) for item in data.get("revealed_info", []) or []],
+        )
+
+    @staticmethod
+    def _has_task(response: NPCResponse) -> bool:
+        haystack = " ".join([response.dialogue, *response.revealed_info])
+        return bool(_TASK_MARKER_RE.search(haystack))
 
     @staticmethod
     def _build_npc_sheet(npc: NPC) -> str:
@@ -129,4 +184,16 @@ class NPCAgent:
             sections.append("\n".join(history_lines))
 
         sections.append(f"## Player says\n{delimited_player_block(player_input)}")
+
+        if _HELP_SEEKING_RE.search(player_input or ""):
+            sections.append(
+                "## Task required\n"
+                "The player is explicitly asking what happened / how they can help. "
+                "Do NOT answer with atmosphere alone: in your dialogue name ONE "
+                "concrete actionable task consistent with your Knowledge and this "
+                "place (who is affected, what to find or do, where to look), and "
+                "put that exact task sentence as the FIRST revealed_info item, "
+                "phrased as a task (for example: «Найди ...», «Сходи ...», "
+                "«Принеси ...», «Разберись, что ...»)."
+            )
         return "\n\n".join(s for s in sections if s.strip())
