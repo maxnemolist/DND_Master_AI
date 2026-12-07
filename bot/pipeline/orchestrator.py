@@ -172,6 +172,7 @@ class ActionPipelineResult(BaseModel):
     new_beat: StoryBeat | None = None
     npc_name: str | None = None
     npc_dialogue: str | None = None
+    npc_reveals: list[str] = Field(default_factory=list)
     is_question: bool = False
     is_free_action: bool = False
     """True for EQUIP (free action) — TurnManager re-prompts instead of advancing."""
@@ -838,6 +839,7 @@ class PipelineRunner:
             new_beat=new_beat,
             npc_name=outcome.npc_name,
             npc_dialogue=outcome.npc_dialogue,
+            npc_reveals=list(outcome.npc_reveals),
             is_question=is_question,
             is_free_action=is_free,
         )

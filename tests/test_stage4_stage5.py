@@ -672,6 +672,48 @@ class SessionPartyHydrationTests(unittest.TestCase):
                     item.stop()
 
 
+class DialogueJournalTests(_DbTestCase):
+    """Playtest finding: NPC revelations never reached the fact journal."""
+
+    def test_reveals_are_journalled_by_category_with_dedup(self):
+        from app.realm_service import _journal_npc_dialogue
+
+        written = _journal_npc_dialogue(
+            9001, "староста",
+            ["Нужно найти пропавшего брата в подвалах", "Город боится призраков"],
+            dialogue="",
+        )
+        self.assertEqual(written, 2)
+        quests = self.world.list_journal_entries(9001, "квест")
+        rumors = self.world.list_journal_entries(9001, "слух")
+        self.assertTrue(any("подвалах" in e["fact"] for e in quests))
+        self.assertTrue(any("призраков" in e["fact"] for e in rumors))
+        # Identical repeat conversation does not duplicate entries.
+        self.assertEqual(_journal_npc_dialogue(
+            9001, "староста",
+            ["Нужно найти пропавшего брата в подвалах"], dialogue="",
+        ), 0)
+
+    def test_dialogue_fallback_requires_task_marker(self):
+        from app.realm_service import _journal_npc_dialogue
+
+        self.assertEqual(_journal_npc_dialogue(
+            9001, "староста", [], "Помощь нужна нам всем, ветер зовёт тебя туда.",
+        ), 1)
+        quests = self.world.list_journal_entries(9001, "квест")
+        self.assertTrue(any("староста" in e["fact"] for e in quests))
+        self.assertEqual(_journal_npc_dialogue(
+            9001, "староста", [], "Хорошая погода сегодня, не правда ли?",
+        ), 0)
+        # Lore-bearing dialogue without a task marker journals as a rumor.
+        self.assertEqual(_journal_npc_dialogue(
+            9001, "староста", [],
+            "Люди исчезают в городе, словно их стерло в пустоте.",
+        ), 1)
+        rumors = self.world.list_journal_entries(9001, "слух")
+        self.assertTrue(any("исчезают" in e["fact"] for e in rumors))
+
+
 class FirstContactGreetingTests(unittest.TestCase):
     """Playtest finding: plain text must not fall into silent void."""
 

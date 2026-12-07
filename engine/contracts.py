@@ -119,6 +119,9 @@ class MechanicsOutcome(BaseModel):
     public_effects: PublicEffects = Field(default_factory=PublicEffects)
     npc_name: str | None = None
     npc_dialogue: str | None = None
+    npc_reveals: list[str] = Field(default_factory=list)
+    """Structured ``revealed_info`` items from the NPC agent, carried to
+    the VK adapter so dialogue hooks can be journalled as facts."""
     # Structured TALK metadata — used by beat completion to gate TALK
     # triggers on the actual outcome of the conversation, not just the
     # fact that the player addressed the right NPC. ``talk_reveals_count``

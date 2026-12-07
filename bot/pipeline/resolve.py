@@ -726,6 +726,7 @@ def resolve_talk(
         outcome_facts="\n".join(facts_lines),
         npc_name=npc.name,
         npc_dialogue=response.dialogue,
+        npc_reveals=list(response.revealed_info),
         talk_reveals_count=len(response.revealed_info),
         talk_disposition_change=int(response.disposition_change),
     )

@@ -120,6 +120,64 @@ def _build_vk_inventory(active_character: dict[str, Any] | None) -> Any:
     return inventory
 
 
+_QUEST_MARKER_RE = re.compile(
+    r"\b(?:нужн\w*|надо|сходи\w*|принес\w*|принеси|найди\w*|найдите|спаси\w*|"
+    r"убей\w*|разберись\w*|помоги\w*|помощь нужна|задание|квест|"
+    r"quest|must|need to|find|bring|save|kill)\b",
+    re.IGNORECASE,
+)
+
+
+_LORE_MARKER_RE = re.compile(
+    r"\b(?:исчез\w*|пропа\w*|убит\w*|умер\w*|погиб\w*|проклят\w*|призрак\w*|"
+    r"опасность|угроз\w*|исчезновени\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _journal_category_for_reveal(text: str) -> str:
+    """Quest when the revealed line carries a task, otherwise a rumor."""
+    return "квест" if _QUEST_MARKER_RE.search(text or "") else "слух"
+
+
+def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
+    """Persist NPC dialogue revelations into the VK fact journal.
+
+    Structured ``revealed_info`` from the NPC agent is journalled per
+    item; without it, a dialogue line carrying an explicit task marker
+    is journalled as a whole. Identical entries are de-duplicated so
+    repeated conversations do not flood the journal. Best-effort:
+    journaling must never break the turn itself.
+    """
+    from app.campaign_memory import add_journal_entry, list_journal_entries
+
+    texts = [str(item).strip() for item in (reveals or []) if str(item).strip()]
+    if not texts and dialogue and (
+        _QUEST_MARKER_RE.search(dialogue) or _LORE_MARKER_RE.search(dialogue)
+    ):
+        # No structured reveals: a substantive task/lore line is still a
+        # journal-worthy rumor (or quest, when it carries a task marker).
+        texts = [str(dialogue).strip()]
+    if not texts or not npc_name:
+        return 0
+    db_path = str(characters.DB_PATH)
+    existing = {
+        entry["fact"]
+        for entry in list_journal_entries(peer_id, db_path=db_path, limit=500)
+    }
+    written = 0
+    for text in texts:
+        entry = f"{npc_name}: {text}"[:500]
+        if entry in existing:
+            continue
+        add_journal_entry(
+            peer_id, _journal_category_for_reveal(text), entry, db_path
+        )
+        existing.add(entry)
+        written += 1
+    return written
+
+
 def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
     """Render both sides of an NPC conversation in the VK text channel.
 
@@ -843,6 +901,24 @@ class RealmVKService:
                 ):
                     from bot.scene_hydration import hydrate_scene
                     hydrate_scene(session, db_factory=self.db_factory)
+                # Journal what the NPC actually revealed (rumors/quests)
+                # into the VK fact journal; without this, dialogue hooks
+                # exist only as chat text and /факт журнал stays empty.
+                try:
+                    if result.npc_name:
+                        reveals = list(getattr(result, "npc_reveals", []) or [])
+                        if not reveals:
+                            npc_obj = (session.npcs or {}).get(result.npc_name)
+                            history = list(getattr(npc_obj, "dialogue_history", []) or [])
+                            reveals = list(history[-1].revealed) if history else []
+                        _journal_npc_dialogue(
+                            peer_id, result.npc_name, reveals, result.npc_dialogue
+                        )
+                except Exception:
+                    logger.warning(
+                        "NPC dialogue journalling failed peer=%s", peer_id,
+                        exc_info=True,
+                    )
                 action_type = getattr(result.interpreted_action.action_type, "value", str(result.interpreted_action.action_type))
                 asks_about_scene = bool(re.search(
                     r"вижу|видно|вокруг|обстанов|где я|что передо мной|что рядом|осмотр|look|surroundings|around me",
