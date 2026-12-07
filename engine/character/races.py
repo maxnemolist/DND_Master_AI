@@ -205,6 +205,46 @@ RACIAL_FEATURES: dict[Race, list[Feature]] = {
 }
 
 
+# Fairy (MPMM) racial traits. Flight is descriptive here: the engine's
+# single ground-speed field stays 30 ft (see the note at the end of this
+# module), while the trait is recorded for the sheet/combat narration.
+RACIAL_FEATURES[Race.FAIRY] = [
+    Feature(
+        name="Darkvision",
+        source=_RS,
+        source_name="Fairy",
+        description="You can see in dim light within 60 feet as if bright light.",
+        effects=[MechanicalEffect(effect_type="darkvision", value=60)],
+    ),
+    Feature(
+        name="Faerie Magic",
+        source=_RS,
+        source_name="Fairy",
+        description="You know the dancing lights cantrip; at 3rd level you can cast faerie fire once per long rest, and at 5th level greater invisibility once per long rest (Charisma is the spellcasting ability).",
+        effects=[MechanicalEffect(effect_type="cantrip", value="Dancing Lights")],
+    ),
+    Feature(
+        name="Flight",
+        source=_RS,
+        source_name="Fairy",
+        description="You have a flying speed equal to your walking speed.",
+        effects=[MechanicalEffect(effect_type="flight", value=30)],
+    ),
+    Feature(
+        name="Magic Resistance",
+        source=_RS,
+        source_name="Fairy",
+        description="You have advantage on saving throws against spells.",
+        effects=[
+            MechanicalEffect(
+                effect_type="save_advantage_magic",
+                value=["STR", "DEX", "CON", "INT", "WIS", "CHA"],
+            )
+        ],
+    ),
+]
+
+
 # All remaining races and lineages listed by dnd.su are valid character origins.
 # Their imported ability scores are authoritative; no hidden score changes are
 # applied here. Entries without an individually implemented rules profile use

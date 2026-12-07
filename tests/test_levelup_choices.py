@@ -65,6 +65,11 @@ class LevelupChoiceTests(unittest.TestCase):
         self.assertEqual(data["level"], "7")
         # HP: lvl1 14 + 6 × (7 + CON mod 2) = 68
         self.assertEqual(data["game_state"]["max_hp"], 68)
+        # Feature texts resync on level-up for builder-made sheets.
+        self.assertIn("Giant's Power", data["features"])
+        self.assertIn("Elemental Cleaver", data["features"])
+        self.assertIn("Flight", data["racial_traits"])
+        self.assertIn("Magic Resistance", data["racial_traits"])
 
     def test_apply_asi_plus2(self):
         characters.adjust_experience(100, self.character_id, 23000)

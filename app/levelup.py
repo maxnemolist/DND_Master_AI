@@ -231,6 +231,68 @@ def parse_selection(text: str) -> dict[str, Any]:
     raise ValueError("Формат: /уровень выбрать +2 СИЛ | +1 СИЛ ТЕЛ | черта Крепкий")
 
 
+def _race_enum(race_raw: Any):
+    from app.vk_combat import _RACE_ALIASES
+
+    wanted = str(race_raw or "").strip().casefold()
+    for alias, candidate in _RACE_ALIASES.items():
+        if str(alias).casefold() == wanted:
+            return candidate
+    return None
+
+
+def _sync_feature_texts(data: dict[str, Any], level_now: int) -> None:
+    """Rebuild features/racial-trait texts for builder-made sheets.
+
+    Imported Dice20/PDF sheets keep their own texts; builder sheets get
+    catalog texts for their current level so level-ups actually show the
+    granted features on the sheet (previously frozen at level-1 content).
+    """
+    sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else None
+    if sheet is None or sheet.get("source") != "builder":
+        return
+    from engine.character import (
+        CLASS_FEATURES,
+        RACIAL_FEATURES,
+        SUBCLASS_FEATURES,
+        resolve_subclass_key,
+    )
+
+    def line(feature) -> str:
+        return f"{feature.name} — {feature.description}".strip(" —")
+
+    race = _race_enum(data.get("race"))
+    racial = list(RACIAL_FEATURES.get(race, [])) if race is not None else []
+    member = _class_enum(data.get("class"))
+    class_features: list = []
+    subclass_features: list = []
+    if member is not None:
+        class_features = [f for f in CLASS_FEATURES.get(member, []) if f.level_requirement <= level_now]
+        subclass_key = resolve_subclass_key(member, str(data.get("subclass") or ""))
+        if subclass_key:
+            subclass_features = [
+                f for f in SUBCLASS_FEATURES.get((member, subclass_key), [])
+                if f.level_requirement <= level_now
+            ]
+    all_class = class_features + subclass_features
+    data["racial_traits"] = "\n".join(line(f) for f in racial)
+    data["features"] = "\n".join(line(f) for f in all_class)
+    sheet["racial_traits"] = [line(f) for f in racial]
+    sheet["features"] = [line(f) for f in all_class]
+    sheet["feature_details"] = [
+        {
+            "id": f"{f.source.value}-{f.name.casefold().replace(' ', '-')}",
+            "name": f.name,
+            "level": int(getattr(f, "level_requirement", 1) or 1),
+            "source": str(getattr(f, "source_name", "") or ""),
+            "description": f.description,
+            "resource": None,
+            "activation": [],
+        }
+        for f in [*racial, *all_class]
+    ]
+
+
 def _sheet_armor_kind(
     data: dict[str, Any],
     old_scores: dict[str, int] | None = None,
@@ -321,6 +383,7 @@ def recompute_derived(
         data["level"] = str(level_now)
     data["proficiency_bonus"] = f"+{prof_new}"
 
+    _sync_feature_texts(data, level_now)
     sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else None
     if sheet is not None:
         scores = sheet.get("ability_scores") if isinstance(sheet.get("ability_scores"), dict) else {}
