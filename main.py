@@ -1345,6 +1345,7 @@ def handle_help_command(user_id, peer_id, text):
         "/мастер снимок [метка] — вручную сохранить снимок состояния кампании",
         "/персонаж — список персонажей",
         "/персонаж карточка — лист активного персонажа",
+        "/уровень — доступные улучшения характеристики; /уровень выбрать +2 СИЛ — применить (или черту)",
         "/персонаж создать — новый герой через конструктор в веб-панели (Dice20-шаги, каталог dnd.su)",
         "/персонаж состояние — ХП, золото и инвентарь",
         "/персонаж кз 15 — исправить класс защиты активного персонажа",
@@ -2827,6 +2828,30 @@ def handle_character_command(user_id, peer_id, text):
             send_message(peer_id, "Персонаж не найден или не принадлежит тебе.")
         return
 
+    if command == "уровень":
+        active = characters.get_active_character(user_id, peer_id=peer_id)
+        if not active:
+            send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
+            return
+        from app import levelup
+
+        levelup.init_levelup()
+        levelup.backfill_choices(user_id, int(active["id"]), peer_id=peer_id)
+        rest = " ".join(parts[2:]) if len(parts) > 2 else ""
+        if rest.casefold().startswith("выбрать"):
+            selection = rest[len("выбрать"):].strip()
+            if not selection:
+                send_message(peer_id, "Формат: /уровень выбрать +2 СИЛ | +1 СИЛ ТЕЛ | черта Крепкий")
+                return
+            ok, result = levelup.apply_choice(user_id, int(active["id"]), selection)
+            send_message(peer_id, result)
+            return
+        send_message(
+            peer_id,
+            levelup.format_pending(user_id, int(active["id"])),
+        )
+        return
+
     if command == "состояние":
         active = characters.get_active_character(user_id, peer_id=peer_id)
         if not active:
@@ -3252,6 +3277,12 @@ def main():
                 if lower.startswith("/персонаж") or lower.startswith("!персонаж"):
                     party.register_member(peer_id, user_id)
                     handle_character_command(user_id, peer_id, text)
+                    continue
+
+                if lower.startswith(("/уровень", "!уровень")):
+                    party.register_member(peer_id, user_id)
+                    rewritten = "/персонаж уровень" + text[len("/уровень"):]
+                    handle_character_command(user_id, peer_id, rewritten)
                     continue
 
                 if lower.startswith(("/кошелёк", "!кошелёк", "/кошелек", "!кошелек",

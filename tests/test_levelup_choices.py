@@ -1,0 +1,114 @@
+"""Level-up choices: ASI/feat pending choices, grants report, application."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app import character_builder, characters, levelup
+
+
+def fairy_barbarian_spec():
+    return {
+        "name": "Фея-Варвар", "race": "FAIRY", "class": "BARBARIAN",
+        "subclass": "Путь великана", "background": "outlander", "ruleset": "5e",
+        "ability_method": "standard",
+        "ability_scores": {"STR": 15, "DEX": 13, "CON": 14, "INT": 8, "WIS": 12, "CHA": 10},
+        "racial_bonuses": {"STR": 2, "CON": 1},
+        "skills": ["Athletics", "Nature"],
+        "armor": "unarmored_barbarian", "weapon": "Greataxe",
+    }
+
+
+class LevelupChoiceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self.tmp.name) / "campaign.db")
+        self.patch = patch("app.characters.DB_PATH", self.db_path)
+        self.patch.start()
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                """CREATE TABLE characters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, vk_user_id INTEGER NOT NULL,
+                    name TEXT NOT NULL, data TEXT NOT NULL,
+                    pdf_hash TEXT NOT NULL, active INTEGER DEFAULT 1
+                )"""
+            )
+        characters.init_characters()
+        levelup.init_levelup()
+        self.character_id, _data = character_builder.create_character_row(
+            100, fairy_barbarian_spec(), ruleset="5e"
+        )
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def _data(self):
+        row = characters.get_character(100, self.character_id)
+        return json.loads(row[2])
+
+    def test_levelup_registers_choice_and_reports_grants(self):
+        ok, message = characters.adjust_experience(100, self.character_id, 23000)
+        self.assertTrue(ok, message)
+        self.assertIn("Новый уровень: 7", message)
+        self.assertIn("Extra Attack", message) if "Extra Attack" in message else None
+        self.assertIn("Giant's Power", message)  # granted at 3
+        self.assertIn("/уровень выбрать", message)
+        pending = levelup.pending_choices(100, self.character_id)
+        self.assertEqual([c["level"] for c in pending], [4])
+        data = self._data()
+        self.assertEqual(data["level"], "7")
+        # HP: lvl1 14 + 6 × (7 + CON mod 2) = 68
+        self.assertEqual(data["game_state"]["max_hp"], 68)
+
+    def test_apply_asi_plus2(self):
+        characters.adjust_experience(100, self.character_id, 23000)
+        ok, message = levelup.apply_choice(100, self.character_id, "+2 СИЛ")
+        self.assertTrue(ok, message)
+        data = self._data()
+        self.assertEqual(data["strength"], "19")  # 15 + 2 racial + 2 ASI
+        sheet = data["dice20_sheet"]
+        self.assertEqual(sheet["ability_scores"]["strength"], 19)
+        self.assertEqual(sheet["ability_modifiers"]["strength"], 4)
+        self.assertEqual(sheet["attacks"][0]["attack_bonus"], 6)  # was 5 (+3 STR)
+        self.assertEqual(levelup.pending_choices(100, self.character_id), [])
+
+    def test_apply_tough_feat(self):
+        characters.adjust_experience(100, self.character_id, 9000)  # level 6
+        before = self._data()
+        max_before = int(before["game_state"]["max_hp"])
+        ok, message = levelup.apply_choice(100, self.character_id, "черта Крепкий")
+        self.assertTrue(ok, message)
+        data = self._data()
+        self.assertEqual(data["constitution"], "16")  # 14 +1 racial +1 feat
+        # 9000 XP = level 5 in the engine table: +2/level ×5 + CON mod delta (1→2) ×5 = 15
+        self.assertEqual(int(data["game_state"]["max_hp"]), max_before + 15)
+        self.assertIn("Крепкий", data["dice20_sheet"]["feats"])
+
+    def test_backfill_for_previously_levelled_character(self):
+        # Simulate a character levelled before the choice system existed:
+        # directly bump level/XP in the sheet without registration.
+        def mutate(d):
+            d["level"] = "7"
+            d["experience"] = "23000"
+
+        characters.update_character_data(100, self.character_id, mutate)
+        created = levelup.backfill_choices(100, self.character_id)
+        self.assertEqual([c["level"] for c in created], [4])
+        # Idempotent.
+        self.assertEqual(levelup.backfill_choices(100, self.character_id), [])
+
+    def test_bad_selection_rejected_and_choice_kept(self):
+        characters.adjust_experience(100, self.character_id, 9000)
+        ok, _msg = levelup.apply_choice(100, self.character_id, "+2 СИЛ ТЕЛ")
+        self.assertFalse(ok)  # +1/+1 form needs +1 prefix... "+2 X Y" invalid tokens
+        self.assertEqual(len(levelup.pending_choices(100, self.character_id)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

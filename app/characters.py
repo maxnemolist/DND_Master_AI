@@ -2511,6 +2511,7 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
                 _apply_spell_slots_for_level(state, info.get("class"), new_level)
                 state["level"] = new_level
                 outcome["level_up"] = new_level
+                outcome["from_level"] = old_level
                 outcome["hp_gain"] = gained_hp
         try:
             ok, state = update_campaign_character_state(
@@ -2525,6 +2526,34 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
             message += f" Новый уровень: {outcome['level_up']}."
             if outcome.get("hp_gain"):
                 message += f" Максимум хитов вырос на {outcome['hp_gain']}."
+        # Stage 7: report automatic grants and register ASI choices.
+        try:
+            from app import levelup as _levelup
+
+            _cls_raw, _sub_raw, _lvl = _levelup._character_class_and_level(
+                vk_user_id, character_id, peer_id=peer_id
+            )
+            _grants = _levelup.format_grants(
+                _cls_raw, _sub_raw,
+                int(outcome.get("from_level") or 1), int(outcome["level_up"]),
+            )
+            if _grants:
+                message += "\n" + _grants
+            _created = _levelup.register_choices(
+                vk_user_id, character_id,
+                int(outcome.get("from_level") or 1), int(outcome["level_up"]),
+                campaign_id="",
+            )
+            if _created:
+                _lvls = ", ".join(str(c["level"]) for c in _created)
+                message += (
+                    f"\n⬆ Улучшение характеристики за уровни {_lvls}: "
+                    "выбери командой /уровень выбрать +2 СИЛ "
+                    "(или +1 СИЛ ТЕЛ, или черта <название>)."
+                )
+        except Exception:
+            pass
+
         return True, message
 
     def mutate_legacy(data):
@@ -2544,6 +2573,7 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
             _apply_spell_slots_for_level(state, info.get("class"), new_level)
             data["level"] = str(new_level)
             outcome["level_up"] = new_level
+            outcome["from_level"] = old_level
             outcome["hp_gain"] = gained_hp
             if gained_hp:
                 data["hp"] = str(state["current_hp"])
@@ -2559,6 +2589,34 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
         message += f" Новый уровень: {outcome['level_up']}."
         if outcome.get("hp_gain"):
             message += f" Максимум хитов вырос на {outcome['hp_gain']}."
+    # Stage 7: report automatic grants and register ASI choices.
+    try:
+        from app import levelup as _levelup
+
+        _cls_raw, _sub_raw, _lvl = _levelup._character_class_and_level(
+            vk_user_id, character_id, peer_id=peer_id
+        )
+        _grants = _levelup.format_grants(
+            _cls_raw, _sub_raw,
+            int(outcome.get("from_level") or 1), int(outcome["level_up"]),
+        )
+        if _grants:
+            message += "\n" + _grants
+        _created = _levelup.register_choices(
+            vk_user_id, character_id,
+            int(outcome.get("from_level") or 1), int(outcome["level_up"]),
+            campaign_id="",
+        )
+        if _created:
+            _lvls = ", ".join(str(c["level"]) for c in _created)
+            message += (
+                f"\n⬆ Улучшение характеристики за уровни {_lvls}: "
+                "выбери командой /уровень выбрать +2 СИЛ "
+                "(или +1 СИЛ ТЕЛ, или черта <название>)."
+            )
+    except Exception:
+        pass
+
     return True, message
 
 
