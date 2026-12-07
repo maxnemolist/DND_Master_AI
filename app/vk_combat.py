@@ -27,7 +27,8 @@ from engine.character import (
     RACIAL_SPEED,
     RACIAL_FEATURES,
 )
-from engine.character.classes import CLASS_HIT_DIE, CLASS_SAVING_THROWS
+from engine.character.classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING_THROWS
+from engine.character.features import has_feature
 from engine.combat import (
     CombatEndReason,
     CombatSide,
@@ -51,6 +52,12 @@ from engine.combat import (
     record_combat_event,
     resolve_attack,
     resolve_attack_with_rolls,
+    activate_rage,
+    class_resource_remaining,
+    rage_damage_bonus,
+    sneak_attack_applies,
+    sneak_attack_dice,
+    use_second_wind,
     start_combat as engine_start_combat,
 )
 from bot.combat_entry import enter_combat
@@ -649,7 +656,13 @@ def _build_player_character(member: dict[str, Any]) -> tuple[Character, Any, Any
         hp=current_hp,
         max_hp=max_hp,
         temporary_hp=temporary_hp,
-        features=[feature.model_copy(deep=True) for feature in RACIAL_FEATURES[race]],
+        features=[
+            feature.model_copy(deep=True)
+            for feature in (
+                list(RACIAL_FEATURES.get(race, []))
+                + [f for f in CLASS_FEATURES.get(char_class, []) if f.level_requirement <= level]
+            )
+        ],
         ac=ac,
         speed=RACIAL_SPEED[race],
         proficiency_bonus=compute_proficiency_bonus(level),
@@ -1175,11 +1188,14 @@ def _sync_player_hp(peer_id: int, session) -> None:
             temporary=combatant.character.temporary_hp,
             spell_state=spellcaster,
             character=combatant.character,
+            resources=dict(getattr(combatant, "class_resources_used", {}) or {}),
         ) -> None:
             game_state["current_hp"] = max(0, min(int(current), int(maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["temporary_hp"] = max(0, int(temporary))
             game_state.pop("temp_hp", None)
+            if resources:
+                game_state["class_resources"] = resources
             game_state["experience"] = max(0, int(getattr(character, "xp", 0) or 0))
             game_state["level"] = int(getattr(character, "level", 1) or 1)
             if spell_state is not None:
@@ -1384,6 +1400,8 @@ def cast_combat_spell(
     _require_action_capable(caster)
     if caster.spellcaster is None:
         raise ValueError(f"{caster.name} не является заклинателем.")
+    if getattr(caster, "raging", False):
+        raise ValueError("В ярости нельзя накладывать заклинания.")
     pending = _get_pending(peer_id)
     if pending is not None and not _pending_matches(peer_id, pending, session, state):
         pending = None
@@ -1683,6 +1701,12 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
         )
 
     damage_expr = attack_damage_dice(weapon, result.critical)
+    sneak_expr = None
+    if sneak_attack_applies(
+        state, attacker, defender, weapon,
+        location=getattr(session, "current_location", None),
+    ):
+        sneak_expr = sneak_attack_dice(attacker.character, result.critical)
     _set_pending(
         peer_id, user_id, "damage",
         {
@@ -1691,14 +1715,17 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
             "critical": result.critical,
             "attack_total": result.attack_total,
             "damage_expr": damage_expr,
+            "sneak_damage_expr": sneak_expr,
+            "include_sneak_attack": sneak_expr is not None,
         },
         campaign_id=str(session.campaign.id),
         combat_id=str(state.combat_id),
     )
+    sneak_hint = f" + Sneak Attack {sneak_expr}" if sneak_expr else ""
     return (
         f"🎯 Попадание по {defender.name}! "
         f"Бросок атаки: {result.attack_total} против КЗ {result.ac}.\n"
-        f"Теперь брось урон {damage_expr} и отправь только сумму костей: /бросок урон 6\n"
+        f"Теперь брось урон {damage_expr}{sneak_hint} и отправь только сумму костей: /бросок урон 6\n"
         "Модификатор характеристики добавляет бот — прибавлять его к сумме не нужно."
     )
 
@@ -1814,7 +1841,8 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
             f"(допустимо {minimum}–{maximum})."
         )
     effective_damage = calculate_effective_damage(
-        target.character, int(total), spell.damage_type, target.stat_block
+        target.character, int(total), spell.damage_type, target.stat_block,
+        raging=target.raging,
     )
     apply_damage(
         target,
@@ -1883,10 +1911,29 @@ def _validate_physical_damage_total(total: int, damage_expr: str) -> None:
         )
 
 
+def _validate_combined_damage_total(total: int, expressions: list[str]) -> None:
+    """Validate a combined physical roll (weapon dice + Sneak Attack dice)."""
+    minimum = maximum = 0
+    for expression in expressions:
+        count, sides, modifier = parse_dice(expression)
+        minimum += count + modifier
+        maximum += count * sides + modifier
+    if not minimum <= int(total) <= maximum:
+        joined = "+".join(expressions)
+        raise ValueError(
+            f"Результат {total} невозможен для {joined} "
+            f"(допустимо {minimum}–{maximum}).\n"
+            "Отправь только сумму костей по этому выражению — модификатор "
+            "характеристики бот прибавит сам, повторно его прибавлять не нужно."
+        )
+
+
 def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     pending = _get_pending(peer_id)
     if pending and pending[0] == int(user_id) and pending[1] == "spell_damage":
         return process_spell_damage_roll(peer_id, user_id, total)
+    if pending and pending[0] == int(user_id) and pending[1] == "second_wind_roll":
+        return process_second_wind_roll(peer_id, user_id, total)
     if not pending or pending[0] != int(user_id) or pending[1] != "damage":
         raise ValueError("Нет ожидающего броска урона для этого игрока.")
     service, session, state = _combat_state(peer_id)
@@ -1909,7 +1956,13 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     if defender is None or weapon is None:
         _clear_pending(peer_id)
         raise ValueError("Цель или оружие больше недоступны. Начни атаку заново.")
-    _validate_physical_damage_total(int(total), str(payload.get("damage_expr") or ""))
+    if payload.get("sneak_damage_expr"):
+        _validate_combined_damage_total(
+            int(total),
+            [str(payload.get("damage_expr") or ""), str(payload["sneak_damage_expr"])],
+        )
+    else:
+        _validate_physical_damage_total(int(total), str(payload.get("damage_expr") or ""))
     result = resolve_attack_with_rolls(
         attacker,
         defender,
@@ -1918,11 +1971,17 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         damage_roll_total=int(total),
         state=state,
         location=getattr(session, "current_location", None),
+        include_sneak_attack=bool(payload.get("include_sneak_attack")),
     )
     consume_action(attacker)
+    notes = ""
+    if result.sneak_attack_applied:
+        notes += " (Sneak Attack)"
+    if result.rage_damage:
+        notes += f" (+{result.rage_damage} ярость)"
     record_combat_event(
         state,
-        f"{attacker.name} нанёс {defender.name} {result.damage} {_damage_type_ru(result.damage_type)} урона.",
+        f"{attacker.name} нанёс {defender.name} {result.damage} {_damage_type_ru(result.damage_type)} урона{notes}.",
     )
     _clear_pending(peer_id)
     return _finish_player_turn(
@@ -1930,7 +1989,95 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         service,
         session,
         f"⚔️ {attacker.name} наносит {defender.name} {result.damage} "
-        f"{_damage_type_ru(result.damage_type)} урона. Осталось ХП: {defender.character.hp}/{defender.character.max_hp}.",
+        f"{_damage_type_ru(result.damage_type)} урона{notes}. Осталось ХП: {defender.character.hp}/{defender.character.max_hp}.",
+    )
+
+
+def _require_no_own_pending(peer_id: int, user_id: int, session=None, state=None) -> None:
+    pending = _get_pending(peer_id)
+    if pending is not None and pending[0] == int(user_id):
+        if (
+            session is not None
+            and state is not None
+            and not _pending_matches(peer_id, pending, session, state)
+        ):
+            _clear_pending(peer_id)
+            return
+        raise ValueError(
+            "Сначала заверши ожидаемый бросок (/бросок атака или /бросок урон), "
+            "затем используй умение."
+        )
+
+
+def rage_turn(peer_id: int, user_id: int) -> str:
+    """Bonus action: enter Rage. Does not end the turn."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if actor.raging:
+        raise ValueError("Ты уже в ярости.")
+    if not has_feature(actor.character, "Rage"):
+        raise ValueError("Ярость доступна только варварам.")
+    if class_resource_remaining(actor, "rage") <= 0:
+        raise ValueError("Ярость уже использована в этом бою (восстановится после длинного отдыха).")
+    activate_rage(actor)
+    record_combat_event(state, f"{actor.name} впадает в ярость.")
+    _persist(service, session, peer_id)
+    return (
+        f"😡 {actor.name} впадает в ярость! "
+        f"Атаки оружием наносят +{rage_damage_bonus(actor.character)} урона, "
+        "урон дробящим/колющим/режущим делится пополам. "
+        "Заклинания в ярости недоступны. Теперь можно атаковать: /бой атака ИМЯ."
+    )
+
+
+def second_wind(peer_id: int, user_id: int) -> str:
+    """Bonus action preparation: ask for a physical 1d10 roll."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if not has_feature(actor.character, "Second Wind"):
+        raise ValueError("Второе дыхание доступно только бойцам.")
+    if class_resource_remaining(actor, "second_wind") <= 0:
+        raise ValueError("Второе дыхание уже использовано в этом бою (восстановится после длинного отдыха).")
+    if actor.action_budget.bonus_action_used:
+        raise ValueError("Бонусное действие уже потрачено в этом ходу.")
+    _require_no_own_pending(peer_id, user_id, session, state)
+    _set_pending(
+        peer_id, user_id, "second_wind_roll",
+        {"attacker": actor.name},
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
+    )
+    return (
+        f"💚 {actor.name} собирается со силами. Брось 1d10 и отправь сумму: "
+        "/бросок урон 7 (бонус уровня добавит бот)."
+    )
+
+
+def process_second_wind_roll(peer_id: int, user_id: int, total: int) -> str:
+    pending = _get_pending(peer_id)
+    if not pending or pending[0] != int(user_id) or pending[1] != "second_wind_roll":
+        raise ValueError("Нет ожидающего броска Второго дыхания для этого игрока.")
+    service, session, state = _combat_state(peer_id)
+    if not _pending_matches(peer_id, pending, session, state):
+        raise ValueError("Ожидающий бросок относится к другой кампании или бою. Начни действие заново.")
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if actor.name != pending[2].get("attacker"):
+        raise ValueError("Активный участник боя изменился. Начни действие заново.")
+    _validate_physical_damage_total(int(total), "1d10")
+    healing = use_second_wind(actor, int(total))
+    record_combat_event(
+        state,
+        f"{actor.name} использует Второе дыхание и восстанавливает {healing} ХП.",
+    )
+    _clear_pending(peer_id)
+    _persist(service, session, peer_id)
+    return (
+        f"💚 {actor.name} восстанавливает {healing} ХП "
+        f"(осталось {actor.character.hp}/{actor.character.max_hp}). "
+        "Ход не завершён — можно атаковать: /бой атака ИМЯ."
     )
 
 

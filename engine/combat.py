@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field, PrivateAttr
 
 from engine.character import Ability, Character, compute_modifier
-from engine.character.features import get_damage_defense
+from engine.character.features import get_damage_defense, get_feature_effects, has_feature
 from engine.combat_trigger import CombatTrigger, InitiativeSide
 from engine.conditions import (
     CONDITIONS_GRANTING_ADVANTAGE_AGAINST,
@@ -117,6 +117,8 @@ class ActionBudget(BaseModel):
     for the remainder of this turn."""
     weapon_swapped_this_turn: bool = False
     """Set by EQUIP free action (once per turn). Prevents a second swap."""
+    sneak_attack_used: bool = False
+    """Sneak Attack is once per turn; reset at the rogue's turn start."""
 
     def reset_for_new_turn(self, base_speed_feet: int) -> None:
         """Refill Move/Action/Bonus pools. Reaction persists across turns."""
@@ -125,6 +127,7 @@ class ActionBudget(BaseModel):
         self.bonus_action_used = False
         self.disengaged_this_turn = False
         self.weapon_swapped_this_turn = False
+        self.sneak_attack_used = False
 
 
 class PhaseTransitionEvent(BaseModel):
@@ -178,6 +181,17 @@ class Combatant(BaseModel):
     by task 53."""
     phase_save_bonus: int = Field(default=0, ge=0)
     """Cumulative saving-throw bonus from phase transitions (task 54)."""
+    class_resources_used: dict[str, int] = Field(default_factory=dict)
+    """Limited-use class features spent this combat, keyed by feature key
+    (``"rage"``, ``"second_wind"``). Limits are proficiency bonus per long
+    rest (2024); a new encounter starts fresh, mirroring a rested character."""
+    raging: bool = False
+    """Barbarian Rage active (bonus damage + physical resistance)."""
+    rage_attacked_this_turn: bool = False
+    """Set when a raging combatant lands a weapon attack this turn."""
+    rage_damaged_this_turn: bool = False
+    """Set when a raging combatant takes damage since their last turn.
+    Either flag keeps Rage alive at the end of their next turn."""
 
 
 class DeathSaveResult(BaseModel):
@@ -252,6 +266,13 @@ class AttackResult(BaseModel):
     damage: int
     damage_type: DamageType
     defender_hp_remaining: int
+    sneak_attack_applied: bool = False
+    """True when Sneak Attack extra dice were included in this hit."""
+    sneak_attack_damage: int = 0
+    """Extra dice contribution in the auto-rolled path (0 in the physical
+    path, where weapon and sneak dice arrive as one combined total)."""
+    rage_damage: int = 0
+    """Flat Rage bonus damage included in this hit (0 when not raging)."""
 
 
 class SpellCastResult(BaseModel):
@@ -442,6 +463,19 @@ def advance_turn(state: CombatState) -> CombatState:
     current = state.combatants[state.current_turn_index]
     tick_durations(current.conditions)
     consume_surprise_if_present(current.conditions)
+    # Rage maintenance: it ends at the end of the barbarian's turn if they
+    # neither attacked a hostile creature nor took damage since last turn.
+    if (
+        current.raging
+        and not current.rage_attacked_this_turn
+        and not current.rage_damaged_this_turn
+    ):
+        end_rage(current)
+        record_combat_event(state, f"{current.name}'s rage ends.")
+    # Flags measure "since your last turn": reset now (at turn end) so damage
+    # taken during the intervening enemy turns counts toward the next check.
+    current.rage_attacked_this_turn = False
+    current.rage_damaged_this_turn = False
 
     # 1b. Off-turn legendary actions (task 53). After a PC's turn, every
     #     living boss NPC gets a chance to spend its legendary points.
@@ -817,6 +851,211 @@ def _consume_helped(attacker: "Combatant", defender: "Combatant") -> None:
         remove_condition(defender.conditions, ConditionType.HELPED)
 
 
+# ---------------------------------------------------------------------------
+# Class resources: Sneak Attack, Rage, Second Wind (2024 rules)
+# ---------------------------------------------------------------------------
+
+PHYSICAL_DAMAGE_TYPES = frozenset({"bludgeoning", "piercing", "slashing"})
+"""Damage types Rage grants resistance to (normalized, casefolded)."""
+
+
+def _feature_effect(character: Character, effect_type: str):
+    effects = get_feature_effects(character, effect_type)
+    return effects[0] if effects else None
+
+
+def sneak_attack_dice(character: Character, critical: bool = False) -> str:
+    """Sneak Attack dice by rogue level: 1d6 per two levels, rounded up
+    (2024 table), doubled on a critical hit like other damage dice."""
+    count = min(10, (int(character.level) + 1) // 2)
+    if critical:
+        count *= 2
+    return f"{count}d6"
+
+
+def _effective_advantage_disadvantage(
+    attacker: "Combatant",
+    defender: "Combatant",
+    weapon: Weapon,
+    advantage: bool,
+    disadvantage: bool,
+    location=None,
+) -> tuple[bool, bool]:
+    """Final advantage/disadvantage after conditions, prone and zones,
+    with cancellation applied (mirrors the resolve_attack pipeline)."""
+    if has_disadvantage_on_attacks(attacker.conditions):
+        disadvantage = True
+    if grants_advantage_to_attackers(defender.conditions):
+        advantage = True
+    if imposes_disadvantage_on_attackers(defender.conditions):
+        disadvantage = True
+    advantage, disadvantage = apply_prone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=_is_ranged(weapon),
+        caller_advantage=advantage,
+    )
+    advantage, disadvantage = apply_zone_attack_rules(
+        attacker,
+        defender,
+        advantage=advantage,
+        disadvantage=disadvantage,
+        ranged=_is_ranged(weapon),
+        location=location,
+    )
+    if advantage and disadvantage:
+        return False, False
+    return advantage, disadvantage
+
+
+def _has_engaged_ally(
+    state: "CombatState | None", attacker: "Combatant", defender: "Combatant"
+) -> bool:
+    """An ally (not incapacitated) within melee range of the defender."""
+    if state is None:
+        return False
+    for other in state.combatants:
+        if other is attacker or other is defender:
+            continue
+        if other.side != attacker.side or not other.is_alive:
+            continue
+        if other.character.hp <= 0 or is_incapacitated(other.conditions):
+            continue
+        if _in_melee_range(other, defender):
+            return True
+    return False
+
+
+def _sneak_eligible(
+    state: "CombatState | None",
+    attacker: "Combatant",
+    defender: "Combatant",
+    weapon: Weapon,
+    effective_advantage: bool,
+    effective_disadvantage: bool,
+) -> bool:
+    if not has_feature(attacker.character, "Sneak Attack"):
+        return False
+    if attacker.action_budget.sneak_attack_used:
+        return False
+    if not (_is_finesse(weapon) or _is_ranged(weapon)):
+        return False
+    if effective_disadvantage:
+        return False
+    return effective_advantage or _has_engaged_ally(state, attacker, defender)
+
+
+def sneak_attack_applies(
+    state: "CombatState | None",
+    attacker: "Combatant",
+    defender: "Combatant",
+    weapon: Weapon,
+    *,
+    advantage: bool = False,
+    disadvantage: bool = False,
+    location=None,
+) -> bool:
+    """Whether a hit with this weapon would trigger Sneak Attack.
+
+    Computes the effective advantage/disadvantage from the raw inputs, so
+    callers that have not rolled yet (VK adapter) can ask up front.
+    """
+    eff_advantage, eff_disadvantage = _effective_advantage_disadvantage(
+        attacker, defender, weapon, advantage, disadvantage, location=location
+    )
+    return _sneak_eligible(
+        state, attacker, defender, weapon, eff_advantage, eff_disadvantage
+    )
+
+
+def rage_damage_bonus(character: Character) -> int:
+    """Rage damage bonus by barbarian level (2024): +2, +3 at 9th, +4 at 16th."""
+    level = int(character.level)
+    if level >= 16:
+        return 4
+    if level >= 9:
+        return 3
+    return 2
+
+
+def class_resource_max(character: Character, key: str) -> int:
+    """Uses per long rest (2024) for a limited class feature; 0 if absent."""
+    if key == "rage" and has_feature(character, "Rage"):
+        return int(character.proficiency_bonus)
+    if key == "second_wind" and has_feature(character, "Second Wind"):
+        return int(character.proficiency_bonus)
+    return 0
+
+
+def class_resource_remaining(combatant: "Combatant", key: str) -> int:
+    maximum = class_resource_max(combatant.character, key)
+    if maximum <= 0:
+        return 0
+    return max(0, maximum - int(combatant.class_resources_used.get(key, 0)))
+
+
+def _spend_class_resource(combatant: "Combatant", key: str) -> None:
+    if class_resource_remaining(combatant, key) <= 0:
+        raise ValueError(f"{combatant.name} has no {key} uses remaining")
+    combatant.class_resources_used[key] = (
+        int(combatant.class_resources_used.get(key, 0)) + 1
+    )
+
+
+def activate_rage(combatant: "Combatant") -> None:
+    """Enter Rage (bonus action). Ends concentration; casting is blocked
+    while raging (enforced in :func:`resolve_spell`)."""
+    if combatant.raging:
+        raise ValueError(f"{combatant.name} is already raging")
+    if not has_feature(combatant.character, "Rage"):
+        raise ValueError(f"{combatant.name} cannot rage")
+    if class_resource_remaining(combatant, "rage") <= 0:
+        raise ValueError(f"{combatant.name} has no Rage uses remaining")
+    consume_bonus_action(combatant)
+    _spend_class_resource(combatant, "rage")
+    drop_concentration(combatant, None)
+    combatant.raging = True
+    combatant.rage_attacked_this_turn = False
+    combatant.rage_damaged_this_turn = False
+
+
+def end_rage(combatant: "Combatant") -> bool:
+    """End Rage voluntarily (or on incapacitation). Returns True if it was on."""
+    if not combatant.raging:
+        return False
+    combatant.raging = False
+    combatant.rage_attacked_this_turn = False
+    combatant.rage_damaged_this_turn = False
+    return True
+
+
+def use_second_wind(combatant: "Combatant", heal_roll_total: int | None = None) -> int:
+    """Second Wind (bonus action): regain 1d10 + fighter level HP.
+
+    ``heal_roll_total`` is the physical d10 result supplied by the player
+    in the VK flow; ``None`` rolls in-engine. Returns actual HP restored.
+    """
+    if not has_feature(combatant.character, "Second Wind"):
+        raise ValueError(f"{combatant.name} has no Second Wind")
+    if combatant.character.hp <= 0 or is_incapacitated(combatant.conditions):
+        raise ValueError(f"{combatant.name} cannot act while incapacitated")
+    if class_resource_remaining(combatant, "second_wind") <= 0:
+        raise ValueError(f"{combatant.name} has no Second Wind uses remaining")
+    if heal_roll_total is not None and not 1 <= int(heal_roll_total) <= 10:
+        raise ValueError("Second Wind healing is a single d10 (1-10).")
+    consume_bonus_action(combatant)
+    _spend_class_resource(combatant, "second_wind")
+    rolled = int(heal_roll_total) if heal_roll_total is not None else roll("1d10").total
+    amount = min(
+        combatant.character.max_hp - combatant.character.hp,
+        rolled + int(combatant.character.level),
+    )
+    combatant.character.hp += amount
+    return amount
+
+
 def resolve_attack(
     attacker: Combatant,
     defender: Combatant,
@@ -911,16 +1150,31 @@ def resolve_attack(
 
     # Damage
     damage = 0
+    sneak_damage = 0
+    sneak_applied = False
+    rage_damage = 0
     if hit:
         damage_dice = weapon.damage_dice
         if critical:
             damage_dice = _double_dice(damage_dice)
         damage_roll = roll(damage_dice)
         damage = max(0, damage_roll.total + compute_damage_modifier(attacker, weapon))
+        if _sneak_eligible(state, attacker, defender, weapon, advantage, disadvantage):
+            sneak_applied = True
+            attacker.action_budget.sneak_attack_used = True
+            sneak_damage = roll(sneak_attack_dice(attacker.character, critical)).total
+            damage += sneak_damage
+        if attacker.raging and not _is_ranged(weapon):
+            rage_damage = rage_damage_bonus(attacker.character)
+            damage += rage_damage
+            attacker.rage_attacked_this_turn = True
 
     # Apply damage
     if damage > 0:
-        damage = calculate_effective_damage(defender.character, damage, weapon.damage_type, defender.stat_block)
+        damage = calculate_effective_damage(
+            defender.character, damage, weapon.damage_type, defender.stat_block,
+            raging=defender.raging,
+        )
         apply_damage(defender, damage, state=state, critical=critical)
 
     return AttackResult(
@@ -936,6 +1190,9 @@ def resolve_attack(
         damage=damage,
         damage_type=weapon.damage_type,
         defender_hp_remaining=defender.character.hp,
+        sneak_attack_applied=sneak_applied,
+        sneak_attack_damage=sneak_damage,
+        rage_damage=rage_damage,
     )
 
 
@@ -994,6 +1251,7 @@ def resolve_attack_with_rolls(
     disadvantage: bool = False,
     state: CombatState | None = None,
     location=None,
+    include_sneak_attack: bool = False,
 ) -> AttackResult:
     """Resolve a weapon attack from physical dice results supplied by a player.
 
@@ -1001,6 +1259,11 @@ def resolve_attack_with_rolls(
     can ask for physical damage dice after a hit. Otherwise damage_roll_total
     is the raw result of the weapon dice, including any modifier in its dice
     expression but excluding the attacker's ability modifier.
+
+    ``include_sneak_attack`` means the supplied total combines weapon dice
+    and Sneak Attack dice (the VK flow asks for one combined physical roll);
+    eligibility is re-checked here and Sneak Attack is spent only when the
+    damage actually lands.
     """
     if any(not isinstance(value, int) or value < 1 or value > 20 for value in attack_rolls):
         raise ValueError("Attack d20 results must be between 1 and 20.")
@@ -1075,23 +1338,46 @@ def resolve_attack_with_rolls(
         outcome = RollOutcome.CRITICAL_SUCCESS
 
     damage = 0
+    sneak_applied = False
+    rage_damage = 0
+    if hit and attacker.raging and not _is_ranged(weapon):
+        attacker.rage_attacked_this_turn = True
     if hit and damage_roll_total is not None:
         damage_expr = attack_damage_dice(weapon, critical)
         count, sides, modifier = parse_dice(damage_expr)
         minimum = count + modifier
         maximum = count * sides + modifier
+        display_expr = damage_expr
+        if include_sneak_attack:
+            if not _sneak_eligible(
+                state, attacker, defender, weapon, advantage, disadvantage
+            ):
+                raise ValueError("Sneak Attack is not available for this attack.")
+            sneak_applied = True
+            sneak_expr = sneak_attack_dice(attacker.character, critical)
+            s_count, s_sides, s_modifier = parse_dice(sneak_expr)
+            minimum += s_count + s_modifier
+            maximum += s_count * s_sides + s_modifier
+            display_expr = f"{damage_expr}+{sneak_expr}"
         if damage_roll_total < minimum or damage_roll_total > maximum:
             raise ValueError(
                 f"Damage total must be between {minimum} and {maximum} "
-                f"for {damage_expr}."
+                f"for {display_expr}."
             )
+        if sneak_applied:
+            attacker.action_budget.sneak_attack_used = True
+        if attacker.raging and not _is_ranged(weapon):
+            rage_damage = rage_damage_bonus(attacker.character)
         damage = max(
             0,
-            damage_roll_total + compute_damage_modifier(attacker, weapon),
+            damage_roll_total
+            + compute_damage_modifier(attacker, weapon)
+            + rage_damage,
         )
         if damage > 0:
             damage = calculate_effective_damage(
-                defender.character, damage, weapon.damage_type, defender.stat_block
+                defender.character, damage, weapon.damage_type, defender.stat_block,
+                raging=defender.raging,
             )
             apply_damage(defender, damage, state=state, critical=critical)
 
@@ -1108,6 +1394,8 @@ def resolve_attack_with_rolls(
         damage=damage,
         damage_type=weapon.damage_type,
         defender_hp_remaining=defender.character.hp,
+        sneak_attack_applied=sneak_applied,
+        rage_damage=rage_damage,
     )
 
 
@@ -1132,6 +1420,8 @@ def resolve_spell(
     """
     if caster.spellcaster is None:
         raise ValueError(f"{caster.name} is not a spellcaster")
+    if caster.raging:
+        raise ValueError(f"{caster.name} cannot cast spells while raging")
 
     # A new concentration spell ends the previous spell and all of its
     # linked conditions across the encounter before the new spell is applied.
@@ -1222,7 +1512,8 @@ def resolve_spell(
 
     if target is not None and damage > 0:
         damage = calculate_effective_damage(
-            target.character, damage, spell.damage_type, target.stat_block
+            target.character, damage, spell.damage_type, target.stat_block,
+            raging=target.raging,
         )
         apply_damage(target, damage, state)
 
@@ -1360,12 +1651,20 @@ def calculate_effective_damage(
     damage: int,
     damage_type: DamageType | str | None = None,
     stat_block: NPCStatBlock | None = None,
+    *,
+    raging: bool = False,
 ) -> int:
-    """Apply immunity, resistance and vulnerability to a raw damage amount."""
+    """Apply immunity, resistance and vulnerability to a raw damage amount.
+
+    ``raging`` adds the Barbarian Rage resistance to bludgeoning, piercing
+    and slashing damage (without stacking with an existing resistance).
+    """
     if damage <= 0 or damage_type is None:
         return max(0, damage)
     normalized_type = str(getattr(damage_type, "value", damage_type)).casefold()
     immune, resistant, vulnerable = get_damage_defense(character, normalized_type)
+    if raging and normalized_type in PHYSICAL_DAMAGE_TYPES:
+        resistant = True
     if stat_block is not None:
         immune = immune or normalized_type in {
             str(value.value).casefold() for value in stat_block.damage_immunities
@@ -1414,7 +1713,8 @@ def apply_damage(
         return combatant
 
     damage = calculate_effective_damage(
-        combatant.character, damage, damage_type, combatant.stat_block
+        combatant.character, damage, damage_type, combatant.stat_block,
+        raging=combatant.raging,
     )
     if damage <= 0:
         return combatant
@@ -1493,6 +1793,7 @@ def apply_damage(
             )
 
     if combatant.character.hp == 0 and combatant.is_alive:
+        end_rage(combatant)
         if combatant.side == CombatSide.PLAYER:
             apply_condition(
                 combatant.conditions,
@@ -1524,6 +1825,8 @@ def _on_damage_taken(
     """
     if damage <= 0:
         return
+    if combatant.raging:
+        combatant.rage_damaged_this_turn = True
     # Incapacitation or dropping to 0 HP ends concentration immediately;
     # no Constitution save can preserve it.
     if combatant.character.hp <= 0 or is_incapacitated(combatant.conditions):
@@ -1745,7 +2048,7 @@ def resolve_npc_attack(
         damage = max(0, damage_roll.total)
 
     if damage > 0:
-        damage = calculate_effective_damage(defender.character, damage, npc_attack.damage_type, defender.stat_block)
+        damage = calculate_effective_damage(defender.character, damage, npc_attack.damage_type, defender.stat_block, raging=defender.raging)
         apply_damage(defender, damage, state=state, critical=critical)
 
     return AttackResult(

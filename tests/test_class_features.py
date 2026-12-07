@@ -1,0 +1,425 @@
+"""Class-resource automation: Sneak Attack, Rage, Second Wind (2024).
+
+Engine-level rules plus the VK adapter surface (builder features,
+/бой ярость, /бой дыхание physical-roll flow).
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app import vk_combat
+from engine.character import (
+    Ability,
+    AbilityScores,
+    Character,
+    CharacterClass,
+    Race,
+    Size,
+)
+from engine.character.classes import CLASS_FEATURES, CLASS_HIT_DIE, CLASS_SAVING_THROWS
+from engine.combat import (
+    CombatSide,
+    CombatState,
+    Combatant,
+    activate_rage,
+    advance_turn,
+    apply_damage,
+    end_rage,
+    resolve_attack_with_rolls,
+    resolve_spell,
+    sneak_attack_applies,
+    sneak_attack_dice,
+    start_combat,
+    use_second_wind,
+)
+from engine.inventory import (
+    DamageType,
+    EquipmentSlot,
+    Weapon,
+    WeaponCategory,
+    WeaponProperty,
+    add_item,
+    create_inventory,
+    default_weapon_for_class,
+    equip_item,
+)
+from engine.spells import SPELL_CATALOG, SpellcasterState
+
+
+def make_combatant(name, char_class=CharacterClass.FIGHTER, level=1, hp=20):
+    pb = 2 if level <= 4 else 3 if level <= 8 else 4
+    character = Character(
+        name=name,
+        race=Race.HUMAN,
+        char_class=char_class,
+        level=level,
+        ability_scores=AbilityScores(STR=16, DEX=14, CON=14, INT=10, WIS=10, CHA=10),
+        hp=hp,
+        max_hp=max(hp, 20),
+        ac=13,
+        speed=30,
+        proficiency_bonus=pb,
+        saving_throw_proficiencies=(Ability.STR, Ability.CON),
+        hit_die=CLASS_HIT_DIE[char_class],
+        size=Size.MEDIUM,
+        features=[
+            f.model_copy(deep=True)
+            for f in CLASS_FEATURES.get(char_class, [])
+            if f.level_requirement <= level
+        ],
+    )
+    inventory = create_inventory()
+    weapon = default_weapon_for_class(char_class)
+    add_item(inventory, weapon)
+    equip_item(inventory, weapon.name, EquipmentSlot.MAIN_HAND)
+    return (
+        Combatant(
+            name=name, side=CombatSide.PLAYER, character=character, inventory=inventory
+        ),
+        weapon,
+    )
+
+
+def finesse_dagger():
+    return Weapon(
+        name="Dagger",
+        damage_dice="1d4",
+        damage_type=DamageType.PIERCING,
+        weapon_category=WeaponCategory.SIMPLE_MELEE,
+        properties=[WeaponProperty.FINESSE],
+        weight=1,
+    )
+
+
+class SneakAttackTests(unittest.TestCase):
+    def setUp(self):
+        self.rogue, _ = make_combatant("Rogue", CharacterClass.ROGUE, level=3)
+        # make_combatant signature: (name, side, ...) — fix side below.
+        self.rogue.side = CombatSide.PLAYER
+        self.ally, _ = make_combatant("Ally", CharacterClass.FIGHTER)
+        self.ally.side = CombatSide.PLAYER
+        self.goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        self.goblin.side = CombatSide.ENEMY
+        self.dagger = finesse_dagger()
+        self.state = start_combat([self.rogue, self.ally, self.goblin])
+
+    def test_sneak_dice_scale_with_rogue_level(self):
+        self.assertEqual(sneak_attack_dice(self.rogue.character), "2d6")
+        self.assertEqual(sneak_attack_dice(self.rogue.character, critical=True), "4d6")
+        self.rogue.character.level = 1
+        self.assertEqual(sneak_attack_dice(self.rogue.character), "1d6")
+        self.rogue.character.level = 19
+        self.assertEqual(sneak_attack_dice(self.rogue.character), "10d6")
+
+    def test_sneak_applies_with_advantage_and_only_once_per_turn(self):
+        result = resolve_attack_with_rolls(
+            self.rogue, self.goblin, self.dagger, [15, 10],
+            damage_roll_total=5, advantage=True, state=self.state,
+            include_sneak_attack=True,
+        )
+        self.assertTrue(result.sneak_attack_applied)
+        self.assertTrue(self.rogue.action_budget.sneak_attack_used)
+        with self.assertRaises(ValueError):
+            resolve_attack_with_rolls(
+                self.rogue, self.goblin, self.dagger, [15, 10],
+                damage_roll_total=5, advantage=True, state=self.state,
+                include_sneak_attack=True,
+            )
+
+    def test_sneak_applies_with_engaged_ally_without_advantage(self):
+        self.assertTrue(
+            sneak_attack_applies(self.state, self.rogue, self.goblin, self.dagger)
+        )
+        result = resolve_attack_with_rolls(
+            self.rogue, self.goblin, self.dagger, [15],
+            damage_roll_total=4, state=self.state, include_sneak_attack=True,
+        )
+        self.assertTrue(result.sneak_attack_applied)
+
+    def test_sneak_blocked_by_disadvantage(self):
+        with self.assertRaises(ValueError):
+            resolve_attack_with_rolls(
+                self.rogue, self.goblin, self.dagger, [15, 10],
+                damage_roll_total=5, disadvantage=True, state=self.state,
+                include_sneak_attack=True,
+            )
+
+    def test_sneak_not_available_for_non_finesse_melee_weapon(self):
+        longsword = default_weapon_for_class(CharacterClass.FIGHTER)
+        self.assertFalse(
+            sneak_attack_applies(
+                self.state, self.rogue, self.goblin, longsword, advantage=True
+            )
+        )
+
+    def test_sneak_used_flag_resets_on_rogues_next_turn(self):
+        self.rogue.action_budget.sneak_attack_used = True
+        self.state.current_turn_index = self.state.combatants.index(self.rogue)
+        for _ in range(6):
+            advance_turn(self.state)
+            if self.state.combatants[self.state.current_turn_index] is self.rogue:
+                break
+        self.assertFalse(self.rogue.action_budget.sneak_attack_used)
+
+
+class RageTests(unittest.TestCase):
+    def setUp(self):
+        self.barb, self.weapon = make_combatant(
+            "Barb", CharacterClass.BARBARIAN, level=1
+        )
+        self.barb.side = CombatSide.PLAYER
+        self.goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        self.goblin.side = CombatSide.ENEMY
+        self.state = start_combat([self.barb, self.goblin])
+
+    def test_rage_adds_melee_damage_and_physical_resistance_only(self):
+        activate_rage(self.barb)
+        result = resolve_attack_with_rolls(
+            self.barb, self.goblin, self.weapon, [15],
+            damage_roll_total=4, state=self.state,
+        )
+        self.assertEqual(result.rage_damage, 2)
+        self.assertEqual(result.damage, 9)  # 4 dice + 3 STR + 2 rage
+
+        self.barb.character.hp = 20
+        apply_damage(self.barb, 10, damage_type=DamageType.SLASHING)
+        self.assertEqual(self.barb.character.hp, 15)
+        apply_damage(self.barb, 10, damage_type=DamageType.FIRE)
+        self.assertEqual(self.barb.character.hp, 5)
+
+    def test_rage_resistance_does_not_stack_with_racial_resistance(self):
+        from engine.character import Feature, FeatureSource, MechanicalEffect
+
+        self.barb.character.features.append(Feature(
+            name="Slashing resistance",
+            source=FeatureSource.RACE,
+            source_name="Test",
+            description="Test",
+            effects=[MechanicalEffect(effect_type="damage_resistance", value=["Slashing"])],
+        ))
+        activate_rage(self.barb)
+        apply_damage(self.barb, 10, damage_type=DamageType.SLASHING)
+        self.assertEqual(self.barb.character.hp, 15)
+
+    def test_rage_uses_are_limited_to_proficiency_bonus(self):
+        for _ in range(2):  # PB = 2 at level 1
+            activate_rage(self.barb)
+            end_rage(self.barb)
+            self.barb.action_budget.reset_for_new_turn(self.barb.character.speed)
+        with self.assertRaises(ValueError):
+            activate_rage(self.barb)
+
+    def test_rage_ends_at_turn_end_without_attack_or_damage(self):
+        self.barb.raging = True
+        state = CombatState(
+            combatants=[self.barb, self.goblin], current_turn_index=0
+        )
+        advance_turn(state)
+        self.assertFalse(self.barb.raging)
+
+    def test_rage_persists_when_attacking_and_resets_flags(self):
+        self.barb.raging = True
+        self.barb.rage_attacked_this_turn = True
+        state = CombatState(
+            combatants=[self.barb, self.goblin], current_turn_index=0
+        )
+        advance_turn(state)
+        self.assertTrue(self.barb.raging)
+        self.assertFalse(self.barb.rage_attacked_this_turn)
+        state.current_turn_index = 0
+        advance_turn(state)
+        self.assertFalse(self.barb.raging)
+
+    def test_raging_caster_cannot_cast_spells(self):
+        self.barb.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Fire Bolt"],
+            spell_slots_max={1: 2},
+            spell_slots_remaining={1: 2},
+        )
+        self.barb.raging = True
+        with self.assertRaises(ValueError):
+            resolve_spell(
+                self.barb, SPELL_CATALOG["Fire Bolt"], self.goblin, state=self.state
+            )
+        self.assertEqual(self.barb.spellcaster.spell_slots_remaining[1], 2)
+
+
+class SecondWindTests(unittest.TestCase):
+    def setUp(self):
+        self.fighter, _ = make_combatant("Fighter", CharacterClass.FIGHTER, level=2)
+        self.fighter.side = CombatSide.PLAYER
+        self.fighter.character.hp = 5
+
+    def test_second_wind_heals_roll_plus_level_and_spends_bonus_action(self):
+        healed = use_second_wind(self.fighter, 7)
+        self.assertEqual(healed, 9)  # 7 + level 2
+        self.assertEqual(self.fighter.character.hp, 14)
+        self.assertTrue(self.fighter.action_budget.bonus_action_used)
+        with self.assertRaises(ValueError):
+            use_second_wind(self.fighter, 7)
+
+    def test_second_wind_healing_is_capped_at_max_hp(self):
+        self.fighter.character.hp = 19
+        healed = use_second_wind(self.fighter, 10)
+        self.assertEqual(healed, 1)
+        self.assertEqual(self.fighter.character.hp, 20)
+
+    def test_second_wind_uses_are_limited_and_bad_roll_is_free(self):
+        with self.assertRaises(ValueError):
+            use_second_wind(self.fighter, 11)
+        self.assertFalse(self.fighter.action_budget.bonus_action_used)
+        for _ in range(2):  # PB = 2
+            use_second_wind(self.fighter, 5)
+            self.fighter.action_budget.reset_for_new_turn(self.fighter.character.speed)
+            self.fighter.character.hp = 5
+        with self.assertRaises(ValueError):
+            use_second_wind(self.fighter, 5)
+
+    def test_second_wind_rejected_at_zero_hp(self):
+        self.fighter.character.hp = 0
+        with self.assertRaises(ValueError):
+            use_second_wind(self.fighter, 5)
+
+
+class VkClassFeatureTests(unittest.TestCase):
+    def _member(self, char_class, level="1"):
+        return {
+            "id": 7,
+            "user_id": 42,
+            "name": "Герой",
+            "data": {
+                "race": "human",
+                "class": char_class,
+                "level": level,
+                "strength": "16",
+                "dexterity": "14",
+                "constitution": "14",
+                "intelligence": "10",
+                "wisdom": "10",
+                "charisma": "10",
+                "hp": "20",
+                "max_hp": "20",
+                "armor_class": "15",
+            },
+        }
+
+    def _build(self, char_class, level="1"):
+        with patch.object(
+            vk_combat.characters, "get_game_state",
+            return_value={"current_hp": 20, "max_hp": 20},
+        ), patch.object(vk_combat.characters, "update_character_data"):
+            character, _, _, _ = vk_combat._build_player_character(
+                self._member(char_class, level)
+            )
+        return character
+
+    def test_builder_grants_class_features(self):
+        rogue = self._build("rogue", "3")
+        self.assertIn("Sneak Attack", [f.name for f in rogue.features])
+        fighter = self._build("fighter")
+        self.assertIn("Second Wind", [f.name for f in fighter.features])
+        barbarian = self._build("barbarian")
+        self.assertIn("Rage", [f.name for f in barbarian.features])
+
+    def _vk_actor(self, char_class):
+        actor, _ = make_combatant("Герой", char_class)
+        actor.side = CombatSide.PLAYER
+        enemy, _ = make_combatant("Гоблин", CharacterClass.FIGHTER)
+        enemy.side = CombatSide.ENEMY
+        state = CombatState(combatants=[actor, enemy], current_turn_index=0)
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=None,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
+        return actor, state, session
+
+    def test_rage_command_activates_without_ending_turn(self):
+        actor, state, session = self._vk_actor(CharacterClass.BARBARIAN)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_persist"):
+            text = vk_combat.rage_turn(1, 2)
+        self.assertTrue(actor.raging)
+        self.assertTrue(actor.action_budget.bonus_action_used)
+        self.assertFalse(actor.action_budget.action_used)
+        self.assertIn("ярость", text.casefold())
+
+    def test_sneak_attack_vk_two_stage_physical_roll_flow(self):
+        rogue, weapon = make_combatant("Rogue", CharacterClass.ROGUE, level=3)
+        ally, _ = make_combatant("Ally", CharacterClass.FIGHTER)
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        state = CombatState(
+            combatants=[rogue, ally, goblin], current_turn_index=0
+        )
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=None,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
+        attack_pending = (
+            2,
+            "attack",
+            {
+                "attacker": "Rogue",
+                "target": "Goblin",
+                "weapon": weapon.name,
+                "needs_two_rolls": False,
+                "_campaign_id": "campaign-test",
+                "_combat_id": state.combat_id,
+            },
+        )
+        with patch.object(vk_combat, "_get_pending", return_value=attack_pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(
+            vk_combat, "_require_current_player", return_value=rogue
+        ), patch.object(vk_combat, "_set_pending") as set_pending:
+            answer = vk_combat.process_attack_roll(1, 2, [15])
+        self.assertIn("Sneak Attack 2d6", answer)
+        damage_payload = set_pending.call_args.args[3]
+        self.assertTrue(damage_payload["include_sneak_attack"])
+        self.assertEqual(damage_payload["sneak_damage_expr"], "2d6")
+
+        damage_pending = (2, "damage", damage_payload)
+        with patch.object(vk_combat, "_get_pending", return_value=damage_pending), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(
+            vk_combat, "_require_current_player", return_value=rogue
+        ), patch.object(vk_combat, "_clear_pending"), patch.object(
+            vk_combat, "_finish_player_turn", side_effect=lambda *a: a[-1]
+        ):
+            final = vk_combat.process_damage_roll(1, 2, 6)
+        self.assertIn("Sneak Attack", final)
+        # Combined roll 6 (weapon 1d6 + sneak 2d6) + STR 3 = 9 damage.
+        self.assertEqual(goblin.character.hp, 11)
+
+    def test_second_wind_physical_roll_flow(self):
+        actor, state, session = self._vk_actor(CharacterClass.FIGHTER)
+        actor.character.hp = 5
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        db_path = str(Path(temp.name) / "campaign.db")
+        with patch.object(vk_combat, "DB_PATH", db_path), patch.object(
+            vk_combat, "_combat_state", return_value=(None, session, state)
+        ), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_persist"):
+            prompt = vk_combat.second_wind(1, 2)
+            self.assertIn("1d10", prompt)
+            pending = vk_combat._get_pending(1)
+            self.assertEqual(pending[1], "second_wind_roll")
+            text = vk_combat.process_damage_roll(1, 2, 6)
+            self.assertIsNone(vk_combat._get_pending(1))
+        self.assertEqual(actor.character.hp, 12)  # 5 + 6 roll + 1 level
+        self.assertIn("12/20", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

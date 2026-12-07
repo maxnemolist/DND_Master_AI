@@ -132,7 +132,7 @@ CLASS_FEATURES: dict[CharacterClass, list[Feature]] = {
             name="Second Wind",
             source=_CS,
             source_name="Fighter",
-            description="Bonus action to regain 1d10 + fighter level HP, once per short rest.",
+            description="Bonus action to regain 1d10 + fighter level HP, proficiency bonus times per long rest (2024).",
             effects=[MechanicalEffect(effect_type="second_wind", value="1d10")],
         ),
     ],
@@ -220,13 +220,9 @@ CLASS_FEATURES: dict[CharacterClass, list[Feature]] = {
             name="Rage",
             source=_CS,
             source_name="Barbarian",
-            description="Enter a rage for bonus damage and resistance to physical damage.",
+            description="Bonus action to enter a rage (proficiency bonus times per long rest): bonus melee damage and resistance to bludgeoning, piercing and slashing damage while raging.",
             effects=[
                 MechanicalEffect(effect_type="rage", value=2),
-                MechanicalEffect(
-                    effect_type="damage_resistance",
-                    value=["bludgeoning", "piercing", "slashing"],
-                ),
             ],
         ),
         Feature(

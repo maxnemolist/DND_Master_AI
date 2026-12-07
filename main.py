@@ -1197,6 +1197,8 @@ def handle_help_command(user_id, peer_id, text):
         "/бой вырваться — попытаться выйти из захвата; бросок отправить через /бросок атака N",
         "/бой встать — подняться из prone за половину перемещения",
         "/бой щит — реакция Shield: +5 к КЗ до следующей атаки по тебе (ячейка 1+)",
+        "/бой ярость — варвар: Rage бонусным действием (+урон, сопротивление физическому)",
+        "/бой дыхание — боец: Второе дыхание бонусным действием (бросок 1d10 через /бросок урон)",
         "/бой пропустить — завершить свой ход",
         "/бой завершить — попросить бота завершить бой досрочно",
         "",
@@ -1673,6 +1675,8 @@ def handle_battle_command(user_id, peer_id, text):
             "/бой заклинание Волшебная стрела|Гоблин|2 — выбрать уровень ячейки\n"
             "/бросок атака 15 — физический d20 или кнопка цифрового броска\n"
             "/бросок урон 6 — физический результат или кнопка цифрового броска\n"
+            "/бой ярость — варвар: Rage бонусным действием\n"
+            "/бой дыхание — боец: Второе дыхание бонусным действием\n"
             "/бой защита — защита до следующего хода\n"
             "/бой пропустить — закончить свой ход\n"
             "/бой завершить — попросить бота завершить бой досрочно"
@@ -1795,6 +1799,18 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"щит"}:
         try:
             send_message(peer_id, vk_combat.shield_reaction(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"ярость", "rage"}:
+        try:
+            send_message(peer_id, vk_combat.rage_turn(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"дыхание", "втордыхание", "second_wind"}:
+        try:
+            send_message(peer_id, vk_combat.second_wind(peer_id, user_id))
         except Exception as error:
             send_message(peer_id, str(error))
         return

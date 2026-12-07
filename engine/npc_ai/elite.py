@@ -328,7 +328,8 @@ def _apply_damage_effect(
             continue
         rolled = roll(dice_expr).total
         damage = calculate_effective_damage(
-            target.character, max(0, rolled), effect.damage_type, target.stat_block
+            target.character, max(0, rolled), effect.damage_type, target.stat_block,
+            raging=target.raging,
         )
         apply_damage(target, damage, state=state)
         summaries.append(f"{target.name} получает {damage} урона")
