@@ -221,6 +221,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <button class="active" data-tab="ai">Модель ИИ</button>
 <button data-tab="campaigns">Кампании и NPC</button>
 <button data-tab="characters">Персонажи игроков</button>
+<button data-tab="create2024">Создание персонажа 2024</button>
 <button data-tab="create5e">Создание персонажа 5e</button>
 <button data-tab="adventures">Импорт приключения</button>
 <button data-tab="map">Карта мира</button>
@@ -275,12 +276,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
   </aside>
   <div id="character-editor" class="character-stage"><div class="sheet-empty"><div><div style="font-size:34px;margin-bottom:8px">⚔️</div><strong>Выбери героя</strong><div class="small" style="margin-top:5px">Здесь появится его интерактивный лист</div></div></div></div>
 </div>
-<hr>
-<h3>Конструктор персонажа</h3>
-<p class="muted small">Шаги как в Dice20 (раса → класс → предыстория → характеристики → навыки → снаряжение), каталоги рас и классов — движковые dnd.su. Уровень 1.</p>
-<div class="row"><button class="btn primary" id="open-builder">🧙 Создать персонажа</button><span class="muted small" id="builder-step-label"></span></div>
-<div id="builder-root"></div>
 <div id="character-status" class="notice">Данные загружаются.</div>
+</section>
+
+<section id="tab-create2024" class="panel">
+<h2>Создание персонажа 2024</h2>
+<p class="muted">Конструктор в стиле Dice20: шаги раса → класс → предыстория → характеристики → навыки → снаряжение и заклинания → проверка. Каталоги — полные движковые dnd.su (117 рас и 31 класс, включая сеттинги и хоумбрю), гибкие расовые бонусы 2024 (+2/+1 или +1×3) либо табличные 2014. Уровень 1.</p>
+<div class="row"><button class="btn primary" id="open-builder">🧙 Создать персонажа 2024</button><span class="muted small" id="builder-step-label"></span></div>
+<div id="builder-root"></div>
+<div id="create2024-status" class="notice">Мастер откроется по кнопке выше. Каталоги загружаются с сервера.</div>
 </section>
 
 <section id="tab-create5e" class="panel">
@@ -1173,7 +1177,7 @@ function createWizard(p, opts){
  }
  return {init};
 }
-createWizard('b',{root:'builder-root',mode:'builder',openBtn:'open-builder',status:'character-status',onCreated:id=>{openCharacter({id});}}).init();
+createWizard('b',{root:'builder-root',mode:'builder',openBtn:'open-builder',status:'create2024-status',onCreated:id=>{document.querySelector('[data-tab="characters"]').click();openCharacter({id});}}).init();
 createWizard('c5',{root:'builder5e-root',mode:'5e',openBtn:'open-builder5e',status:'create5e-status',onCreated:id=>{document.querySelector('[data-tab="characters"]').click();openCharacter({id});}}).init();
 
 $('reload-campaigns').onclick=loadCampaigns;$('reload-characters').onclick=loadCharacters;$('reload-adventures').onclick=loadAdventures;
