@@ -25,7 +25,7 @@ def connect():
     return sqlite3.connect(DB_PATH)
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _schema_version(db) -> int:
@@ -99,6 +99,23 @@ def _migrate_v1_to_v2(db) -> None:
                     f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
                     (json.dumps(parsed, ensure_ascii=False), rowid),
                 )
+
+
+def _migrate_v2_to_v3(db) -> None:
+    """v2 -> v3: full-text memory index (FTS5) over campaign messages/facts.
+
+    The index lives in campaign_memory's ensure-path so it also appears on
+    databases created before campaign tables existed; here we simply run
+    that ensure step when the tables are already present.
+    """
+    tables = {
+        row[0]
+        for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    if "campaign_messages" in tables and "campaign_world_facts" in tables:
+        from app.campaign_memory import _ensure_campaign_tables
+
+        _ensure_campaign_tables(db)
 
 
 def init_characters():
@@ -185,6 +202,8 @@ def init_characters():
             )
         if version < 2:
             _migrate_v1_to_v2(db)
+        if version < 3:
+            _migrate_v2_to_v3(db)
         _stamp_schema_version(db, SCHEMA_VERSION)
 
 

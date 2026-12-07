@@ -1050,6 +1050,20 @@ class RealmVKService:
             session.vk_context = context
             session.vk_history_context = self._render_vk_history(history)
             session.vk_actor_context = character_text
+            # Full-text recall: relevant older facts/messages for this very
+            # query join the verified context (best-effort, never fatal).
+            try:
+                from app.campaign_memory import format_memory_hits, search_campaign_memory
+
+                recalled = format_memory_hits(
+                    search_campaign_memory(
+                        str(session.campaign.id), player_message, limit=5
+                    )
+                )
+                if recalled:
+                    session.vk_context += "\n\n" + recalled
+            except Exception:
+                logger.exception("Campaign memory search failed; continuing without recall")
             if session.current_location is None:
                 self._create_starting_location(
                     session,

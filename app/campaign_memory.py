@@ -7,6 +7,7 @@ or deletes campaign-owned rows.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 
 
@@ -96,6 +97,112 @@ def _ensure_campaign_tables(db: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS ix_campaign_world_facts_campaign_id_id
         ON campaign_world_facts(campaign_id, id)
     """)
+    _ensure_memory_fts(db)
+
+
+def _ensure_memory_fts(db: sqlite3.Connection) -> None:
+    """Standalone FTS5 index over campaign messages and world facts.
+
+    Trigram tokenizer gives substring (stem-like) matching for Russian
+    morphology without a stemmer dictionary. Triggers keep the index in
+    sync with future inserts; backfill runs once when the index is empty.
+    """
+    db.execute("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS campaign_memory_fts USING fts5(
+            text,
+            campaign_id,
+            source,
+            source_id,
+            tokenize='trigram'
+        )
+    """)
+    db.execute("""
+        CREATE TRIGGER IF NOT EXISTS campaign_messages_fts_ai
+        AFTER INSERT ON campaign_messages
+        BEGIN
+            INSERT INTO campaign_memory_fts(text, campaign_id, source, source_id)
+            VALUES (NEW.content, NEW.campaign_id, 'message', NEW.id);
+        END
+    """)
+    db.execute("""
+        CREATE TRIGGER IF NOT EXISTS campaign_world_facts_fts_ai
+        AFTER INSERT ON campaign_world_facts
+        BEGIN
+            INSERT INTO campaign_memory_fts(text, campaign_id, source, source_id)
+            VALUES (NEW.fact, NEW.campaign_id, 'fact', NEW.id);
+        END
+    """)
+    db.execute("""
+        CREATE TRIGGER IF NOT EXISTS campaign_world_facts_fts_ad
+        AFTER DELETE ON campaign_world_facts
+        BEGIN
+            DELETE FROM campaign_memory_fts
+            WHERE source = 'fact' AND source_id = OLD.id;
+        END
+    """)
+    indexed = db.execute("SELECT COUNT(*) FROM campaign_memory_fts").fetchone()[0]
+    if indexed == 0:
+        db.execute("""
+            INSERT INTO campaign_memory_fts(text, campaign_id, source, source_id)
+            SELECT content, campaign_id, 'message', id FROM campaign_messages
+        """)
+        db.execute("""
+            INSERT INTO campaign_memory_fts(text, campaign_id, source, source_id)
+            SELECT fact, campaign_id, 'fact', id FROM campaign_world_facts
+        """)
+    # FTS5 DDL opens an implicit transaction; commit it here so callers that
+    # run their own BEGIN IMMEDIATE (campaign binding) are not broken.
+    db.commit()
+
+
+def search_campaign_memory(
+    campaign_id: str,
+    query: str,
+    limit: int = 5,
+    db_path: str | None = None,
+) -> list[dict]:
+    """Full-text recall over a campaign's messages and verified facts.
+
+    Returns newest-relevant hits as dicts with ``text``/``source``/
+    ``source_id``. Best-effort: any FTS failure yields an empty list so
+    memory search can never break a turn.
+    """
+    tokens = re.findall(r"[0-9a-zа-яё]{3,}", str(query or "").casefold())[:12]
+    if not tokens or not campaign_id:
+        return []
+    match_expr = " OR ".join(f'"{token}"' for token in tokens)
+    path = db_path or _db_path()
+    try:
+        with sqlite3.connect(path) as db:
+            _ensure_campaign_tables(db)
+            rows = db.execute(
+                """
+                SELECT text, source, source_id
+                FROM campaign_memory_fts
+                WHERE campaign_memory_fts MATCH ? AND campaign_id = ?
+                ORDER BY rank
+                LIMIT ?
+                """,
+                (match_expr, str(campaign_id), max(1, int(limit))),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    return [
+        {"text": str(text)[:300], "source": str(source), "source_id": int(source_id)}
+        for text, source, source_id in rows
+    ]
+
+
+def format_memory_hits(hits: list[dict]) -> str:
+    """Render recalled memory as a context section (empty when no hits)."""
+    if not hits:
+        return ""
+    lines = [
+        "Воспоминания кампании по запросу игрока (подтверждённая история, не текущее состояние сцены):"
+    ]
+    for hit in hits:
+        lines.append(f"- {hit['text']}")
+    return "\n".join(lines)
 
 
 def current_campaign_id(peer_id: int, db_path: str | None = None) -> str | None:

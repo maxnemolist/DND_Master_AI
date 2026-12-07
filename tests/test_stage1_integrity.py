@@ -101,7 +101,7 @@ class CampaignDbMigrationTests(unittest.TestCase):
 
         characters.init_characters()
 
-        self.assertEqual(self._stamp(), "2")
+        self.assertEqual(self._stamp(), "3")
         with sqlite3.connect(self.db_path) as db:
             state = json.loads(
                 db.execute("SELECT state_json FROM campaign_character_states").fetchone()[0]
@@ -127,7 +127,7 @@ class CampaignDbMigrationTests(unittest.TestCase):
                 "SELECT state_json FROM campaign_character_states"
             ).fetchone()[0]
         self.assertEqual(before, after)
-        self.assertEqual(self._stamp(), "2")
+        self.assertEqual(self._stamp(), "3")
 
     def test_fresh_database_is_stamped_at_current_version(self):
         characters.init_characters()
