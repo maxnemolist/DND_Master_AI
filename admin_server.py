@@ -277,6 +277,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
   <div id="character-editor" class="character-stage"><div class="sheet-empty"><div><div style="font-size:34px;margin-bottom:8px">⚔️</div><strong>Выбери героя</strong><div class="small" style="margin-top:5px">Здесь появится его интерактивный лист</div></div></div></div>
 </div>
 <div id="character-status" class="notice">Данные загружаются.</div>
+<div id="feature-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:60;align-items:center;justify-content:center"><div class="sheet-card" style="max-width:540px;width:92%;max-height:82vh;overflow:auto"><div class="sheet-section-head"><h4 id="feature-modal-title"></h4><button class="btn" id="feature-modal-close" type="button">✕</button></div><p class="muted small" id="feature-modal-meta"></p><p id="feature-modal-desc"></p></div></div>
 </section>
 
 <section id="tab-create2024" class="panel">
@@ -737,14 +738,32 @@ function renderCharacterSheet(c){
   }catch(e){status('character-status',e.message,'error');}
  };
 }
+function openFeatureDetail(f){
+ if(!f)return;
+ const modal=$('feature-modal');if(!modal)return;
+ $('feature-modal-title').textContent=f.name||'Подробности';
+ $('feature-modal-meta').textContent=[f.source,f.level?'ур. '+f.level:'',f.meta].filter(Boolean).join(' · ');
+ $('feature-modal-desc').textContent=f.description||'Описание не указано.';
+ modal.style.display='flex';
+}
+document.addEventListener('click',e=>{
+ const modal=$('feature-modal');
+ if(e.target===$('feature-modal-close')||e.target===modal){if(modal)modal.style.display='none';return;}
+ const fc=e.target.closest('[data-feature-idx]');
+ if(fc&&selectedCharacterData){openFeatureDetail((selectedCharacterData.feature_details||[])[Number(fc.dataset.featureIdx)]);return;}
+ const ac=e.target.closest('[data-attack-idx]');
+ if(ac&&selectedCharacterData){const a=(selectedCharacterData.attacks||[])[Number(ac.dataset.attackIdx)];if(a)openFeatureDetail({name:a.name,meta:'Атака',description:'Бонус атаки: '+(a.attack_bonus===null?'не распознан':modText(a.attack_bonus))+'\nУрон: '+(a.damage||'не указан')+(a.damage_type?' · '+a.damage_type:'')+(a.notes?'\n'+a.notes:'')});return;}
+ const sc=e.target.closest('[data-skill-idx]');
+ if(sc&&selectedCharacterData){const s=(selectedCharacterData.skills||[])[Number(sc.dataset.skillIdx)];if(s)openFeatureDetail({name:s.name,meta:'Навык · '+s.ability,description:'Бонус: '+modText(s.bonus)+(s.expertise?' (экспертиза)':s.proficient?' (владение)':'')});return;}
+});
 function renderSheetSection(){
  const c=selectedCharacterData;
  if(!c)return;
  const root=$('sheet-content');
  if(selectedCharacterTab==='combat'){
-  const attackCards=(c.attacks||[]).map(a=>'<article class="sheet-card"><h4>'+escapeHtml(a.name)+'</h4><div class="sheet-card-value">'+(a.attack_bonus===null?'Бонус не распознан':modText(a.attack_bonus))+'</div><p>Урон: '+escapeHtml(a.damage||'не указан')+(a.damage_type?' · '+escapeHtml(a.damage_type):'')+'</p>'+(a.notes?'<p>'+escapeHtml(a.notes)+'</p>':'')+'</article>');
+  const attackCards=(c.attacks||[]).map((a,i)=>'<article class="sheet-card" data-attack-idx="'+i+'" style="cursor:pointer" title="Подробнее"><h4>'+escapeHtml(a.name)+'</h4><div class="sheet-card-value">'+(a.attack_bonus===null?'Бонус не распознан':modText(a.attack_bonus))+'</div><p>Урон: '+escapeHtml(a.damage||'не указан')+(a.damage_type?' · '+escapeHtml(a.damage_type):'')+'</p>'+(a.notes?'<p>'+escapeHtml(a.notes)+'</p>':'')+'</article>');
   const saves=(c.saving_throws||[]).map(s=>'<div class="sheet-row"><span>'+escapeHtml(s.name)+'</span><strong>'+modText(s.bonus)+'</strong></div>').join('');
-  const combatFeatures=(c.feature_details||[]).map(f=>'<article class="sheet-card"><div class="sheet-section-head"><h4>'+escapeHtml(f.name)+'</h4><span class="sheet-count">'+escapeHtml(f.source||'')+(f.level?' · ур. '+f.level:'')+'</span></div><p>'+escapeHtml(f.description||'')+'</p></article>').join('');
+  const combatFeatures=(c.feature_details||[]).map((f,i)=>'<article class="sheet-card" data-feature-idx="'+i+'" style="cursor:pointer" title="Подробнее"><div class="sheet-section-head"><h4>'+escapeHtml(f.name)+'</h4><span class="sheet-count">'+escapeHtml(f.source||'')+(f.level?' · ур. '+f.level:'')+'</span></div><p>'+escapeHtml(f.description||'')+'</p></article>').join('');
   root.innerHTML='<div class="sheet-section-head"><h3>Сражения</h3><span class="sheet-count">'+(c.attacks||[]).length+' атак</span></div>'+
    (attackCards.length?'<div class="sheet-card-grid">'+attackCards.join('')+'</div>':listEmpty('Атаки не распознаны в PDF-карточке.'))+
    '<h3 style="margin-top:18px">Спасброски</h3>'+(saves?'<div class="sheet-list">'+saves+'</div>':listEmpty('Бонусы спасбросков в карточке не указаны.'))+
@@ -752,7 +771,7 @@ function renderSheetSection(){
    (combatFeatures?'<h3 style="margin-top:18px">Боевые умения</h3><div class="sheet-card-grid">'+combatFeatures+'</div><div class="muted small">Полный список особенностей — во вкладке «Умения». В VK-бою активируемые умения вызываются командами боя (например, /бой ярость).</div>':'')+
    '<div class="sheet-card-grid" style="margin-top:12px"><article class="sheet-card"><h4>Кости хитов</h4><div class="sheet-card-value">'+escapeHtml(displayValue(c.hit_dice))+'</div></article><article class="sheet-card"><h4>Класс защиты</h4><div class="sheet-card-value">'+escapeHtml(displayValue(c.ac))+'</div></article></div>';
  }else if(selectedCharacterTab==='skills'){
-  const rows=(c.skills||[]).map(s=>'<div class="sheet-row" data-skill-name="'+escapeHtml(s.name.toLowerCase())+'"><span>'+escapeHtml(s.name)+' <small class="muted">· '+escapeHtml(s.ability)+'</small> '+(s.expertise?'<span class="sheet-chip">Экспертиза</span>':s.proficient?'<span class="sheet-chip">Владение</span>':'')+'</span><strong>'+modText(s.bonus)+'</strong></div>').join('');
+  const rows=(c.skills||[]).map((s,i)=>'<div class="sheet-row" data-skill-idx="'+i+'" style="cursor:pointer" title="Подробнее" data-skill-name="'+escapeHtml(s.name.toLowerCase())+'"><span>'+escapeHtml(s.name)+' <small class="muted">· '+escapeHtml(s.ability)+'</small> '+(s.expertise?'<span class="sheet-chip">Экспертиза</span>':s.proficient?'<span class="sheet-chip">Владение</span>':'')+'</span><strong>'+modText(s.bonus)+'</strong></div>').join('');
   root.innerHTML='<div class="sheet-section-head"><h3>Навыки</h3><span class="sheet-count">18 навыков</span></div><input class="sheet-filter" id="skill-filter" placeholder="Поиск навыка…" value="'+escapeHtml(skillFilter)+'"><div class="sheet-list" id="skill-list">'+(rows||listEmpty('Бонусы навыков не распознаны.'))+'</div>';
   const filter=$('skill-filter');
   filter.addEventListener('input',()=>{
@@ -766,7 +785,7 @@ function renderSheetSection(){
   root.innerHTML='<div class="sheet-section-head"><h3>Заклинания</h3><span class="sheet-count">'+(c.spells||[]).length+' записей</span></div>'+(slotHtml?'<h3>Ячейки заклинаний</h3><div class="sheet-card-grid">'+slotHtml+'</div>':'')+(spells?'<h3 style="margin-top:16px">Известные и подготовленные</h3><div class="sheet-list">'+spells+'</div>':listEmpty('В экспорте Dice20 заклинания не указаны.'));
  }else if(selectedCharacterTab==='abilities'){
   const resources=(c.resources||[]).map(r=>'<article class="sheet-card"><h4>'+escapeHtml(r.name)+'</h4><div class="sheet-card-value">'+(r.current===null?'—':escapeHtml(r.current))+(r.max===null?'':' / '+escapeHtml(r.max))+'</div>'+(r.restore_on?'<p>Восстановление: '+escapeHtml(r.restore_on==='short'?'короткий отдых':r.restore_on==='long'?'долгий отдых':r.restore_on)+'</p>':'')+(r.display_as==='attacks'?'<p>Атак за действие</p>':'')+'</article>').join('');
-  const detailed=(c.feature_details||[]).map(f=>'<article class="sheet-card"><div class="sheet-section-head"><h4>'+escapeHtml(f.name)+'</h4><span class="sheet-count">'+escapeHtml(f.source||'')+(f.level?' · ур. '+f.level:'')+'</span></div><p>'+escapeHtml(f.description||'Описание не указано.')+'</p>'+(f.activation&&f.activation.length?'<p>Активация: '+f.activation.map(escapeHtml).join(', ')+'</p>':'')+'</article>').join('');
+  const detailed=(c.feature_details||[]).map((f,i)=>'<article class="sheet-card" data-feature-idx="'+i+'" style="cursor:pointer" title="Подробнее"><div class="sheet-section-head"><h4>'+escapeHtml(f.name)+'</h4><span class="sheet-count">'+escapeHtml(f.source||'')+(f.level?' · ур. '+f.level:'')+'</span></div><p>'+escapeHtml(f.description||'Описание не указано.')+'</p>'+(f.activation&&f.activation.length?'<p>Активация: '+f.activation.map(escapeHtml).join(', ')+'</p>':'')+'</article>').join('');
   const blocks=[
    ['Классовые умения',c.features],
    ['Расовые особенности',c.racial_traits],
@@ -2442,6 +2461,98 @@ def level_up_next(character_id: int) -> dict[str, Any]:
     }
 
 
+FEATURE_RU_INFO: dict[str, tuple[str, str]] = {
+    # Racial traits
+    "Darkvision": ("Тёмное зрение", "Видите в полутьме на расстоянии до 60 футов так, будто там яркий свет, а в темноте — как в полутьме."),
+    "Keen Senses": ("Острые чувства", "Вы владеете навыком Восприятие."),
+    "Fey Ancestry": ("Наследие фей", "Преимущество на спасбросках от очарования."),
+    "Dwarven Resilience": ("Дварфская стойкость", "Преимущество на спасбросках от яда и сопротивление урону ядом."),
+    "Stonecunning": ("Каменная экспертиза", "Двойной бонус мастерства на проверки Истории, связанные с каменной кладкой."),
+    "Lucky": ("Удачливость", "Выпадение натуральной единицы на кубе d20 при атаке, проверке или спасброске можно перебросить."),
+    "Brave": ("Отвага", "Преимущество на спасбросках от страха."),
+    "Halfling Nimbleness": ("Ловкость полурослика", "Вы можете проходить сквозь пространство существа на размер больше вашего."),
+    "Relentless Endurance": ("Непоколебимая живучесть", "Один раз за долгий отдых падение до 0 хитов оставляет вас с 1 хитом."),
+    "Savage Attacks": ("Дикие атаки", "На критическом удаке оружием добавляется ещё одна кость урона."),
+    "Gnome Cunning": ("Гномья хитрость", "Преимущество на спасбросках Интеллекта, Мудрости и Харизмы от магии."),
+    "Hellish Resistance": ("Адское сопротивление", "Сопротивление урону огнём."),
+    "Infernal Legacy": ("Адское наследие", "Вы знаете заговор thaumaturgy (чудеса)."),
+    "Faerie Magic": ("Магия фей", "Вы знаете заговор dancing lights (пляшущие огни). С 3 уровня раз в долгий отдых — faerie fire (огненная феерия), с 5 уровня — greater invisibility (высшая невидимость). Заклинания накладываются от Харизмы."),
+    "Flight": ("Полёт", "У вас есть скорость полёта, равная скорости ходьбы."),
+    "Magic Resistance": ("Сопротивление магии", "Преимущество на всех спасбросках от заклинаний."),
+    # Class features (level 1)
+    "Rage": ("Ярость", "Бонусным действием входите в ярость: +урон оружием, сопротивление дробящему, колющему и режущему урону; нельзя колдовать. Число использований равно бонусу мастерства за долгий отдых."),
+    "Unarmored Defense": ("Защита без доспеха", "Без доспеха КД = 10 + модификатор Ловкости + модификатор Телосложения (у монаха — Мудрости вместо Телосложения)."),
+    "Fighting Style": ("Стиль боя", "Вы принимаете особый боевой стиль."),
+    "Second Wind": ("Второе дыхание", "Бонусным действием восстанавливаете 1d10 + уровень бойца хитов; использований — бонус мастерства за долгий отдых."),
+    "Action Surge": ("Всплеск действий", "Один раз за долгий отдых (дважды с 17 уровня) — одно дополнительное действие."),
+    "Arcane Recovery": ("Восстановление чар", "Во время короткого отдыха один раз в день восстанавливаете ячейки заклинаний суммарного уровня до половины уровня волшебника."),
+    "Spellcasting": ("Накладывание заклинаний", "Вы можете накладывать заклинания своего класса от указанной характеристики."),
+    "Sneak Attack": ("Исподтишка", "Один раз за ход добавляете урон, если у вас преимущество на атаку или рядом с целью ваш союзник."),
+    "Expertise": ("Экспертиза", "Двойной бонус мастерства на два выбранных навыка."),
+    "Thieves' Cant": ("Воровское арго", "Вы знаете тайный жаргон и шифры воров."),
+    "Divine Domain": ("Божественный домен", "Выберите домен, дающий дополнительные заклинания и черты."),
+    "Favored Enemy": ("Избранный враг", "Преимущество на проверки Выживания при выслеживании и знания о выбранном типе врагов."),
+    "Natural Explorer": ("Природный следопыт", "Вы искусны в путешествиях и выживании в выбранной местности."),
+    "Bardic Inspiration": ("Вдохновение барда", "Бонусным действием даёте союзнику кость вдохновения на проверку, атаку или спасбросок."),
+    "Druidic": ("Друидический", "Вы знаете тайный язык друидов."),
+    "Magical Tinkering": ("Магическая возня", "Наполняете крошечный немагический объект минорным магическим эффектом."),
+    "Otherworldly Patron": ("Иной покровитель", "Вы заключили договор с потусторонним существом."),
+    "Pact Magic": ("Магия договора", "Накладывание заклинаний от Харизмы по договору."),
+    "Martial Arts": ("Боевые искусства", "Для безоружных ударов и монашеского оружия можно использовать Ловкость."),
+    "Divine Sense": ("Божественное чутьё", "Чувствуете поблизости небожителей, исчадий и нежить."),
+    "Lay on Hands": ("Возложение рук", "Запас исцеления, равный пятикратному уровню паладина."),
+    "Sorcerous Origin": ("Источник колдовства", "Ваша врождённая магия даёт дополнительные черты."),
+    # Subclass mechanics
+    "Improved Critical": ("Улучшенный критический удар", "Атаки оружием критичны при броске 19 или 20."),
+    "Disciple of Life": ("Ученик жизни", "Лечащие заклинания восстанавливают дополнительно 2 хита + уровень заклинания."),
+    "Colossus Slayer": ("Убийца колоссов", "Раз за ход +1d8 урона уже раненой цели."),
+    "Draconic Resilience": ("Драконья стойкость", "КД +1; максимум хитов растёт на 1 за уровень чародея."),
+    "Dark One's Blessing": ("Благословение Тёмного", "Убив врага, получаете временные хиты: модификатор Харизмы + уровень чернокнижника."),
+    "Giant's Power": ("Сила великана", "В ярости досягаемость +5 футов; удары оружием дополнительно наносят урон выбранной стихии (огонь, холод, кислота, молния или гром), равный бонусу ярости."),
+    "Elemental Cleaver": ("Стихийный тесак", "В ярости при попадании оружием та же стихийная энергия раскалывает другого врага рядом с целью."),
+    "Mighty Impel": ("Могучий толчок", "В ярости при попадании можно отшвырнуть существо или объект; метательные предметы наносят дополнительный урон."),
+    "Giant's Stature": ("Статура великана", "В ярости вы становитесь крупнее и сильнее как настоящий гигант."),
+}
+
+
+_FEATURE_SOURCE_RU = {
+    "Fairy": "Фея", "Barbarian": "Варвар", "Fighter": "Воин",
+    "Wizard": "Волшебник", "Rogue": "Плут", "Cleric": "Жрец",
+    "Ranger": "Следопыт", "Bard": "Бард", "Druid": "Друид",
+    "Monk": "Монах", "Paladin": "Паладин", "Sorcerer": "Чародей",
+    "Warlock": "Чернокнижник", "Artificer": "Изобретатель",
+    "Elf": "Эльф", "Dwarf": "Дварф", "Halfling": "Полурослик",
+    "Half-Orc": "Полуорк", "Gnome": "Гном", "Tiefling": "Тифлинг",
+    "Human": "Человек",
+}
+
+
+def _translate_feature_details(entries: object) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        item = dict(entry)
+        ru = FEATURE_RU_INFO.get(str(item.get("name") or ""))
+        if ru:
+            item["name"], item["description"] = ru
+        source_ru = _FEATURE_SOURCE_RU.get(str(item.get("source") or ""))
+        if source_ru:
+            item["source"] = source_ru
+        result.append(item)
+    return result
+
+
+def _translate_feature_lines(lines: object) -> list[str]:
+    result: list[str] = []
+    for line in lines or []:
+        text = str(line)
+        name = text.split(" — ")[0].strip()
+        ru = FEATURE_RU_INFO.get(name)
+        result.append(f"{ru[0]} — {ru[1]}" if ru else text)
+    return result
+
+
 def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
     """Return a normalized, read-only view of one imported VK character."""
     path = Path(characters.DB_PATH)
@@ -2675,8 +2786,8 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "attacks": attacks,
         "spells": spells,
         "resources": resources,
-        "features": _display_lines(data.get("features")),
-        "racial_traits": _display_lines(data.get("racial_traits")),
+        "features": _translate_feature_lines(_display_lines(data.get("features"))),
+        "racial_traits": _translate_feature_lines(_display_lines(data.get("racial_traits"))),
         "feats": _display_lines(data.get("feats")),
         "equipment": _display_lines(first_value(data.get("equipment"), characters._field_value(fields, "textarea_260nudr", "снаряжение", "экипировка"))),
         "extra_inventory": _display_lines(state.get("extra_inventory")),
@@ -2690,7 +2801,7 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "portrait_crop": (data.get("dice20_sheet") or {}).get("portrait_crop") if isinstance(data.get("dice20_sheet"), dict) else None,
         "currency": (data.get("dice20_sheet") or {}).get("currency", {}) if isinstance(data.get("dice20_sheet"), dict) else {},
         "inventory_items": (data.get("dice20_sheet") or {}).get("inventory", []) if isinstance(data.get("dice20_sheet"), dict) else [],
-        "feature_details": (data.get("dice20_sheet") or {}).get("feature_details", []) if isinstance(data.get("dice20_sheet"), dict) else [],
+        "feature_details": _translate_feature_details((data.get("dice20_sheet") or {}).get("feature_details", []) if isinstance(data.get("dice20_sheet"), dict) else []),
         "creatures": (data.get("dice20_sheet") or {}).get("creatures", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "level_history": (data.get("dice20_sheet") or {}).get("level_history", []) if isinstance(data.get("dice20_sheet"), dict) else [],
         "spell_slots": (data.get("dice20_sheet") or {}).get("spell_slots", []) if isinstance(data.get("dice20_sheet"), dict) else [],

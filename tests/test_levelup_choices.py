@@ -188,3 +188,21 @@ class AdminLevelupWebTests(LevelupChoiceTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FeatureRussianDisplayTests(LevelupChoiceTests):
+    def test_detail_feature_names_and_sources_are_russian(self):
+        import admin_server
+
+        characters.adjust_experience(100, self.character_id, 23000)
+        detail = admin_server.get_player_character_detail(self.character_id)
+        names = [f["name"] for f in detail["feature_details"]]
+        self.assertIn("Сила великана", names)
+        self.assertIn("Тёмное зрение", names)
+        self.assertIn("Полёт", names)
+        self.assertNotIn("Giant's Power", names)
+        sources = {f.get("source") for f in detail["feature_details"]}
+        self.assertIn("Варвар", sources)
+        self.assertIn("Фея", sources)
+        self.assertTrue(any("стихии" in f["description"] for f in detail["feature_details"]))
+        self.assertTrue(any(line.startswith("Сила великана") for line in detail["features"]))
