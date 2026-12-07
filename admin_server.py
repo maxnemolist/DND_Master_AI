@@ -289,7 +289,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 
 <section id="tab-create5e" class="panel">
 <h2>Создание персонажа по правилам 5e</h2>
-<p class="muted">Строгий вариант по Книге игрока: 9 рас с фиксированными бонусами (у полуэльфа +2 и два +1 по выбору), 12 классов PHB, 13 фонов с инструментами, оружие по таблице PHB. Характеристики — покупка очков, стандартный массив или броски 4к6. Уровень 1.</p>
+<p class="muted">Редакция 5e с выбором источников: Книга игрока (фиксированные бонусы рас) плюс расширенные каталоги — Tasha, Mordenkainen Presents: Monsters of the Multiverse, Eberron, Ravnica, Spelljammer, Theros, Critical Role и прочее с dnd.su (для этих рас — гибкие бонусы +2/+1 в стиле MPMM). 13 фонов PHB с инструментами, оружие по таблице PHB. Характеристики — покупка очков, стандартный массив или броски 4к6. Уровень 1.</p>
 <div class="row"><button class="btn primary" id="open-builder5e">🧙 Создать персонажа по 5e</button></div>
 <div id="builder5e-root"></div>
 <div id="create5e-status" class="notice">Мастер откроется по кнопке выше. Каталоги загружаются с сервера.</div>
@@ -903,7 +903,7 @@ async function importAdventure(){
 function createWizard(p, opts){
  const E=id=>document.getElementById(p+'-'+id);
  const is5e=opts.mode==='5e';
- let catalog=null,step=1,raceId='',classId='';
+ let catalog=null,step=1,raceId='',classId='',sourceFilter=null;
  const STEPS=['Основное','Раса','Класс','Характеристики','Навыки','Снаряжение и заклинания','Проверка'];
  const METHOD_LABELS={point_buy:'Покупка очков',standard:'Стандартный массив',rolled:'Броски 4к6',manual:'Вручную'};
  function shellHTML(){
@@ -920,14 +920,15 @@ function createWizard(p, opts){
  </div>
  <div id="${p}-step-2" class="builder-step" style="display:none">
   <div class="field"><label>Поиск расы</label><input id="${p}-race-search" placeholder="эльф, гном, tiefling…"></div>
-  <div class="field"><label>Раса (${is5e?'Книга игрока, 5e':'каталог dnd.su'})</label><div id="${p}-race-grid" class="pick-grid"></div></div>
+  <div id="${p}-sources" class="row" style="margin-bottom:8px"></div>
+  <div class="field"><label>Раса</label><div id="${p}-race-grid" class="pick-grid"></div></div>
   <div class="notice small" id="${p}-race-info"></div>
   <div class="field" id="${p}-racial-mode-wrap"><label>Расовые бонусы</label><select id="${p}-racial-mode"><option value="flexible">Гибкие +2/+1 (2024)</option><option value="flexible3">Гибкие +1/+1/+1 (2024)</option><option value="table">По таблице расы (2014)</option></select></div>
   <div class="row" id="${p}-racial-row"></div>
  </div>
  <div id="${p}-step-3" class="builder-step" style="display:none">
   <div class="field"><label>Поиск класса</label><input id="${p}-class-search" placeholder="воин, маг, warlock…"></div>
-  <div class="field"><label>Класс (${is5e?'Книга игрока, 5e':'каталог dnd.su'})</label><div id="${p}-class-grid" class="pick-grid"></div></div>
+  <div class="field"><label>Класс</label><div id="${p}-class-grid" class="pick-grid"></div></div>
   <div class="notice small" id="${p}-class-info"></div>
   <div class="field"><label>Подкласс (необязательно, свободный текст)</label><input id="${p}-subclass" list="${p}-subclass-list" placeholder="например, Чемпион"><datalist id="${p}-subclass-list"></datalist></div>
  </div>
@@ -968,7 +969,8 @@ function createWizard(p, opts){
    if(is5e){
     const r=race();if(!r)return {};
     if(r.half_elf_choice){bonuses['CHA']=2;const a=E('rplus1a'),b=E('rplus1b');if(a)bonuses[a.value]=1;if(b)bonuses[b.value]=1;}
-    else Object.assign(bonuses,r.ability_bonuses_table||{});
+    else if(r.fixed_bonuses){Object.assign(bonuses,r.ability_bonuses_table||{});}
+    else{const a=E('rplus2'),b=E('rplus1');if(a&&b){bonuses[a.value]=2;bonuses[b.value]=1;}}
     return bonuses;
    }
    const mode=E('racial-mode').value;
@@ -1018,7 +1020,8 @@ function createWizard(p, opts){
   if(is5e){
    const r=race();
    if(r&&r.half_elf_choice){row.innerHTML='<span class="muted small">Полуэльф: +2 к Харизме автоматически, выбери две характеристики по +1:</span><label class="row">+1 <select id="'+p+'-rplus1a">'+opts('DEX')+'</select></label><label class="row">+1 <select id="'+p+'-rplus1b">'+opts('WIS')+'</select></label>';}
-   else{const b=r?Object.entries(r.ability_bonuses_table||{}).map(([k,v])=>k+' +'+v).join(', '):'—';row.innerHTML='<span class="muted small">Фиксированные бонусы расы (5e): '+escapeHtml(b||'—')+'</span>';}
+   else if(r&&r.fixed_bonuses){const b=Object.entries(r.ability_bonuses_table||{}).map(([k,v])=>k+' +'+v).join(', ');row.innerHTML='<span class="muted small">Фиксированные бонусы расы (PHB): '+escapeHtml(b||'—')+'</span>';}
+   else{row.innerHTML='<span class="muted small">Расширенный источник 5e: гибкие бонусы MPMM/Tasha</span><label class="row">+2 <select id="'+p+'-rplus2">'+opts('STR')+'</select></label><label class="row">+1 <select id="'+p+'-rplus1">'+opts('CON')+'</select></label>';}
    row.querySelectorAll('select').forEach(s=>s.onchange=updateSummary);
    updateSummary();return;
   }
@@ -1102,15 +1105,30 @@ function createWizard(p, opts){
   if(step===7)E('review').textContent=JSON.stringify(spec(),null,2);
   updateSummary();
  }
+ function sourceOk(item){
+  if(!catalog.sources||!sourceFilter)return true;
+  const src=item.sources||['dndsu'];
+  return src.some(s=>sourceFilter.has(s));
+ }
+ function renderSources(){
+  const wrap=E('sources');if(!wrap)return;
+  if(!catalog.sources){wrap.style.display='none';return;}
+  if(!sourceFilter)sourceFilter=new Set(catalog.sources.map(s=>s.id));
+  wrap.innerHTML='<span class="muted small">Источники:</span>'+catalog.sources.map(s=>'<label class="skill-chip"><input type="checkbox" data-source="'+s.id+'"'+(sourceFilter.has(s.id)?' checked':'')+' style="width:auto"> '+escapeHtml(s.label)+'</label>').join('');
+  wrap.querySelectorAll('[data-source]').forEach(ch=>ch.onchange=()=>{
+   sourceFilter=new Set(Array.from(wrap.querySelectorAll('[data-source]:checked')).map(x=>x.dataset.source));
+   renderRaceCards();renderClassCards();
+  });
+ }
  function renderRaceCards(){
   const q=E('race-search').value.trim().toLowerCase();
-  const items=catalog.races.filter(r=>!q||(r.name+' '+r.name_en).toLowerCase().includes(q));
+  const items=catalog.races.filter(r=>(!q||(r.name+' '+r.name_en).toLowerCase().includes(q))&&sourceOk(r));
   E('race-grid').innerHTML=items.map(r=>'<button type="button" class="pick-card'+(r.id===raceId?' selected':'')+'" data-race="'+r.id+'"><b>'+escapeHtml(r.name)+'</b><span class="sub">'+escapeHtml(r.name_en)+'</span><span class="chips"><span class="chip">'+escapeHtml(r.size)+'</span><span class="chip">скорость '+r.speed+'</span></span></button>').join('')||'<div class="muted small">Ничего не найдено</div>';
   E('race-grid').querySelectorAll('[data-race]').forEach(b=>b.onclick=()=>{raceId=b.dataset.race;renderRaceCards();raceInfo();});
  }
  function renderClassCards(){
   const q=E('class-search').value.trim().toLowerCase();
-  const items=catalog.classes.filter(c=>!q||(c.name+' '+c.name_en).toLowerCase().includes(q));
+  const items=catalog.classes.filter(c=>(!q||(c.name+' '+c.name_en).toLowerCase().includes(q))&&sourceOk(c));
   E('class-grid').innerHTML=items.map(c=>'<button type="button" class="pick-card'+(c.id===classId?' selected':'')+'" data-class="'+c.id+'"><b>'+escapeHtml(c.name)+'</b><span class="sub">'+escapeHtml(c.name_en)+'</span><span class="chips"><span class="chip">'+c.hit_die+'</span><span class="chip">спас. '+c.saving_throws.join('/')+'</span></span></button>').join('')||'<div class="muted small">Ничего не найдено</div>';
   E('class-grid').querySelectorAll('[data-class]').forEach(b=>b.onclick=()=>{classId=b.dataset.class;renderClassCards();classInfo();});
  }
@@ -1125,7 +1143,7 @@ function createWizard(p, opts){
   E('background').onchange=updateSummary;
   raceId='HUMAN';classId='FIGHTER';
   E('race-search').oninput=renderRaceCards;E('class-search').oninput=renderClassCards;
-  renderRaceCards();renderClassCards();
+  renderSources();renderRaceCards();renderClassCards();
   if(is5e){E('racial-mode-wrap').style.display='none';renderRacial();}
   else{E('racial-mode').onchange=renderRacial;renderRacial();}
   E('method').innerHTML=catalog.ability_methods.map(m=>'<option value="'+m+'">'+METHOD_LABELS[m]+'</option>').join('');

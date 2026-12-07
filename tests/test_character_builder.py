@@ -157,10 +157,17 @@ class FiveERulesetTests(unittest.TestCase):
         from app.character_builder import builder_catalog_5e
 
         catalog = builder_catalog_5e()
-        self.assertEqual(len(catalog["races"]), 9)
-        self.assertEqual(len(catalog["classes"]), 12)
+        # Expanded 5e: full engine catalogs with source groups.
+        self.assertEqual(len(catalog["races"]), len(Race))
+        self.assertEqual(len(catalog["classes"]), len(CharacterClass))
         self.assertEqual(len(catalog["backgrounds"]), 13)
         self.assertEqual(catalog["ability_methods"], ["point_buy", "standard", "rolled"])
+        self.assertEqual(len(catalog["sources"]), 9)
+        aarakocra = next(r for r in catalog["races"] if r["id"] == "AARAKOCRA")
+        self.assertIn("mpmm", aarakocra["sources"])
+        self.assertTrue(aarakocra["flexible_bonuses"])
+        dwarf = next(r for r in catalog["races"] if r["id"] == "DWARF")
+        self.assertTrue(dwarf["fixed_bonuses"])
 
     def test_half_elf_fixed_bonuses(self):
         data = build_character_data(self.wizard5e())
@@ -170,15 +177,35 @@ class FiveERulesetTests(unittest.TestCase):
         self.assertEqual(sheet["dexterity"], 15)  # 14 + 1 chosen
         self.assertEqual(sheet["wisdom"], 13)     # 12 + 1 chosen
 
-    def test_5e_rejects_non_phb_race_class_and_manual(self):
-        with self.assertRaises(ValueError):
-            build_character_data(self.wizard5e(race="AARAKOCRA"))
-        with self.assertRaises(ValueError):
-            build_character_data(self.wizard5e(**{"class": "ARTIFICER"}))
+    def test_5e_rejects_manual_and_bad_flexible(self):
         with self.assertRaises(ValueError):
             build_character_data(self.wizard5e(ability_method="manual"))
         with self.assertRaises(ValueError):
             build_character_data(self.wizard5e(racial_bonuses={"CHA": 1, "DEX": 1}))
+
+    def test_5e_extended_races_use_flexible_bonuses(self):
+        ranger = {
+            "name": "Кира", "race": "AARAKOCRA", "class": "RANGER",
+            "background": "outlander", "ruleset": "5e",
+            "ability_method": "standard",
+            "ability_scores": {"STR": 10, "DEX": 15, "CON": 13, "INT": 8, "WIS": 14, "CHA": 12},
+            "racial_bonuses": {"DEX": 2, "WIS": 1},
+            "skills": ["Nature", "Survival", "Stealth"],
+            "armor": "leather", "weapon": "Shortbow",
+        }
+        data = build_character_data(ranger)
+        self.assertEqual(data["dice20_sheet"]["ability_scores"]["dexterity"], 17)
+        self.assertEqual(data["dice20_sheet"]["ability_scores"]["wisdom"], 15)
+        # Artificer (Tasha) is allowed in expanded 5e.
+        artificer = {**ranger, "race": "HUMAN", "class": "ARTIFICER",
+                     "skills": ["Arcana", "Investigation"], "racial_bonuses": {}}
+        data = build_character_data(artificer)
+        self.assertEqual(data["class"], "Изобретатель")
+        # PHB races keep fixed bonuses even when the spec asks flexible.
+        dwarf = {**ranger, "race": "DWARF", "racial_bonuses": {"STR": 2, "CON": 1}}
+        data = build_character_data(dwarf)
+        self.assertEqual(data["dice20_sheet"]["ability_scores"]["strength"], 10)
+        self.assertEqual(data["dice20_sheet"]["ability_scores"]["constitution"], 15)
 
     def test_5e_phb_weapon_table_and_background_tool(self):
         fighter5e = {

@@ -214,6 +214,64 @@ PHB_WEAPONS: tuple[dict[str, Any], ...] = (
 )
 PHB_WEAPON_BY_ID = {w["id"]: w for w in PHB_WEAPONS}
 
+# Source groups for the expanded 5e catalogs (which printed source a race or
+# class is associated with; races may belong to several). Anything not
+# listed falls back to the catch-all dnd.su group.
+SOURCE_GROUPS: tuple[dict[str, Any], ...] = (
+    {"id": "phb", "label": "Книга игрока (PHB)"},
+    {"id": "mpmm", "label": "Mordenkainen Presents: Monsters of the Multiverse"},
+    {"id": "tasha", "label": "Tasha's Cauldron of Everything"},
+    {"id": "eberron", "label": "Eberron: Rising from the Last War"},
+    {"id": "ravnica", "label": "Guildmasters' Guide to Ravnica"},
+    {"id": "spelljammer", "label": "Spelljammer: Adventures in Space"},
+    {"id": "theros", "label": "Mythic Odysseys of Theros"},
+    {"id": "criticalrole", "label": "Critical Role / Wildemount"},
+    {"id": "dndsu", "label": "Прочее с dnd.su (UA, Midgard, Planeshift)"},
+)
+
+_RACE_SOURCES: dict[Race, tuple[str, ...]] = {
+    Race.HUMAN: ("phb",), Race.ELF: ("phb",), Race.DWARF: ("phb",),
+    Race.HALFLING: ("phb",), Race.GNOME: ("phb",), Race.HALF_ORC: ("phb",),
+    Race.TIEFLING: ("phb",), Race.HALF_ELF: ("phb",), Race.DRAGONBORN: ("phb",),
+    Race.AARAKOCRA: ("mpmm",), Race.AASIMAR: ("mpmm", "theros"), Race.BUGBEAR: ("mpmm",),
+    Race.CENTAUR: ("mpmm", "theros"), Race.FAIRY: ("mpmm",),
+    Race.FIRBOLG: ("mpmm",), Race.GENASI: ("mpmm",),
+    Race.GITHYANKI: ("mpmm",), Race.GITHZERAI: ("mpmm",),
+    Race.GOBLIN: ("mpmm",), Race.GOLIATH: ("mpmm", "theros"),
+    Race.HARENGON: ("mpmm",), Race.HOBGOBLIN: ("mpmm", "theros"),
+    Race.KENKU: ("mpmm",), Race.KOBOLD: ("mpmm",),
+    Race.LEONIN: ("mpmm", "theros"), Race.LIZARDFOLK: ("mpmm",),
+    Race.SATYR: ("mpmm", "theros"), Race.SHIFTER: ("mpmm", "eberron"),
+    Race.TABAXI: ("mpmm",), Race.TRITON: ("mpmm",),
+    Race.CHANGELING: ("eberron",), Race.KALASHTAR: ("eberron",),
+    Race.WARFORGED: ("eberron",),
+    Race.LOXODON: ("ravnica",), Race.MINOTAUR: ("ravnica", "theros"),
+    Race.SIMIC_HYBRID: ("ravnica",), Race.VEDALKEN: ("ravnica",),
+    Race.ASTRAL_ELF: ("spelljammer",), Race.AUTOGNOME: ("spelljammer",),
+    Race.GIFF: ("spelljammer",), Race.HADOZEE: ("spelljammer",),
+    Race.PLASMOID: ("spelljammer",), Race.THRI_KREEN: ("spelljammer", "mpmm"),
+    Race.VERDAN: ("criticalrole",), Race.LOCATHAH: ("criticalrole",),
+}
+
+_CLASS_SOURCES: dict[CharacterClass, tuple[str, ...]] = {
+    CharacterClass.ARTIFICER: ("tasha",),
+    CharacterClass.WARRIOR_SIDEKICK: ("tasha",),
+    CharacterClass.SPELLCASTER_SIDEKICK: ("tasha",),
+    CharacterClass.EXPERT_SIDEKICK: ("tasha",),
+    CharacterClass.BLOOD_HUNTER: ("criticalrole",),
+}
+
+
+def race_sources(race: Race) -> list[str]:
+    return list(_RACE_SOURCES.get(race, ("dndsu",)))
+
+
+def class_sources(char_class: CharacterClass) -> list[str]:
+    if char_class in PHB_CLASSES:
+        return ["phb"]
+    return list(_CLASS_SOURCES.get(char_class, ("dndsu",)))
+
+
 
 # --- Armor catalog (own short table). kind: light/medium/heavy/none/unarmored
 ARMORS: tuple[dict[str, Any], ...] = (
@@ -578,9 +636,28 @@ def _phb_bonuses(spec: dict[str, Any], race: Race) -> dict[str, int]:
             raise ValueError("Полуэльф (5e): нужно ровно две разные характеристики для +1.")
         return {"CHA": 2, **{code: 1 for code in chosen}}
     table = PHB_RACIAL_BONUSES.get(race)
-    if table is None:
-        raise ValueError("Раса не входит в Книгу игрока (5e).")
-    return dict(table)
+    if table is not None:
+        return dict(table)
+    # Extended 5e sources (MPMM/Tasha and later) use flexible bonuses:
+    # +2/+1 to two different abilities, or +1 to three.
+    raw = spec.get("racial_bonuses")
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(
+            "Для этой расы фиксированных бонусов 5e нет — укажи гибкие +2/+1 "
+            "(или +1 трём характеристикам)."
+        )
+    bonuses: dict[str, int] = {}
+    for code, value in raw.items():
+        key = str(code).strip().upper()
+        if key not in ABILITIES:
+            raise ValueError(f"Гибкие бонусы (5e): неизвестная характеристика «{code}».")
+        try:
+            bonuses[key] = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Гибкие бонусы (5e) должны быть целыми числами.") from exc
+    if sorted(bonuses.values(), reverse=True) not in ([2, 1], [1, 1, 1]):
+        raise ValueError("Гибкие бонусы (5e): +2/+1 двум разным характеристикам или +1 трём разным.")
+    return bonuses
 
 
 def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict[str, Any]:
@@ -599,15 +676,9 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
     char_class = _enum_by_value(CharacterClass, spec.get("class"), "Класс")
     background_id = str(spec.get("background") or "").strip()
     if is_5e:
-        if race not in PHB_RACIAL_BONUSES and race is not PHB_HALF_ELF:
-            raise ValueError(
-                "Раса «" + race_display_name(race) + "» не входит в Книгу игрока (5e): "
-                "доступны человек, эльф, дварф, полурослик, гном, полуэльф, полуорк, тифлинг, драконорожденный."
-            )
-        if char_class not in PHB_CLASSES:
-            raise ValueError(
-                "Класс «" + class_display_name(char_class) + "» не входит в Книгу игрока (5e)."
-            )
+        # Expanded 5e: PHB races keep fixed bonuses; other catalog races use
+        # flexible MPMM/Tasha-style bonuses (see _phb_bonuses). Classes come
+        # from the full engine catalog (PHB + later 5e sources + dnd.su).
         background = PHB_BACKGROUND_BY_ID.get(background_id) or BACKGROUND_BY_ID.get(background_id)
     else:
         background = BACKGROUND_BY_ID.get(background_id)
@@ -997,10 +1068,11 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
 def builder_catalog_5e() -> dict[str, Any]:
     """Strict PHB (5e) catalog for the dedicated creation tab."""
     races = []
-    for race in list(PHB_RACIAL_BONUSES) + [PHB_HALF_ELF]:
+    for race in Race:
         bonuses_table = dict(PHB_RACIAL_BONUSES.get(race, {}))
         if race is PHB_HALF_ELF:
             bonuses_table = {"CHA": 2}  # + two chosen +1s are picked in the wizard
+        fixed = race in PHB_RACIAL_BONUSES or race is PHB_HALF_ELF
         races.append({
             "id": race.name,
             "value": race.value,
@@ -1010,12 +1082,19 @@ def builder_catalog_5e() -> dict[str, Any]:
             "speed": RACIAL_SPEED[race],
             "ability_bonuses_table": bonuses_table,
             "half_elf_choice": race is PHB_HALF_ELF,
+            "fixed_bonuses": fixed,
+            "flexible_bonuses": not fixed,
+            "sources": race_sources(race),
             "features": [f.name for f in RACIAL_FEATURES.get(race, [])],
             "languages": ["Общий", _RACE_LANGUAGES[race]] if race in _RACE_LANGUAGES else ["Общий"],
         })
-    classes = [c for c in list_classes() if CharacterClass[c["id"]] in PHB_CLASSES]
+    classes = []
+    for entry in list_classes():
+        member = CharacterClass[entry["id"]]
+        classes.append({**entry, "sources": class_sources(member)})
     return {
         "ruleset": "5e",
+        "sources": list(SOURCE_GROUPS),
         "races": races,
         "classes": classes,
         "backgrounds": [
