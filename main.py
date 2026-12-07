@@ -1115,6 +1115,29 @@ def handle_session_command(user_id, peer_id, text):
 # the administrator who initiated them. A second person cannot confirm them.
 _pending_campaign_switches = {}
 _pending_new_campaigns = {}
+# (peer_id, user_id) pairs that already received the first-contact hint
+# for plain (non-/мастер) text; in-memory only, resets with the process.
+_first_contact_greeted: set[tuple[int, int]] = set()
+
+
+def _maybe_greet_first_contact(user_id, peer_id) -> bool:
+    """One-time hint when a player types plain text instead of /мастер.
+
+    Returns True when a greeting was sent. The Long Poll loop otherwise
+    silently ignores non-command text, which strands first-time players
+    who write «привет» or describe an action without the prefix.
+    """
+    key = (int(peer_id), int(user_id))
+    if key in _first_contact_greeted:
+        return False
+    _first_contact_greeted.add(key)
+    send_message(
+        peer_id,
+        "Привет! Я бот-мастер этой беседы 🎲\n"
+        "Опиши своё действие после команды /мастер — например: /мастер Осматриваюсь вокруг\n"
+        "Все команды одной строкой: /помощь",
+    )
+    return True
 _CAMPAIGN_SWITCH_TTL = 300
 _VK_GROUP_CHAT_PEER_MIN = 2_000_000_000
 
@@ -2710,6 +2733,7 @@ def main():
                     continue
 
                 if not lower.startswith(("/мастер", "!мастер")):
+                    _maybe_greet_first_contact(user_id, peer_id)
                     continue
 
                 party.register_member(peer_id, user_id)

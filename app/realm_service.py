@@ -514,6 +514,7 @@ class RealmVKService:
                     parent_name=location.name,
                     campaign_id=session.campaign.id,
                 )
+                repo.upsert(location, session.campaign.id)
                 session.campaign.current_location = location.name
                 CampaignRepository(db).update(session.campaign)
                 db.commit()

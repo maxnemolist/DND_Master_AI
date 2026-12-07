@@ -672,5 +672,97 @@ class SessionPartyHydrationTests(unittest.TestCase):
                     item.stop()
 
 
+class FirstContactGreetingTests(unittest.TestCase):
+    """Playtest finding: plain text must not fall into silent void."""
+
+    def test_greeting_sent_once_per_player_and_peer(self):
+        import main
+
+        sent = []
+        main._first_contact_greeted.clear()
+        with patch.object(main, "send_message", lambda peer, text, **k: sent.append(text)):
+            self.assertTrue(main._maybe_greet_first_contact(42, 9001))
+            self.assertFalse(main._maybe_greet_first_contact(42, 9001))
+            self.assertTrue(main._maybe_greet_first_contact(43, 9001))
+        self.assertEqual(len(sent), 2)
+        self.assertIn("/мастер", sent[0])
+
+
+class LocationCanonicalizationTests(unittest.TestCase):
+    """Playtest finding: «Ворнец» (typo) must link to «Воронец», not a phantom."""
+
+    def _repo(self):
+        from db.database import get_engine, get_session_factory, init_db
+        from db.repositories.campaign_repo import CampaignRepository
+        from db.repositories.location_repo import LocationRepository
+        from world.campaign import Campaign
+        from world.location import Location
+
+        engine = get_engine("sqlite:///:memory:")
+        init_db(engine)
+        factory = get_session_factory(engine)
+        campaign = Campaign(name="Канвас")
+        with factory() as db:
+            CampaignRepository(db).save(campaign)
+            db.commit()
+            repo = LocationRepository(db)
+            repo.upsert(Location(
+                name="Воронец", description="Город.", connections=["Староста"],
+            ), campaign.id)
+            elder = Location(
+                name="Староста", description="Дом старосты.", connections=["Ворнец"],
+            )
+            repo.upsert(elder, campaign.id)
+            db.commit()
+            return factory, campaign, elder
+
+    def test_misspelled_exit_links_to_existing_place(self):
+        from bot.world_navigation import (
+            closest_existing_location_name, create_exit_stubs,
+        )
+        from db.repositories.location_repo import LocationRepository
+
+        factory, campaign, elder = self._repo()
+        campaign_id = campaign.id
+        with factory() as db:
+            repo = LocationRepository(db)
+            self.assertEqual(
+                closest_existing_location_name(repo, "Ворнец", campaign_id),
+                "Воронец",
+            )
+            self.assertIsNone(
+                closest_existing_location_name(repo, "Далёкая галактика", campaign_id)
+            )
+            created = create_exit_stubs(
+                repo, elder.connections,
+                parent_name=elder.name, campaign_id=campaign_id,
+            )
+            repo.upsert(elder, campaign_id)
+            db.commit()
+            self.assertEqual(created, 0)
+            self.assertEqual(elder.connections, ["Воронец"])
+            self.assertIsNone(repo.get_by_name("Ворнец", campaign_id))
+            voronets = repo.get_by_name("Воронец", campaign_id)
+            self.assertIn("Староста", voronets.connections)
+
+    def test_change_location_canonicalises_misspelled_destination(self):
+        import asyncio
+
+        from bot.world_navigation import change_location
+        from db.repositories.location_repo import LocationRepository
+
+        factory, campaign, elder = self._repo()
+        session = SimpleNamespace(
+            campaign=campaign,
+            current_location=elder,
+            npcs={},
+            ollama_client=None,
+        )
+        dest = asyncio.run(change_location(
+            session, "Ворнец", db_factory=factory,
+        ))
+        self.assertEqual(dest.name, "Воронец")
+
+
 if __name__ == "__main__":
     unittest.main()

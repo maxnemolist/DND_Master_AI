@@ -18,6 +18,7 @@ preserved, and the row is updated in place.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -43,6 +44,34 @@ class LocationChangeError(RuntimeError):
             f"Cannot change location to {destination!r}"
             + (f": {reason}" if reason else ""),
         )
+
+
+def closest_existing_location_name(
+    loc_repo: LocationRepository,
+    name: str,
+    campaign_id: str,
+    *,
+    threshold: float = 0.85,
+) -> str | None:
+    """Closest existing location name for a possibly misspelled one.
+
+    Generated graphs occasionally contain near-duplicate names for the
+    same place (e.g. an exit to «Ворнец» next to the real «Воронец»).
+    Without canonicalisation the misspelling becomes a phantom stub
+    location and travel lands the party in an empty duplicate.
+    """
+    wanted = str(name or "").strip().casefold()
+    if len(wanted) < 5:
+        return None
+    best: str | None = None
+    best_ratio = 0.0
+    for location in loc_repo.list_by_campaign(campaign_id):
+        ratio = difflib.SequenceMatcher(
+            None, wanted, (location.name or "").casefold()
+        ).ratio()
+        if ratio > best_ratio:
+            best, best_ratio = location.name, ratio
+    return best if best_ratio >= threshold else None
 
 
 def create_exit_stubs(
@@ -77,6 +106,17 @@ def create_exit_stubs(
         if not clean or clean == parent_name:
             continue
         existing = loc_repo.get_by_name(clean, campaign_id)
+        if existing is None:
+            # A misspelled exit («Ворнец») must link to the real place
+            # («Воронец»), not spawn a phantom duplicate location. The
+            # caller's connections list is rewritten in place; callers
+            # re-upsert the parent row after this returns.
+            canonical = closest_existing_location_name(loc_repo, clean, campaign_id)
+            if canonical is not None and canonical != parent_name:
+                for index, raw in enumerate(connections):
+                    if str(raw).strip() == clean:
+                        connections[index] = canonical
+                existing = loc_repo.get_by_name(canonical, campaign_id)
         if existing is None:
             stub = Location(
                 name=clean,
@@ -185,9 +225,22 @@ async def change_location(
     def _load_destination() -> Location | None:
         db_session = db_factory()
         try:
-            return LocationRepository(db_session).get_by_name(
-                destination_name, campaign_id,
-            )
+            repo = LocationRepository(db_session)
+            dest = repo.get_by_name(destination_name, campaign_id)
+            if dest is None:
+                # Generated exits sometimes misspell an existing place
+                # («Ворнец» for «Воронец»); travel there must land in the
+                # real location, not a newly generated phantom duplicate.
+                canonical = closest_existing_location_name(
+                    repo, destination_name, campaign_id
+                )
+                if canonical is not None:
+                    logger.info(
+                        "LOCATION canonicalised %r -> %r campaign=%s",
+                        destination_name, canonical, campaign_id,
+                    )
+                    dest = repo.get_by_name(canonical, campaign_id)
+            return dest
         finally:
             db_session.close()
 
@@ -264,6 +317,9 @@ async def change_location(
                     parent_name=final_dest.name,
                     campaign_id=campaign_id,
                 )
+                # Stub creation may canonicalise a misspelled connection
+                # name in place; persist the corrected parent row too.
+                loc_repo.upsert(final_dest, campaign_id)
 
             CampaignRepository(db_session).update(session.campaign)
 
