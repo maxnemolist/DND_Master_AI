@@ -134,6 +134,87 @@ BACKGROUNDS: tuple[dict[str, Any], ...] = (
 )
 BACKGROUND_BY_ID = {b["id"]: b for b in BACKGROUNDS}
 
+# --- 5e (PHB) strict catalogs ---
+# Fixed racial bonus table for the nine PHB races. Half-Elf is "choice":
+# CHA+2 plus two chosen +1s (validated in build_character_data).
+PHB_RACIAL_BONUSES: dict[Race, dict[str, int]] = {
+    Race.HUMAN: {c: 1 for c in ("STR", "DEX", "CON", "INT", "WIS", "CHA")},
+    Race.ELF: {"DEX": 2},
+    Race.DWARF: {"CON": 2},
+    Race.HALFLING: {"DEX": 2},
+    Race.GNOME: {"INT": 2},
+    Race.HALF_ORC: {"STR": 2, "CON": 1},
+    Race.TIEFLING: {"CHA": 2, "INT": 1},
+    Race.DRAGONBORN: {"STR": 2, "CHA": 1},
+}
+PHB_HALF_ELF = Race.HALF_ELF
+PHB_CLASSES: tuple[CharacterClass, ...] = (
+    CharacterClass.BARBARIAN, CharacterClass.BARD, CharacterClass.CLERIC,
+    CharacterClass.DRUID, CharacterClass.FIGHTER, CharacterClass.MONK,
+    CharacterClass.PALADIN, CharacterClass.RANGER, CharacterClass.ROGUE,
+    CharacterClass.SORCERER, CharacterClass.WARLOCK, CharacterClass.WIZARD,
+)
+
+# PHB backgrounds: skills + tool proficiency (flavor) + feature name (flavor).
+PHB_BACKGROUNDS: tuple[dict[str, Any], ...] = (
+    {"id": "acolyte", "name": "Прислужник", "skills": ["Insight", "Religion"], "tool": "—", "feat": "Убежище верующих", "gold": 15},
+    {"id": "charlatan", "name": "Шарлатан", "skills": ["Deception", "Sleight of Hand"], "tool": "Набор для подделки", "feat": "Ловкий обманщик", "gold": 15},
+    {"id": "criminal", "name": "Преступник", "skills": ["Deception", "Stealth"], "tool": "Воровские инструменты", "feat": "Связи в теневом мире", "gold": 15},
+    {"id": "entertainer", "name": "Артист", "skills": ["Acrobatics", "Performance"], "tool": "Музыкальный инструмент", "feat": "Звезда сцены", "gold": 15},
+    {"id": "folk_hero", "name": "Народный герой", "skills": ["Animal Handling", "Survival"], "tool": "Ремесленные инструменты", "feat": "Сельский уроженец", "gold": 10},
+    {"id": "guild_artisan", "name": "Ремесленник гильдии", "skills": ["Insight", "Persuasion"], "tool": "Ремесленные инструменты", "feat": "Член гильдии", "gold": 15},
+    {"id": "hermit", "name": "Отшельник", "skills": ["Medicine", "Religion"], "tool": "Набор травника", "feat": "Открытие", "gold": 5},
+    {"id": "noble", "name": "Вельможа", "skills": ["History", "Persuasion"], "tool": "Игровой набор", "feat": "Привилегированное положение", "gold": 25},
+    {"id": "outlander", "name": "Изгнанник", "skills": ["Athletics", "Survival"], "tool": "Музыкальный инструмент", "feat": "Уроженец дикой местности", "gold": 10},
+    {"id": "sage", "name": "Мудрец", "skills": ["Arcana", "History"], "tool": "—", "feat": "Исследователь", "gold": 10},
+    {"id": "sailor", "name": "Моряк", "skills": ["Athletics", "Perception"], "tool": "Навигационные инструменты", "feat": "Морские ноги", "gold": 10},
+    {"id": "soldier", "name": "Солдат", "skills": ["Athletics", "Intimidation"], "tool": "Игральные кости", "feat": "Воинское звание", "gold": 10},
+    {"id": "urchin", "name": "Беспризорник", "skills": ["Sleight of Hand", "Stealth"], "tool": "Воровские инструменты", "feat": "Городские связи", "gold": 10},
+)
+PHB_BACKGROUND_BY_ID = {b["id"]: b for b in PHB_BACKGROUNDS}
+
+# PHB weapon table (brief standard stats): id, RU name, dice, damage type RU,
+# category, property words RU.
+PHB_WEAPONS: tuple[dict[str, Any], ...] = (
+    {"id": "Club", "name": "Дубина", "damage": "1d4", "damage_type": "Дробящий", "category": "simple melee", "properties": []},
+    {"id": "Dagger", "name": "Кинжал", "damage": "1d4", "damage_type": "Колющий", "category": "simple melee", "properties": ["Финты", "Лёгкое", "Метательное"]},
+    {"id": "Greatclub", "name": "Большая дубина", "damage": "1d8", "damage_type": "Дробящий", "category": "simple melee", "properties": ["Двуручное"]},
+    {"id": "Handaxe", "name": "Топор", "damage": "1d6", "damage_type": "Режущий", "category": "simple melee", "properties": ["Лёгкое", "Метательное"]},
+    {"id": "Javelin", "name": "Дротик", "damage": "1d6", "damage_type": "Колющий", "category": "simple melee", "properties": ["Метательное"]},
+    {"id": "Light Hammer", "name": "Лёгкий молот", "damage": "1d4", "damage_type": "Дробящий", "category": "simple melee", "properties": ["Лёгкое", "Метательное"]},
+    {"id": "Mace", "name": "Булава", "damage": "1d6", "damage_type": "Дробящий", "category": "simple melee", "properties": []},
+    {"id": "Quarterstaff", "name": "Боевой посох", "damage": "1d6", "damage_type": "Дробящий", "category": "simple melee", "properties": ["Универсальное"]},
+    {"id": "Sickle", "name": "Серп", "damage": "1d4", "damage_type": "Режущий", "category": "simple melee", "properties": ["Лёгкое"]},
+    {"id": "Spear", "name": "Копьё", "damage": "1d6", "damage_type": "Колющий", "category": "simple melee", "properties": ["Метательное", "Универсальное"]},
+    {"id": "Dart", "name": "Дротик метательный", "damage": "1d4", "damage_type": "Колющий", "category": "simple ranged", "properties": ["Финты", "Метательное"]},
+    {"id": "Light Crossbow", "name": "Лёгкий арбалет", "damage": "1d8", "damage_type": "Колющий", "category": "simple ranged", "properties": ["Боеприпасы", "Двуручное"]},
+    {"id": "Shortbow", "name": "Короткий лук", "damage": "1d6", "damage_type": "Колющий", "category": "simple ranged", "properties": ["Боеприпасы", "Двуручное"]},
+    {"id": "Sling", "name": "Праща", "damage": "1d4", "damage_type": "Дробящий", "category": "simple ranged", "properties": ["Боеприпасы"]},
+    {"id": "Battleaxe", "name": "Боевой топор", "damage": "1d8", "damage_type": "Режущий", "category": "martial melee", "properties": ["Универсальное"]},
+    {"id": "Flail", "name": "Кистень", "damage": "1d8", "damage_type": "Дробящий", "category": "martial melee", "properties": []},
+    {"id": "Glaive", "name": "Глефа", "damage": "1d10", "damage_type": "Режущий", "category": "martial melee", "properties": ["Тяжёлое", "Досягаемость", "Двуручное"]},
+    {"id": "Greataxe", "name": "Секира", "damage": "1d12", "damage_type": "Режущий", "category": "martial melee", "properties": ["Тяжёлое", "Двуручное"]},
+    {"id": "Greatsword", "name": "Двуручный меч", "damage": "2d6", "damage_type": "Режущий", "category": "martial melee", "properties": ["Тяжёлое", "Двуручное"]},
+    {"id": "Halberd", "name": "Алебарда", "damage": "1d10", "damage_type": "Режущий", "category": "martial melee", "properties": ["Тяжёлое", "Досягаемость", "Двуручное"]},
+    {"id": "Lance", "name": "Копьё кавалерийское", "damage": "1d12", "damage_type": "Колющий", "category": "martial melee", "properties": ["Досягаемость"]},
+    {"id": "Longsword", "name": "Длинный меч", "damage": "1d8", "damage_type": "Режущий", "category": "martial melee", "properties": ["Универсальное"]},
+    {"id": "Maul", "name": "Кувалда", "damage": "2d6", "damage_type": "Дробящий", "category": "martial melee", "properties": ["Тяжёлое", "Двуручное"]},
+    {"id": "Morningstar", "name": "Моргенштерн", "damage": "1d8", "damage_type": "Колющий", "category": "martial melee", "properties": []},
+    {"id": "Pike", "name": "Пика", "damage": "1d10", "damage_type": "Колющий", "category": "martial melee", "properties": ["Тяжёлое", "Досягаемость", "Двуручное"]},
+    {"id": "Rapier", "name": "Рапира", "damage": "1d8", "damage_type": "Колющий", "category": "martial melee", "properties": ["Финты"]},
+    {"id": "Scimitar", "name": "Скимитар", "damage": "1d6", "damage_type": "Режущий", "category": "martial melee", "properties": ["Финты", "Лёгкое"]},
+    {"id": "Shortsword", "name": "Короткий меч", "damage": "1d6", "damage_type": "Колющий", "category": "martial melee", "properties": ["Финты", "Лёгкое"]},
+    {"id": "Trident", "name": "Трезубец", "damage": "1d6", "damage_type": "Колющий", "category": "martial melee", "properties": ["Метательное", "Универсальное"]},
+    {"id": "War Pick", "name": "Клевей", "damage": "1d8", "damage_type": "Колющий", "category": "martial melee", "properties": []},
+    {"id": "Warhammer", "name": "Боевой молот", "damage": "1d8", "damage_type": "Дробящий", "category": "martial melee", "properties": ["Универсальное"]},
+    {"id": "Whip", "name": "Хлыст", "damage": "1d4", "damage_type": "Режущий", "category": "martial melee", "properties": ["Финты", "Досягаемость"]},
+    {"id": "Hand Crossbow", "name": "Ручной арбалет", "damage": "1d6", "damage_type": "Колющий", "category": "martial ranged", "properties": ["Боеприпасы", "Лёгкое"]},
+    {"id": "Heavy Crossbow", "name": "Тяжёлый арбалет", "damage": "1d10", "damage_type": "Колющий", "category": "martial ranged", "properties": ["Боеприпасы", "Тяжёлое", "Двуручное"]},
+    {"id": "Longbow", "name": "Длинный лук", "damage": "1d8", "damage_type": "Колющий", "category": "martial ranged", "properties": ["Боеприпасы", "Тяжёлое", "Двуручное"]},
+)
+PHB_WEAPON_BY_ID = {w["id"]: w for w in PHB_WEAPONS}
+
+
 # --- Armor catalog (own short table). kind: light/medium/heavy/none/unarmored
 ARMORS: tuple[dict[str, Any], ...] = (
     {"id": "none", "name": "Без доспеха", "kind": "none", "base": 10, "dex_max": None, "groups": ("light", "medium", "heavy")},
@@ -382,6 +463,8 @@ def _validate_base_scores(spec: dict[str, Any]) -> dict[str, int]:
             if not 3 <= value <= 18:
                 raise ValueError(f"Бросок 4к6: {code}={value} вне диапазона 3–18.")
     elif method == "manual":
+        if str(spec.get("ruleset") or "") == "5e":
+            raise ValueError("Режим 5e: характеристики — покупка очков, стандартный массив или броски.")
         for code, value in scores.items():
             if not 3 <= value <= 20:
                 raise ValueError(f"Ручной ввод: {code}={value} вне диапазона 3–20.")
@@ -473,8 +556,40 @@ def _compute_ac(
     return ac
 
 
-def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
-    """Validate a wizard spec and build the Dice20-import-shaped data dict."""
+def _phb_bonuses(spec: dict[str, Any], race: Race) -> dict[str, int]:
+    """Fixed PHB racial bonuses; Half-Elf adds two chosen +1s to CHA+2."""
+    if race is PHB_HALF_ELF:
+        raw = spec.get("racial_bonuses")
+        if not isinstance(raw, dict):
+            raise ValueError("Полуэльф (5e): укажи две характеристики для +1.")
+        chosen: list[str] = []
+        for code, value in raw.items():
+            key = str(code).strip().upper()
+            if key not in ABILITIES or key == "CHA":
+                raise ValueError("Полуэльф (5e): бонусы +1 не могут быть ХАРИЗМОЙ или неизвестной характеристикой.")
+            try:
+                ivalue = int(value)  # type: ignore[arg-type]
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Полуэльф (5e): бонусы должны быть числами.") from exc
+            if ivalue != 1:
+                raise ValueError("Полуэльф (5e): выбираемые бонусы — по +1.")
+            chosen.append(key)
+        if len(chosen) != 2 or len(set(chosen)) != 2:
+            raise ValueError("Полуэльф (5e): нужно ровно две разные характеристики для +1.")
+        return {"CHA": 2, **{code: 1 for code in chosen}}
+    table = PHB_RACIAL_BONUSES.get(race)
+    if table is None:
+        raise ValueError("Раса не входит в Книгу игрока (5e).")
+    return dict(table)
+
+
+def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict[str, Any]:
+    """Validate a wizard spec and build the Dice20-import-shaped data dict.
+
+    ``ruleset="5e"`` enforces the strict PHB variant: nine races with
+    fixed bonuses, twelve PHB classes, PHB backgrounds and weapon table.
+    """
+    is_5e = ruleset == "5e" or str(spec.get("ruleset") or "") == "5e"
     if not isinstance(spec, dict):
         raise ValueError("Данные конструктора должны быть объектом.")
     name = str(spec.get("name") or "").strip()[:100]
@@ -483,12 +598,24 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
     race = _enum_by_value(Race, spec.get("race"), "Раса")
     char_class = _enum_by_value(CharacterClass, spec.get("class"), "Класс")
     background_id = str(spec.get("background") or "").strip()
-    background = BACKGROUND_BY_ID.get(background_id)
+    if is_5e:
+        if race not in PHB_RACIAL_BONUSES and race is not PHB_HALF_ELF:
+            raise ValueError(
+                "Раса «" + race_display_name(race) + "» не входит в Книгу игрока (5e): "
+                "доступны человек, эльф, дварф, полурослик, гном, полуэльф, полуорк, тифлинг, драконорожденный."
+            )
+        if char_class not in PHB_CLASSES:
+            raise ValueError(
+                "Класс «" + class_display_name(char_class) + "» не входит в Книгу игрока (5e)."
+            )
+        background = PHB_BACKGROUND_BY_ID.get(background_id) or BACKGROUND_BY_ID.get(background_id)
+    else:
+        background = BACKGROUND_BY_ID.get(background_id)
     if background is None:
         raise ValueError(f"Предыстория «{background_id}» не найдена в каталоге конструктора.")
 
     base_scores = _validate_base_scores(spec)
-    bonuses = _racial_bonuses(spec, race)
+    bonuses = _phb_bonuses(spec, race) if is_5e else _racial_bonuses(spec, race)
     final_scores = {
         code: base_scores[code] + bonuses.get(code, 0) for code in ABILITIES
     }
@@ -559,20 +686,48 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Щит недоступен с этим доспехом для данного класса.")
 
     weapon_name_en = str(spec.get("weapon") or "").strip()
-    weapon_item = ITEM_CATALOG.get(weapon_name_en)
-    if weapon_item is None:
-        # Accept Russian display names too.
-        for catalog_name, item in ITEM_CATALOG.items():
-            if _WEAPON_NAME_RU.get(catalog_name, "").casefold() == weapon_name_en.casefold():
-                weapon_item, weapon_name_en = item, catalog_name
-                break
-    if not isinstance(weapon_item, Weapon):
-        raise ValueError(f"Оружие «{spec.get('weapon')}» не найдено в каталоге.")
-    weapon_is_martial = "martial" in str(weapon_item.weapon_category.value).casefold()
+    weapon_stats: dict[str, Any]
+    if is_5e:
+        phb_weapon = PHB_WEAPON_BY_ID.get(weapon_name_en)
+        if phb_weapon is None:
+            phb_weapon = next(
+                (w for w in PHB_WEAPONS if w["name"].casefold() == weapon_name_en.casefold()),
+                None,
+            )
+        if phb_weapon is None:
+            raise ValueError(f"Оружие «{spec.get('weapon')}» не найдено в таблице оружия PHB.")
+        weapon_stats = {
+            "name_en": phb_weapon["id"],
+            "name_ru": phb_weapon["name"],
+            "damage": phb_weapon["damage"],
+            "damage_type_ru": phb_weapon["damage_type"],
+            "properties_ru": list(phb_weapon["properties"]),
+            "category": phb_weapon["category"],
+        }
+        weapon_is_martial = "martial" in weapon_stats["category"]
+    else:
+        weapon_item = ITEM_CATALOG.get(weapon_name_en)
+        if weapon_item is None:
+            for catalog_name, item in ITEM_CATALOG.items():
+                if _WEAPON_NAME_RU.get(catalog_name, "").casefold() == weapon_name_en.casefold():
+                    weapon_item, weapon_name_en = item, catalog_name
+                    break
+        if not isinstance(weapon_item, Weapon):
+            raise ValueError(f"Оружие «{spec.get('weapon')}» не найдено в каталоге.")
+        weapon_is_martial = "martial" in str(weapon_item.weapon_category.value).casefold()
+        weapon_stats = {
+            "name_en": weapon_item.name,
+            "name_ru": _WEAPON_NAME_RU.get(weapon_item.name, weapon_item.name),
+            "damage": weapon_item.damage_dice,
+            "damage_type_ru": _DAMAGE_TYPE_RU.get(weapon_item.damage_type, weapon_item.damage_type.value),
+            "properties_ru": [_PROPERTY_RU.get(prop.value, prop.value) for prop in weapon_item.properties],
+            "category": weapon_item.weapon_category.value,
+            "_finesse": any(prop.value == "Finesse" for prop in weapon_item.properties),
+        }
     if weapon_is_martial and char_class not in _MARTIAL_CLASSES and \
             char_class not in (CharacterClass.ROGUE, CharacterClass.BARD):
         raise ValueError(
-            f"Класс «{class_display_name(char_class)}» не владеет воинским оружием «{weapon_item.name}»."
+            f"Класс «{class_display_name(char_class)}» не владеет воинским оружием «{weapon_stats['name_ru']}»."
         )
 
     take_gold = bool(spec.get("take_gold"))
@@ -636,19 +791,20 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
     )
 
     # Weapon attack row (sheet shape used by vk_combat._weapon_from_sheet_attacks).
-    property_words = [_PROPERTY_RU.get(p.value, p.value) for p in weapon_item.properties]
+    property_words = list(weapon_stats["properties_ru"])
     ability_word = "dexterity" if (
-        "Finesse" in [p.value for p in weapon_item.properties]
-        or "Ranged" in str(weapon_item.weapon_category)
+        bool(weapon_stats.get("_finesse"))
+        or "Финты" in property_words
+        or "ranged" in str(weapon_stats["category"]).casefold()
     ) else "strength"
     ability_code_for_weapon = {"strength": "STR", "dexterity": "DEX"}[ability_word]
     attack_bonus = modifiers[ability_code_for_weapon] + proficiency
-    weapon_ru = _WEAPON_NAME_RU.get(weapon_item.name, weapon_item.name)
+    weapon_ru = str(weapon_stats["name_ru"])
     attacks = [{
         "name": weapon_ru,
         "attack_bonus": attack_bonus,
-        "damage": weapon_item.damage_dice,
-        "damage_type": _DAMAGE_TYPE_RU.get(weapon_item.damage_type, weapon_item.damage_type.value),
+        "damage": str(weapon_stats["damage"]),
+        "damage_type": str(weapon_stats["damage_type_ru"]),
         "notes": ", ".join(property_words),
         "ability": ability_word,
         "proficient": True,
@@ -671,8 +827,8 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
     inventory_items.append({
         "id": "weapon-1", "name": weapon_ru, "category": "weapon",
         "quantity": 1, "equipped": True, "weight": None, "cost": "",
-        "damage": weapon_item.damage_dice,
-        "damage_type": _DAMAGE_TYPE_RU.get(weapon_item.damage_type, ""),
+        "damage": str(weapon_stats["damage"]),
+        "damage_type": str(weapon_stats["damage_type_ru"]),
         "ac_value": None, "properties": property_words,
     })
     if not take_gold:
@@ -722,7 +878,7 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
         "subclass": subclass_name,
         "background": background["name"],
         "level": 1,
-        "ruleset": "2024",
+        "ruleset": "5e" if is_5e else "2024",
         "experience": 0,
         "ability_scores": {_ABILITY_WORD[c]: final_scores[c] for c in ABILITIES},
         "ability_modifiers": {_ABILITY_WORD[c]: modifiers[c] for c in ABILITIES},
@@ -754,7 +910,7 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
         "resources": [],
         "features": class_feature_lines,
         "racial_traits": racial_feature_lines,
-        "feats": [background["feat"]],
+        "feats": [background["feat"]] + ([f"Инструмент: {background['tool']}"] if background.get("tool") not in (None, "—") else []),
         "feature_details": [],
         "spells": [str(s) for s in [*cantrips_raw, *spells_raw]],
         "creatures": [],
@@ -780,7 +936,7 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
         "background": background["name"],
         "alignment": alignment,
         "level": "1",
-        "ruleset": "2024",
+        "ruleset": "5e" if is_5e else "2024",
         "experience": "0",
         "strength": str(final_scores["STR"]),
         "dexterity": str(final_scores["DEX"]),
@@ -799,7 +955,7 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
         "attacks": attacks,
         "features": "\n".join(class_feature_lines),
         "racial_traits": "\n".join(racial_feature_lines),
-        "feats": background["feat"],
+        "feats": background["feat"] + (f"\nИнструмент: {background['tool']}" if background.get("tool") not in (None, "—") else ""),
         "equipment": "\n".join(dice20_sheet["equipment_lines"]),
         "languages": "\n".join(languages),
         "spells": dice20_sheet["spells"],
@@ -829,6 +985,7 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
     data["pdf_hash"] = f"builder-{digest}"
     data["builder"] = {
         "version": 1,
+        "ruleset": "5e" if is_5e else "2024",
         "ability_method": str(spec.get("ability_method") or "point_buy"),
         "racial_bonus_mode": str(spec.get("racial_bonus_mode") or "flexible"),
         "race_id": race.name,
@@ -837,9 +994,67 @@ def build_character_data(spec: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def create_character_row(vk_user_id: int, spec: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def builder_catalog_5e() -> dict[str, Any]:
+    """Strict PHB (5e) catalog for the dedicated creation tab."""
+    races = []
+    for race in list(PHB_RACIAL_BONUSES) + [PHB_HALF_ELF]:
+        bonuses_table = dict(PHB_RACIAL_BONUSES.get(race, {}))
+        if race is PHB_HALF_ELF:
+            bonuses_table = {"CHA": 2}  # + two chosen +1s are picked in the wizard
+        races.append({
+            "id": race.name,
+            "value": race.value,
+            "name": race_display_name(race),
+            "name_en": race.value,
+            "size": RACIAL_SIZE[race].value,
+            "speed": RACIAL_SPEED[race],
+            "ability_bonuses_table": bonuses_table,
+            "half_elf_choice": race is PHB_HALF_ELF,
+            "features": [f.name for f in RACIAL_FEATURES.get(race, [])],
+            "languages": ["Общий", _RACE_LANGUAGES[race]] if race in _RACE_LANGUAGES else ["Общий"],
+        })
+    classes = [c for c in list_classes() if CharacterClass[c["id"]] in PHB_CLASSES]
+    return {
+        "ruleset": "5e",
+        "races": races,
+        "classes": classes,
+        "backgrounds": [
+            {**b, "skills_ru": [SKILL_NAME_RU[Skill(s)] for s in b["skills"]]}
+            for b in PHB_BACKGROUNDS
+        ],
+        "skills": [SKILL_NAME_RU[s] for s in Skill],
+        "abilities": [
+            {"code": code, "name": _ABILITY_NAME_RU[code], "label": _ABILITY_LABEL_RU[code]}
+            for code in ABILITIES
+        ],
+        "ability_methods": ["point_buy", "standard", "rolled"],
+        "point_buy_budget": POINT_BUY_BUDGET,
+        "point_buy_cost": {str(k): v for k, v in POINT_BUY_COST.items()},
+        "standard_array": list(STANDARD_ARRAY),
+        "armors": [
+            {"id": a["id"], "name": a["name"], "kind": a["kind"],
+             "base": a["base"], "dex_max": a["dex_max"], "groups": list(a["groups"])}
+            for a in ARMORS
+        ],
+        "weapons": list(PHB_WEAPONS),
+        "spells": [
+            {"name": s.name, "level": s.level}
+            for s in SPELL_CATALOG.values()
+        ],
+        "alignments": [
+            "Законопослушно-добрый", "Нейтрально-добрый", "Хаотично-добрый",
+            "Законопослушно-нейтральный", "Истинно нейтральный",
+            "Хаотично-нейтральный", "Законопослушно-злой",
+            "Нейтрально-злой", "Хаотично-злой",
+        ],
+    }
+
+
+def create_character_row(
+    vk_user_id: int, spec: dict[str, Any], ruleset: str = "builder"
+) -> tuple[int, dict[str, Any]]:
     """Validate the spec and persist a new VK character row."""
-    data = build_character_data(spec)
+    data = build_character_data(spec, ruleset=ruleset)
     character_id, message = characters.save_character(int(vk_user_id), data)
     if character_id is None:
         raise ValueError("Такой персонаж уже создан (одинаковая карточка конструктора).")

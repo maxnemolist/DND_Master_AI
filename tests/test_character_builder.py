@@ -139,6 +139,64 @@ class BuildDataTests(unittest.TestCase):
         self.assertEqual(data["race"], "Дварф")
 
 
+class FiveERulesetTests(unittest.TestCase):
+    def wizard5e(self, **overrides):
+        spec = {
+            "name": "Элара", "race": "HALF_ELF", "class": "WIZARD",
+            "background": "sage", "ruleset": "5e",
+            "ability_method": "standard",
+            "ability_scores": {"STR": 8, "DEX": 14, "CON": 13, "INT": 15, "WIS": 12, "CHA": 10},
+            "racial_bonuses": {"DEX": 1, "WIS": 1},
+            "skills": ["Arcana", "History"], "armor": "none", "weapon": "Quarterstaff",
+            "cantrips": ["Fire Bolt"],
+        }
+        spec.update(overrides)
+        return spec
+
+    def test_5e_catalog_sizes(self):
+        from app.character_builder import builder_catalog_5e
+
+        catalog = builder_catalog_5e()
+        self.assertEqual(len(catalog["races"]), 9)
+        self.assertEqual(len(catalog["classes"]), 12)
+        self.assertEqual(len(catalog["backgrounds"]), 13)
+        self.assertEqual(catalog["ability_methods"], ["point_buy", "standard", "rolled"])
+
+    def test_half_elf_fixed_bonuses(self):
+        data = build_character_data(self.wizard5e())
+        self.assertEqual(data["ruleset"], "5e")
+        sheet = data["dice20_sheet"]["ability_scores"]
+        self.assertEqual(sheet["charisma"], 12)   # 10 + 2 fixed
+        self.assertEqual(sheet["dexterity"], 15)  # 14 + 1 chosen
+        self.assertEqual(sheet["wisdom"], 13)     # 12 + 1 chosen
+
+    def test_5e_rejects_non_phb_race_class_and_manual(self):
+        with self.assertRaises(ValueError):
+            build_character_data(self.wizard5e(race="AARAKOCRA"))
+        with self.assertRaises(ValueError):
+            build_character_data(self.wizard5e(**{"class": "ARTIFICER"}))
+        with self.assertRaises(ValueError):
+            build_character_data(self.wizard5e(ability_method="manual"))
+        with self.assertRaises(ValueError):
+            build_character_data(self.wizard5e(racial_bonuses={"CHA": 1, "DEX": 1}))
+
+    def test_5e_phb_weapon_table_and_background_tool(self):
+        fighter5e = {
+            "name": "Рагна", "race": "HUMAN", "class": "FIGHTER",
+            "background": "soldier", "ruleset": "5e",
+            "ability_method": "standard",
+            "ability_scores": {"STR": 15, "DEX": 13, "CON": 14, "INT": 10, "WIS": 12, "CHA": 8},
+            "skills": ["Athletics", "Survival"], "armor": "chain_mail", "weapon": "Longbow",
+        }
+        data = build_character_data(fighter5e)
+        self.assertEqual(data["attacks"][0]["name"], "Длинный лук")
+        self.assertEqual(data["attacks"][0]["damage"], "1d8")
+        self.assertEqual(data["attacks"][0]["ability"], "dexterity")
+        self.assertTrue(any("Игральные кости" in f for f in data["dice20_sheet"]["feats"]))
+        with self.assertRaises(ValueError):
+            build_character_data({**fighter5e, "class": "WIZARD", "skills": ["Arcana", "History"]})
+
+
 class PersistenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
