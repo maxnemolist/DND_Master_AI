@@ -637,7 +637,7 @@ function renderCharacterSheet(c){
  }
  $('character-editor').innerHTML=
   '<div class="sheet-shell">'+
-   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div><div class="portrait-actions"><label class="portrait-upload">📷 Загрузить фото<input id="portrait-file" type="file" accept="image/jpeg,image/png,image/webp"></label>'+(c.portrait_url?'<button class="btn portrait-remove" id="remove-portrait">Убрать фото</button>':'')+'<button class="btn portrait-remove" id="generate-illustration">🎨 Иллюстрация</button><span class="muted small">JPG, PNG или WebP · до 8 МБ</span></div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
+   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div><div class="portrait-actions"><label class="portrait-upload">📷 Загрузить фото<input id="portrait-file" type="file" accept="image/jpeg,image/png,image/webp"></label>'+(c.portrait_url?'<button class="btn portrait-remove" id="remove-portrait">Убрать фото</button>':'')+'<button class="btn portrait-remove" id="generate-illustration">🎨 Иллюстрация</button><button class="btn portrait-remove" id="level-up-btn" title="Начислить опыт до следующего уровня">⬆ Повысить уровень</button><span class="muted small">JPG, PNG или WebP · до 8 МБ</span></div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
    pendingHtml+
    '<div class="sheet-hero">'+
     '<div class="sheet-hp"><div class="sheet-hp-top"><div><div class="sheet-hp-value">'+hp+' <small>/ '+(maxHp||'—')+' HP</small></div><div class="sheet-hp-state">'+(maxHp?(hp===maxHp?'Полное здоровье':hp<=0?'Без сознания':'Текущее состояние'):'Максимум HP не распознан')+'</div></div><span class="sheet-chip">♥ Хиты</span></div><div class="sheet-hp-track"><div class="sheet-hp-fill" style="width:'+percent+'%"></div></div></div>'+
@@ -696,6 +696,15 @@ function renderCharacterSheet(c){
    status('character-status',r.message,'ok');
   }catch(e){status('character-status',e.message,'error');btn.disabled=false;}
  });
+ const levelUpBtn=$('level-up-btn');
+ if(levelUpBtn)levelUpBtn.onclick=async()=>{
+  levelUpBtn.disabled=true;
+  try{
+   const r=await api('/api/characters/'+c.id+'/levelup/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+   if(r.character){selectedCharacterData=r.character;renderCharacterSheet(selectedCharacterData);}
+   status('character-status',r.message,'ok');
+  }catch(e){status('character-status',e.message,'error');levelUpBtn.disabled=false;}
+ };
  const removePortrait=$('remove-portrait');
  if(removePortrait)removePortrait.onclick=async()=>{
   if(!confirm('Убрать загруженный портрет персонажа?'))return;
@@ -2386,6 +2395,42 @@ def apply_levelup_choice_web(character_id: int, payload: dict[str, Any]) -> dict
     levelup_module.init_levelup()
     levelup_module.backfill_choices(owner, int(character_id))
     ok, message = levelup_module.apply_choice(owner, int(character_id), selection)
+    if not ok:
+        raise ValueError(message)
+    return {
+        "ok": True,
+        "message": message,
+        "character": get_player_character_detail(character_id),
+    }
+
+
+def level_up_next(character_id: int) -> dict[str, Any]:
+    """Panel "level up" button: grant XP to the next level threshold."""
+    owner = _character_owner_id(character_id)
+    if owner is None:
+        raise ValueError("Персонаж не найден.")
+    row = characters.get_character(owner, int(character_id))
+    if not row:
+        raise ValueError("Персонаж не найден.")
+    data = json.loads(row[2])
+    game_state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
+    try:
+        level = int(data.get("level") or game_state.get("level") or 1)
+    except (TypeError, ValueError):
+        level = 1
+    level = max(1, min(20, level))
+    if level >= 20:
+        raise ValueError("Персонаж уже максимального (20) уровня.")
+    try:
+        xp = max(int(data.get("experience") or 0), int(game_state.get("experience") or 0))
+    except (TypeError, ValueError):
+        xp = 0
+    from engine.character import XP_THRESHOLDS
+
+    needed = int(XP_THRESHOLDS[level + 1]) - xp
+    if needed <= 0:
+        needed = 1
+    ok, message = characters.adjust_experience(owner, int(character_id), needed)
     if not ok:
         raise ValueError(message)
     return {
@@ -4704,6 +4749,9 @@ class AdminHandler(BaseHTTPRequestHandler):
                     "ok": True, "id": character_id,
                     "character": get_player_character_detail(character_id),
                 })
+            elif re.fullmatch(r"/api/characters/\d+/levelup/next", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                self._json(200, level_up_next(character_id))
             elif re.fullmatch(r"/api/characters/\d+/levelup/apply", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 self._json(200, apply_levelup_choice_web(character_id, self._read_json()))

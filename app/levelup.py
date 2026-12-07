@@ -231,79 +231,241 @@ def parse_selection(text: str) -> dict[str, Any]:
     raise ValueError("Формат: /уровень выбрать +2 СИЛ | +1 СИЛ ТЕЛ | черта Крепкий")
 
 
-def _recompute_after_asi(data: dict[str, Any], old_scores: dict[str, int], new_scores: dict[str, int]) -> None:
-    """Shift derived bonuses by modifier deltas (preserves custom adjustments)."""
-    def mod(score: int) -> int:
-        return (int(score) - 10) // 2
+def _sheet_armor_kind(
+    data: dict[str, Any],
+    old_scores: dict[str, int] | None = None,
+) -> str:
+    """Armor category for AC delta computation, from sheet inventory/equipment."""
+    try:
+        from app.character_builder import ARMORS
+    except Exception:
+        return "none"
+    by_name = {a["name"].casefold(): a["kind"] for a in ARMORS}
+    sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+    if str(sheet.get("armor_kind") or ""):
+        return str(sheet["armor_kind"])
+    for item in sheet.get("inventory") or []:
+        if not isinstance(item, dict) or not item.get("equipped"):
+            continue
+        if str(item.get("category") or "").casefold() != "armor":
+            continue
+        name = str(item.get("name") or "").strip()
+        if name.casefold() == "щит":
+            continue
+        if name.casefold() in by_name:
+            return by_name[name.casefold()]
+    equipment = str(data.get("equipment") or "").casefold()
+    for armor_name, kind in by_name.items():
+        if armor_name in equipment:
+            return kind
+    # Sheets built before armor_kind was recorded have no armor row for
+    # unarmored defense: detect it by matching the stored AC formula.
+    stored_kind = str(sheet.get("armor_kind") or "")
+    if stored_kind:
+        return stored_kind
+    if old_scores:
+        def _m(code):
+            return (int(old_scores.get(code, 10)) - 10) // 2
 
-    deltas = {
-        code: mod(new_scores[code]) - mod(old_scores[code])
-        for code in ABILITY_CODES
-    }
-    if not any(deltas.values()):
-        # Still sync sheet scores below.
-        pass
-    sheet = data.get("dice20_sheet")
-    if isinstance(sheet, dict):
+        try:
+            stored_ac = int(data.get("armor_class") or sheet.get("armor_class") or 0)
+        except (TypeError, ValueError):
+            stored_ac = 0
+        member = _class_enum(data.get("class"))
+        member_name = getattr(member, "name", "")
+        if member_name == "BARBARIAN" and stored_ac == 10 + _m("DEX") + _m("CON"):
+            return "unarmored_barbarian"
+        if member_name == "MONK" and stored_ac == 10 + _m("DEX") + _m("WIS"):
+            return "unarmored_monk"
+    return "none"
+
+
+def recompute_derived(
+    data: dict[str, Any],
+    old_scores: dict[str, int],
+    new_scores: dict[str, int],
+    *,
+    old_level: int | None = None,
+    new_level: int | None = None,
+) -> None:
+    """Recompute every derived sheet value after scores and/or level change.
+
+    Skills, saves, attacks, initiative, passive perception, proficiency
+    bonus, AC (by armor kind), HP (from CON change) and hit dice are all
+    brought back in sync with the new scores/level.
+    """
+    from engine.character import CLASS_SAVING_THROWS, compute_proficiency_bonus
+
+    def mod(score: Any) -> int:
+        try:
+            return (int(score) - 10) // 2
+        except (TypeError, ValueError):
+            return 0
+
+    try:
+        level_now = int(new_level or data.get("level") or 1)
+    except (TypeError, ValueError):
+        level_now = 1
+    level_now = max(1, min(20, level_now))
+    try:
+        level_before = int(old_level or level_now)
+    except (TypeError, ValueError):
+        level_before = level_now
+    prof_new = compute_proficiency_bonus(level_now)
+    prof_old = compute_proficiency_bonus(max(1, min(20, level_before)))
+    deltas = {code: mod(new_scores[code]) - mod(old_scores[code]) for code in ABILITY_CODES}
+    old_mods = {code: mod(old_scores[code]) for code in ABILITY_CODES}
+    new_mods = {code: mod(new_scores[code]) for code in ABILITY_CODES}
+
+    if new_level is not None:
+        data["level"] = str(level_now)
+    data["proficiency_bonus"] = f"+{prof_new}"
+
+    sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else None
+    if sheet is not None:
         scores = sheet.get("ability_scores") if isinstance(sheet.get("ability_scores"), dict) else {}
         mods = sheet.get("ability_modifiers") if isinstance(sheet.get("ability_modifiers"), dict) else {}
         for code in ABILITY_CODES:
             word = _ABILITY_WORD[code]
             scores[word] = int(new_scores[code])
-            mods[word] = mod(new_scores[code])
+            mods[word] = new_mods[code]
         sheet["ability_scores"] = scores
         sheet["ability_modifiers"] = mods
-        # Skills: shift by linked ability delta.
-        wis_delta = 0
+        sheet["proficiency_bonus"] = prof_new
+        if new_level is not None:
+            sheet["level"] = level_now
+            size = sheet.get("hit_die_size")
+            if not size:
+                import re as _re
+
+                m = _re.search(r"d\s*(\d+)", str(data.get("hit_dice") or sheet.get("hit_dice") or ""))
+                size = int(m.group(1)) if m else 8
+            sheet["hit_dice"] = f"{level_now}d{int(size)}"
+            data["hit_dice"] = sheet["hit_dice"]
+        # Skills: full recompute from flags.
+        perception_bonus = None
         for skill in sheet.get("skills") or []:
             if not isinstance(skill, dict):
                 continue
-            word = str(skill.get("ability") or "")
-            code = next((c for c, w in _ABILITY_WORD.items() if w == word), None)
-            if code and isinstance(skill.get("bonus"), (int, float)):
-                skill["bonus"] = int(skill["bonus"]) + deltas[code]
-                if skill.get("name") == "Восприятие":
-                    wis_delta = deltas[code]
-        # Saving throws: labels СИЛ/ЛОВ/...
-        labels = {"STR": "СИЛ", "DEX": "ЛОВ", "CON": "ТЕЛ", "INT": "ИНТ", "WIS": "МДР", "CHA": "ХАР"}
-        saves = sheet.get("saving_throws") if isinstance(sheet.get("saving_throws"), dict) else {}
-        for code, label in labels.items():
-            if label in saves:
-                try:
-                    saves[label] = f"{int(str(saves[label]).replace('+','')) + deltas[code]:+d}"
-                except (TypeError, ValueError):
-                    pass
-        sheet["saving_throws"] = saves
-        data["saving_throws"] = saves
-        # Attacks: shift by delta of the attack ability.
-        for attack in sheet.get("attacks") or []:
-            if not isinstance(attack, dict):
-                continue
-            word = str(attack.get("ability") or "strength")
+            word = str(skill.get("ability") or "strength")
             code = next((c for c, w in _ABILITY_WORD.items() if w == word), "STR")
-            if isinstance(attack.get("attack_bonus"), (int, float)):
-                attack["attack_bonus"] = int(attack["attack_bonus"]) + deltas[code]
-        data["attacks"] = sheet.get("attacks", data.get("attacks", []))
-        # Initiative & passive perception.
-        adjust = int(data.get("initiative_bonus_adjust") or 0)
-        initiative = mod(new_scores["DEX"]) + adjust
-        sheet["initiative"] = initiative
-        data["initiative"] = f"{initiative:+d}"
-        perception = next(
-            (int(s["bonus"]) for s in sheet.get("skills") or []
-             if isinstance(s, dict) and s.get("name") == "Восприятие" and isinstance(s.get("bonus"), (int, float))),
-            None,
-        )
-        passive = 10 + (perception if perception is not None else mod(new_scores["WIS"]))
-        sheet["passive_perception"] = passive
-        data["passive_perception"] = str(passive)
-        # Skills top-level dict mirrors sheet skills when present.
+            bonus = new_mods[code]
+            if skill.get("proficient"):
+                bonus += prof_new * (2 if skill.get("expertise") else 1)
+            skill["bonus"] = bonus
+            if skill.get("name") == "Восприятие":
+                perception_bonus = bonus
         if isinstance(sheet.get("skills"), list) and sheet["skills"]:
             data["skills"] = {
                 str(s["name"]): f"{int(s['bonus']):+d}"
                 for s in sheet["skills"]
                 if isinstance(s, dict) and s.get("name") and isinstance(s.get("bonus"), (int, float))
             }
+        # Saving throws: recompute from class proficiencies when known.
+        member = _class_enum(data.get("class"))
+        labels = {"STR": "СИЛ", "DEX": "ЛОВ", "CON": "ТЕЛ", "INT": "ИНТ", "WIS": "МДР", "CHA": "ХАР"}
+        saves = sheet.get("saving_throws") if isinstance(sheet.get("saving_throws"), dict) else {}
+        if member is not None and hasattr(member, "name"):
+            prof_saves = {a.name for a in CLASS_SAVING_THROWS.get(member, ())}
+            for code, label in labels.items():
+                saves[label] = f"{new_mods[code] + (prof_new if code in prof_saves else 0):+d}"
+        else:
+            for code, label in labels.items():
+                if label in saves:
+                    try:
+                        saves[label] = f"{int(str(saves[label]).replace('+', '')) + deltas[code]:+d}"
+                    except (TypeError, ValueError):
+                        pass
+        sheet["saving_throws"] = saves
+        data["saving_throws"] = saves
+        # Attacks: preserve each attack's own adjustment, swap mod/prof.
+        for attack in sheet.get("attacks") or []:
+            if not isinstance(attack, dict):
+                continue
+            word = str(attack.get("ability") or "strength")
+            code = next((c for c, w in _ABILITY_WORD.items() if w == word), "STR")
+            if isinstance(attack.get("attack_bonus"), (int, float)):
+                adjustment = int(attack["attack_bonus"]) - old_mods[code] - (prof_old if attack.get("proficient") else 0)
+                attack["attack_bonus"] = new_mods[code] + adjustment + (prof_new if attack.get("proficient") else 0)
+        if sheet.get("attacks"):
+            data["attacks"] = sheet["attacks"]
+        # Initiative & passive perception.
+        adjust = int(data.get("initiative_bonus_adjust") or 0)
+        initiative = new_mods["DEX"] + adjust
+        sheet["initiative"] = initiative
+        data["initiative"] = f"{initiative:+d}"
+        passive = 10 + (perception_bonus if perception_bonus is not None else new_mods["WIS"])
+        sheet["passive_perception"] = passive
+        data["passive_perception"] = str(passive)
+
+    # AC delta by armor kind.
+    kind = _sheet_armor_kind(data, old_scores)
+    if kind == "heavy":
+        ac_delta = 0
+    elif kind == "medium":
+        ac_delta = min(new_mods["DEX"], 2) - min(old_mods["DEX"], 2)
+    elif kind == "unarmored_barbarian":
+        ac_delta = deltas["DEX"] + deltas["CON"]
+    elif kind == "unarmored_monk":
+        ac_delta = deltas["DEX"] + deltas["WIS"]
+    else:  # light / none
+        ac_delta = deltas["DEX"]
+    if ac_delta:
+        for holder in (data, sheet or {}):
+            raw_ac = holder.get("armor_class")
+            if raw_ac not in (None, ""):
+                try:
+                    holder["armor_class"] = str(int(raw_ac) + ac_delta) if isinstance(raw_ac, str) else int(raw_ac) + ac_delta
+                except (TypeError, ValueError):
+                    pass
+
+    # HP from CON modifier change (retroactive per level).
+    con_delta = deltas["CON"]
+    if con_delta:
+        hp_gain = con_delta * level_now
+        state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
+        if state.get("max_hp") is not None:
+            try:
+                state["max_hp"] = int(state["max_hp"]) + hp_gain
+                state["current_hp"] = max(0, min(int(state["max_hp"]), int(state.get("current_hp") or 0) + hp_gain))
+                data["game_state"] = state
+            except (TypeError, ValueError):
+                pass
+        if data.get("max_hp") not in (None, ""):
+            try:
+                data["max_hp"] = str(int(data["max_hp"]) + hp_gain)
+                data["hp"] = str(max(0, min(int(data["max_hp"]), int(data.get("hp") or 0) + hp_gain)))
+            except (TypeError, ValueError):
+                pass
+        if sheet is not None and isinstance(data.get("game_state"), dict):
+            gs = data["game_state"]
+            if gs.get("max_hp") is not None:
+                sheet["max_hp"] = gs["max_hp"]
+                sheet["current_hp"] = gs.get("current_hp")
+
+
+def _recompute_after_asi(data, old_scores, new_scores):
+    recompute_derived(data, old_scores, new_scores)
+
+
+def recompute_sheet_for_level(vk_user_id: int, character_id: int, old_level: int, new_level: int) -> bool:
+    """Sync sheet derived values after a level change (proficiency etc.)."""
+    def mutate(data: dict[str, Any]) -> None:
+        scores: dict[str, int] = {}
+        for code in ABILITY_CODES:
+            word = _ABILITY_WORD[code]
+            raw = data.get(word)
+            if raw in (None, ""):
+                sheet = data.get("dice20_sheet") if isinstance(data.get("dice20_sheet"), dict) else {}
+                raw = (sheet.get("ability_scores") or {}).get(word, 10)
+            try:
+                scores[code] = int(raw)
+            except (TypeError, ValueError):
+                scores[code] = 10
+        recompute_derived(data, scores, scores, old_level=old_level, new_level=new_level)
+
+    ok, _result = characters.update_character_data(vk_user_id, character_id, mutate)
+    return bool(ok)
 
 
 def apply_choice(
@@ -374,15 +536,19 @@ def apply_choice(
             data["initiative_bonus_adjust"] = int(data.get("initiative_bonus_adjust") or 0) + 5
         for code in ABILITY_CODES:
             data[_ABILITY_WORD[code]] = str(new_scores[code])
-        _recompute_after_asi(data, old_scores, new_scores)
+        try:
+            _lvl_now = int(data.get("level") or choice_level)
+        except (TypeError, ValueError):
+            _lvl_now = choice_level
+        recompute_derived(data, old_scores, new_scores, old_level=_lvl_now, new_level=_lvl_now)
         # Tough: CON increase already shifted bonuses; add +2 HP per level.
         if feat_id == "tough":
             try:
                 level_now = int(data.get("level") or 1)
             except (TypeError, ValueError):
                 level_now = choice_level
-            con_delta_mod = (new_scores["CON"] - 10) // 2 - (old_scores["CON"] - 10) // 2
-            hp_gain = 2 * max(1, min(20, level_now)) + con_delta_mod * max(1, min(20, level_now))
+            # CON-modifier HP is already handled by recompute_derived.
+            hp_gain = 2 * max(1, min(20, level_now))
             state = data.get("game_state") if isinstance(data.get("game_state"), dict) else {}
             if state.get("max_hp") is not None:
                 state["max_hp"] = int(state["max_hp"]) + hp_gain

@@ -75,7 +75,7 @@ class LevelupChoiceTests(unittest.TestCase):
         sheet = data["dice20_sheet"]
         self.assertEqual(sheet["ability_scores"]["strength"], 19)
         self.assertEqual(sheet["ability_modifiers"]["strength"], 4)
-        self.assertEqual(sheet["attacks"][0]["attack_bonus"], 6)  # was 5 (+3 STR)
+        self.assertEqual(sheet["attacks"][0]["attack_bonus"], 7)  # STR +4, proficiency +3 at level 7
         self.assertEqual(levelup.pending_choices(100, self.character_id), [])
 
     def test_apply_tough_feat(self):
@@ -108,6 +108,49 @@ class LevelupChoiceTests(unittest.TestCase):
         ok, _msg = levelup.apply_choice(100, self.character_id, "+2 СИЛ ТЕЛ")
         self.assertFalse(ok)  # +1/+1 form needs +1 prefix... "+2 X Y" invalid tokens
         self.assertEqual(len(levelup.pending_choices(100, self.character_id)), 1)
+
+
+class RecomputeAccuracyTests(LevelupChoiceTests):
+    def test_con_asi_updates_hp_and_unarmored_ac(self):
+        characters.adjust_experience(100, self.character_id, 9000)  # level 5
+        before = self._data()
+        self.assertEqual(before["game_state"]["max_hp"], 50)
+        ok, message = levelup.apply_choice(100, self.character_id, "+2 ТЕЛ")
+        self.assertTrue(ok, message)
+        data = self._data()
+        # CON 15→17: mod +2→+3, retroactive +1×5 levels.
+        self.assertEqual(data["game_state"]["max_hp"], 55)
+        # Unarmored barbarian AC = 10 + DEX(+1) + CON(+3) = 14.
+        self.assertEqual(data["armor_class"], "14")
+        self.assertEqual(data["dice20_sheet"]["armor_class"], 14)
+        self.assertEqual(data["saving_throws"]["ТЕЛ"], "+6")  # CON mod +3 + proficiency +3 (level 5)
+
+    def test_dex_asi_updates_ac_and_initiative(self):
+        characters.adjust_experience(100, self.character_id, 9000)
+        ok, message = levelup.apply_choice(100, self.character_id, "+2 ЛОВ")
+        self.assertTrue(ok, message)
+        data = self._data()
+        self.assertEqual(data["dexterity"], "15")
+        self.assertEqual(data["initiative"], "+2")
+        self.assertEqual(data["armor_class"], "14")  # 10 + DEX(+2) + CON(+2)
+
+    def test_level_up_next_updates_proficiency_everywhere(self):
+        import admin_server
+
+        characters.adjust_experience(100, self.character_id, 2700)  # level 4, prof +2
+        before = self._data()
+        ath_before = next(s["bonus"] for s in before["dice20_sheet"]["skills"] if s["name"] == "Атлетика")
+        result = admin_server.level_up_next(self.character_id)
+        self.assertTrue(result["ok"])
+        data = self._data()
+        self.assertEqual(data["level"], "5")
+        self.assertEqual(data["dice20_sheet"]["proficiency_bonus"], 3)
+        self.assertEqual(data["proficiency_bonus"], "+3")
+        self.assertEqual(data["hit_dice"], "5d12")
+        ath_after = next(s["bonus"] for s in data["dice20_sheet"]["skills"] if s["name"] == "Атлетика")
+        self.assertEqual(ath_after, ath_before + 1)
+        # STR save: mod +3, prof 2→3.
+        self.assertEqual(data["saving_throws"]["СИЛ"], "+6")
 
 
 class AdminLevelupWebTests(LevelupChoiceTests):

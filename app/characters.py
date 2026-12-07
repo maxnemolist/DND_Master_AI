@@ -2544,6 +2544,10 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
                 int(outcome.get("from_level") or 1), int(outcome["level_up"]),
                 campaign_id="",
             )
+            # Campaign path: level lives in the overlay, the sheet is shared
+            # across campaigns — syncing sheet level/proficiency here would
+            # leak this campaign's level into the others, so sheet recompute
+            # only happens on the legacy (sheet-scoped) path below.
             if _created:
                 _lvls = ", ".join(str(c["level"]) for c in _created)
                 message += (
@@ -2606,6 +2610,10 @@ def adjust_experience(vk_user_id, character_id, amount, peer_id=None):
             vk_user_id, character_id,
             int(outcome.get("from_level") or 1), int(outcome["level_up"]),
             campaign_id="",
+        )
+        _levelup.recompute_sheet_for_level(
+            vk_user_id, character_id,
+            int(outcome.get("from_level") or 1), int(outcome["level_up"]),
         )
         if _created:
             _lvls = ", ".join(str(c["level"]) for c in _created)

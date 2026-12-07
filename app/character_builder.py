@@ -995,6 +995,7 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
         "death_saves": {"successes": 0, "failures": 0},
         "weapon_masteries": [],
         "has_shield": shield,
+        "armor_kind": armor["kind"],
         "level_history": [],
         "source": "builder",
     }
