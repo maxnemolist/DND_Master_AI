@@ -473,7 +473,7 @@ async function openCampaign(id){
     const available=c.available_characters||[];
     const characterOptions=available.map(ch=>'<option value="'+ch.id+'">'+escapeHtml(ch.name)+' · VK '+ch.vk_user_id+'</option>').join('');
     const assignedHtml=assigned.length?assigned.map(ch=>
-      '<div class="notice"><b>'+escapeHtml(ch.name)+'</b><div class="small muted">VK '+ch.vk_user_id+' · персонаж #'+ch.character_id+' · HP '+ch.hp+'/'+ch.max_hp+' · КД '+(ch.ac??'—')+' · ур. '+(ch.level??'—')+' · опыт '+(ch.experience??'—')+' · золото '+(ch.gold??'—')+(ch.reputation?' · репутация '+ch.reputation.score+' ('+escapeHtml(ch.reputation.label)+')':'')+'</div><button class="btn danger" data-unassign="'+ch.character_id+'">Убрать из кампании</button></div>'
+      '<div class="notice"><b>'+escapeHtml(ch.name)+'</b><div class="small muted">VK '+ch.vk_user_id+' · персонаж #'+ch.character_id+' · HP '+ch.hp+'/'+ch.max_hp+' · КД '+(ch.ac??'—')+' · ур. '+(ch.level??'—')+' · опыт '+(ch.experience??'—')+' · золото '+(ch.gold??'—')+(ch.reputation?' · репутация '+ch.reputation.score+' ('+escapeHtml(ch.reputation.label)+')':'')+(ch.levelup_pending_count?' · ⬆ выбор улучшения: '+ch.levelup_pending_count:'')+'</div><button class="btn danger" data-unassign="'+ch.character_id+'">Убрать из кампании</button></div>'
     ).join(''):'<div class="notice">Персонажи ещё не назначены. Назначение не меняет исходную карточку.</div>';
     const locationsHtml=c.locations.map((l,i)=>
       '<div class="notice"><div class="field"><label>Название</label><input id="location-name-'+i+'" value="'+escapeHtml(l.name)+'"></div><div class="field"><label>Описание</label><textarea id="location-description-'+i+'">'+escapeHtml(l.description)+'</textarea></div><div class="field"><label>Переходы (JSON-массив имён)</label><input id="location-connections-'+i+'" value="'+escapeHtml(JSON.stringify(l.connections||[]))+'"></div><button class="btn" data-save-location="'+i+'">Сохранить локацию</button></div>'
@@ -628,9 +628,17 @@ function renderCharacterSheet(c){
   ? '<img src="'+escapeHtml(c.portrait_url)+'" alt="Портрет '+escapeHtml(c.name)+'">'
   : '<span>'+escapeHtml((c.name||'?').trim().slice(0,1).toUpperCase())+'</span>';
  const conditions=(c.conditions||[]).map(x=>'<span class="sheet-state">'+escapeHtml(x)+'</span>').join('');
+ let pendingHtml='';
+ if(c.levelup_pending&&c.levelup_pending.length){
+  const ch=c.levelup_pending[0];
+  const abOpts=sel=>abilityOrder.map(([code,label])=>'<option '+(code===sel?'selected':'')+' value="'+code+'">'+escapeHtml(label)+' ('+code+')</option>').join('');
+  const featBtns=[['Крепкий','+1 ТЕЛ, +2 HP/уровень'],['Бдительный','+5 к инициативе'],['Атлет','+1 СИЛ'],['Острый ум','+1 ИНТ']].map(([n,d])=>'<button class="btn" data-lu="feat" data-feat="'+escapeHtml(n)+'" title="'+escapeHtml(d)+'">Черта: '+escapeHtml(n)+'</button>').join('');
+  pendingHtml='<div class="notice" style="border-color:#87683c;background:#2a2118;margin:12px 16px 0"><b>⬆ Улучшение характеристики за '+ch.level+' уровень</b><div class="row" style="margin-top:8px;align-items:end"><label>+2 <select id="lu-a2">'+abOpts('STR')+'</select></label><button class="btn primary" data-lu="asi2">Применить +2</button><label>+1 <select id="lu-a1a">'+abOpts('STR')+'</select></label><label>+1 <select id="lu-a1b">'+abOpts('CON')+'</select></label><button class="btn" data-lu="split">Применить +1/+1</button></div><div class="row" style="margin-top:8px"><span class="muted small">Или черта:</span>'+featBtns+'</div><div class="muted small">В VK то же самое: /уровень выбрать +2 СИЛ</div></div>';
+ }
  $('character-editor').innerHTML=
   '<div class="sheet-shell">'+
    '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div><div class="portrait-actions"><label class="portrait-upload">📷 Загрузить фото<input id="portrait-file" type="file" accept="image/jpeg,image/png,image/webp"></label>'+(c.portrait_url?'<button class="btn portrait-remove" id="remove-portrait">Убрать фото</button>':'')+'<button class="btn portrait-remove" id="generate-illustration">🎨 Иллюстрация</button><span class="muted small">JPG, PNG или WebP · до 8 МБ</span></div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
+   pendingHtml+
    '<div class="sheet-hero">'+
     '<div class="sheet-hp"><div class="sheet-hp-top"><div><div class="sheet-hp-value">'+hp+' <small>/ '+(maxHp||'—')+' HP</small></div><div class="sheet-hp-state">'+(maxHp?(hp===maxHp?'Полное здоровье':hp<=0?'Без сознания':'Текущее состояние'):'Максимум HP не распознан')+'</div></div><span class="sheet-chip">♥ Хиты</span></div><div class="sheet-hp-track"><div class="sheet-hp-fill" style="width:'+percent+'%"></div></div></div>'+
     '<div class="sheet-metric"><span>Класс защиты</span><strong>'+displayValue(c.ac)+'</strong></div>'+
@@ -676,6 +684,18 @@ function renderCharacterSheet(c){
    status('character-status',r.provider==='ai'?'Иллюстрация сгенерирована моделью и сохранена как портрет.':'Локальная иллюстрация сохранена как портрет. Для нейросетевой генерации задай REALM_IMAGE_API_KEY в .env.','ok');
   }catch(e){status('character-status',e.message,'error');generateIllustration.disabled=false;}
  };
+ document.querySelectorAll('[data-lu]').forEach(btn=>btn.onclick=async()=>{
+  let selection='';
+  if(btn.dataset.lu==='asi2')selection='+2 '+$('lu-a2').value;
+  else if(btn.dataset.lu==='split')selection='+1 '+$('lu-a1a').value+' '+$('lu-a1b').value;
+  else selection='черта '+btn.dataset.feat;
+  btn.disabled=true;
+  try{
+   const r=await api('/api/characters/'+c.id+'/levelup/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({selection:selection})});
+   if(r.character){selectedCharacterData=r.character;renderCharacterSheet(selectedCharacterData);}
+   status('character-status',r.message,'ok');
+  }catch(e){status('character-status',e.message,'error');btn.disabled=false;}
+ });
  const removePortrait=$('remove-portrait');
  if(removePortrait)removePortrait.onclick=async()=>{
   if(!confirm('Убрать загруженный портрет персонажа?'))return;
@@ -1696,6 +1716,7 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                 "level": state.get("level", data.get("level")),
                 "experience": state.get("experience", data.get("experience")),
                 "gold": state.get("gold"),
+                "levelup_pending_count": len(_pending_levelup(int(character_id), backfill=False)),
                 "reputation": _campaign_character_reputation(
                     int(owner_id), int(character_id),
                     int(binding[0]) if binding else None,
@@ -2294,6 +2315,86 @@ def update_player_character_hit_dice(character_id: int, payload: dict[str, Any])
     }
 
 
+def _character_owner_id(character_id: int) -> int | None:
+    try:
+        with characters.connect() as db:
+            row = db.execute(
+                "SELECT vk_user_id FROM characters WHERE id=? AND active=1",
+                (int(character_id),),
+            ).fetchone()
+        return int(row[0]) if row else None
+    except Exception:
+        return None
+
+
+def _pending_levelup(character_id: int, *, backfill: bool = True) -> list[dict[str, Any]]:
+    """Pending ASI/feat choices for the sheet UI (backfills legacy levels)."""
+    owner = _character_owner_id(character_id)
+    if owner is None:
+        return []
+    try:
+        from app import levelup as levelup_module
+
+        levelup_module.init_levelup()
+        if backfill:
+            levelup_module.backfill_choices(owner, int(character_id))
+        return [
+            {"id": int(r["id"]), "level": int(r["level"])}
+            for r in levelup_module.pending_choices(owner, int(character_id))
+        ]
+    except Exception:
+        return []
+
+
+def levelup_state(character_id: int) -> dict[str, Any] | None:
+    owner = _character_owner_id(character_id)
+    if owner is None:
+        return None
+    return {
+        "character_id": int(character_id),
+        "vk_user_id": owner,
+        "pending": _pending_levelup(character_id),
+    }
+
+
+def apply_levelup_choice_web(character_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    """Apply a level-up choice from the panel (structured or text selection)."""
+    from app import levelup as levelup_module
+
+    owner = _character_owner_id(character_id)
+    if owner is None:
+        raise ValueError("Персонаж не найден.")
+    selection = str(payload.get("selection") or "").strip()
+    if not selection:
+        bonuses = payload.get("bonuses") if isinstance(payload.get("bonuses"), dict) else {}
+        if bonuses:
+            items = [(str(k).upper(), int(v)) for k, v in bonuses.items()]
+            if len(items) == 1 and items[0][1] == 2:
+                selection = f"+2 {items[0][0]}"
+            elif len(items) == 2 and all(v == 1 for _k, v in items):
+                selection = f"+1 {items[0][0]} {items[1][0]}"
+        if not selection and payload.get("feat"):
+            feat_raw = str(payload["feat"]).strip()
+            feat = next(
+                (f for f in levelup_module.FEATS
+                 if f["id"] == feat_raw or f["name"].casefold() == feat_raw.casefold()),
+                None,
+            )
+            selection = f"черта {feat['name']}" if feat else f"черта {feat_raw}"
+    if not selection:
+        raise ValueError("Не указан выбор улучшения.")
+    levelup_module.init_levelup()
+    levelup_module.backfill_choices(owner, int(character_id))
+    ok, message = levelup_module.apply_choice(owner, int(character_id), selection)
+    if not ok:
+        raise ValueError(message)
+    return {
+        "ok": True,
+        "message": message,
+        "character": get_player_character_detail(character_id),
+    }
+
+
 def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
     """Return a normalized, read-only view of one imported VK character."""
     path = Path(characters.DB_PATH)
@@ -2551,6 +2652,7 @@ def get_player_character_detail(character_id: int) -> dict[str, Any] | None:
         "ruleset": (data.get("dice20_sheet") or {}).get("ruleset", "") if isinstance(data.get("dice20_sheet"), dict) else "",
         "has_dice20_export": isinstance(data.get("dice20_export"), dict),
         "parser_warnings": _display_lines(data.get("parser_warnings")),
+        "levelup_pending": _pending_levelup(character_id),
     }
 
 
@@ -4401,6 +4503,9 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200, {"characters": list_player_characters()})
             elif path == "/api/characters/archived":
                 self._json(200, {"characters": list_archived_player_characters()})
+            elif re.fullmatch(r"/api/characters/\d+/levelup", path):
+                state = levelup_state(_int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647))
+                self._json(200 if state else 404, state or {"error": "Персонаж не найден."})
             elif re.fullmatch(r"/api/characters/\d+", path):
                 detail = get_player_character_detail(_int_value(path.rsplit("/", 1)[-1], "ID персонажа", 1, 2_147_483_647))
                 self._json(200 if detail else 404, {"character": detail} if detail else {"error": "Персонаж не найден."})
@@ -4599,6 +4704,9 @@ class AdminHandler(BaseHTTPRequestHandler):
                     "ok": True, "id": character_id,
                     "character": get_player_character_detail(character_id),
                 })
+            elif re.fullmatch(r"/api/characters/\d+/levelup/apply", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                self._json(200, apply_levelup_choice_web(character_id, self._read_json()))
             elif re.fullmatch(r"/api/characters/\d+/portrait", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 raw = self._read_portrait_upload()

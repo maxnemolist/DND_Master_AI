@@ -110,5 +110,33 @@ class LevelupChoiceTests(unittest.TestCase):
         self.assertEqual(len(levelup.pending_choices(100, self.character_id)), 1)
 
 
+class AdminLevelupWebTests(LevelupChoiceTests):
+    """The panel functions behind the sheet banner and apply endpoint."""
+
+    def test_detail_shows_pending_and_web_apply_works(self):
+        import admin_server
+
+        characters.adjust_experience(100, self.character_id, 23000)
+        detail = admin_server.get_player_character_detail(self.character_id)
+        self.assertEqual([p["level"] for p in detail["levelup_pending"]], [4])
+
+        result = admin_server.apply_levelup_choice_web(
+            self.character_id, {"bonuses": {"STR": 2}}
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["character"]["ability_scores"]["STR"]["score"], 19)
+        self.assertEqual(result["character"]["levelup_pending"], [])
+
+    def test_web_apply_feat_by_name(self):
+        import admin_server
+
+        characters.adjust_experience(100, self.character_id, 23000)
+        result = admin_server.apply_levelup_choice_web(
+            self.character_id, {"feat": "alert"}
+        )
+        self.assertTrue(result["ok"])
+        self.assertIn("Бдительный", result["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
