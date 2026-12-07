@@ -233,9 +233,37 @@ def tick_durations(
     return conditions
 
 
+def exhaustion_level(conditions: list[ActiveCondition]) -> int:
+    """Current exhaustion level (0 = none, 6 = death), 2024 rules."""
+    for condition in conditions:
+        if condition.condition_type == ConditionType.EXHAUSTION:
+            return max(1, min(MAX_EXHAUSTION_LEVEL, int(condition.exhaustion_level or 1)))
+    return 0
+
+
+def has_disadvantage_on_ability_checks(conditions: list[ActiveCondition]) -> bool:
+    """Exhaustion level 1+: disadvantage on ability checks."""
+    return exhaustion_level(conditions) >= 1
+
+
+def has_disadvantage_on_saving_throws(conditions: list[ActiveCondition]) -> bool:
+    """Exhaustion level 3+: disadvantage on saving throws."""
+    return exhaustion_level(conditions) >= 3
+
+
+def exhaustion_speed_multiplier(conditions: list[ActiveCondition]) -> float:
+    """Speed multiplier by exhaustion: ×½ at level 2+, 0 at level 5+."""
+    level = exhaustion_level(conditions)
+    if level >= 5:
+        return 0.0
+    if level >= 2:
+        return 0.5
+    return 1.0
+
+
 def has_disadvantage_on_attacks(conditions: list[ActiveCondition]) -> bool:
     """True if any active condition imposes disadvantage on attack rolls."""
-    return any(
+    return exhaustion_level(conditions) >= 3 or any(
         c.condition_type in CONDITIONS_IMPOSING_ATTACK_DISADVANTAGE for c in conditions
     )
 
@@ -389,6 +417,10 @@ def check_concentration_save(
     dc = max(10, incoming_damage // 2)
     sign = "+" if con_mod >= 0 else "-"
     result = roll_check(f"1d20{sign}{abs(con_mod)}", dc)
+    if exhaustion_level(combatant.conditions) >= 3:
+        second = roll_check(f"1d20{sign}{abs(con_mod)}", dc)
+        if second.total < result.total:
+            result = second
     # Bardic Inspiration may be spent after seeing the roll.
     die_expr = bardic_inspiration_die_expr(combatant.conditions)
     if die_expr is not None and result.total < dc:

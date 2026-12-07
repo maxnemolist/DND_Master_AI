@@ -25,6 +25,8 @@ from engine.conditions import (
     consume_bardic_inspiration,
     check_concentration_save,
     consume_surprise_if_present,
+    exhaustion_level,
+    exhaustion_speed_multiplier,
     drop_concentration,
     grants_advantage_to_attackers,
     has_condition,
@@ -506,6 +508,12 @@ def advance_turn(state: CombatState) -> CombatState:
     # taken during the intervening enemy turns counts toward the next check.
     current.rage_attacked_this_turn = False
     current.rage_damaged_this_turn = False
+    # Exhaustion level 6 is death.
+    if current.is_alive and exhaustion_level(current.conditions) >= 6:
+        current.character.hp = 0
+        current.is_alive = False
+        end_rage(current)
+        record_combat_event(state, f"{current.name} succumbs to exhaustion.")
 
     # 1b. Off-turn legendary actions (task 53). After a PC's turn, every
     #     living boss NPC gets a chance to spend its legendary points.
@@ -606,7 +614,9 @@ def advance_turn(state: CombatState) -> CombatState:
     #    refill legendary points if the incoming combatant is a boss
     #    (task 53 — 5e RAW: reset at the start of the boss's own turn).
     new_current = state.combatants[next_index]
-    new_current.action_budget.reset_for_new_turn(max(new_current.character.speed, 0))
+    new_current.action_budget.reset_for_new_turn(
+        int(max(new_current.character.speed, 0) * exhaustion_speed_multiplier(new_current.conditions))
+    )
     # Reactions refresh at the start of this creature's next turn, not at
     # the start of the initiative round for every combatant.
     new_current.action_budget.reaction_used_this_round = False
@@ -1783,6 +1793,11 @@ def resolve_spell(
             save_check = roll_check(save_expr, dc)
             save_total = save_check.total
             save_outcome = save_check.outcome
+            if exhaustion_level(target.conditions) >= 3:
+                second_save = roll_check(save_expr, dc)
+                if second_save.total < save_total:
+                    save_total = second_save.total
+                    save_outcome = second_save.outcome
             insp_expr = bardic_inspiration_die_expr(target.conditions)
             if insp_expr is not None and save_total < dc:
                 save_total += roll(insp_expr).total
@@ -1880,6 +1895,10 @@ def resolve_death_save(
     Mutates combatant in place.
     """
     check = roll_check("1d20", dc=10)
+    if exhaustion_level(combatant.conditions) >= 3:
+        second = roll_check("1d20", dc=10)
+        if second.rolls[0] < check.rolls[0]:
+            check = second
     raw = check.rolls[0]
     outcome = check.outcome
 
@@ -2043,7 +2062,7 @@ def apply_damage(
     # character to 0 HP and the excess damage is at least their max HP.
     if (
         combatant.side == CombatSide.PLAYER
-        and hp_damage >= combatant.character.hp + combatant.character.max_hp
+        and hp_damage >= combatant.character.hp + effective_max_hp(combatant)
     ):
         # Massive damage kills outright; concentration ends without a save.
         drop_concentration(combatant, state)
@@ -2124,6 +2143,13 @@ def _on_damage_taken(
         drop_concentration(combatant, state)
 
 
+def effective_max_hp(combatant: "Combatant") -> int:
+    """Hit point maximum, halved at exhaustion level 4+ (2024)."""
+    if exhaustion_level(getattr(combatant, "conditions", []) or []) >= 4:
+        return max(1, combatant.character.max_hp // 2)
+    return combatant.character.max_hp
+
+
 def grant_temporary_hp(combatant: Combatant, amount: int) -> Combatant:
     """Grant temporary HP using the 5e rule: keep the higher current/new value."""
     if amount > 0:
@@ -2147,7 +2173,7 @@ def apply_healing(combatant: Combatant, healing: int) -> Combatant:
     was_at_zero = combatant.character.hp == 0
 
     combatant.character.hp = min(
-        combatant.character.max_hp,
+        effective_max_hp(combatant),
         combatant.character.hp + healing,
     )
 

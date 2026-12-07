@@ -217,6 +217,23 @@ def _saving_throw_key_from_text(value, *, require_marker=True):
     return None
 
 
+def _sheet_exhaustion_level(active_character) -> int:
+    """Exhaustion level from the character's campaign game state (0-6)."""
+    try:
+        state = characters.get_game_state(active_character)
+        return max(0, min(6, int(state.get("exhaustion") or 0)))
+    except Exception:
+        return 0
+
+
+def _pending_check_disadvantage(active_character, skill_key) -> bool:
+    """Exhaustion: ability checks disadvantaged at level 1+, saves at 3+."""
+    level = _sheet_exhaustion_level(active_character)
+    if isinstance(skill_key, str) and skill_key.startswith("save:"):
+        return level >= 3
+    return level >= 1
+
+
 def _check_label_and_bonus(active_character, check_key):
     """Resolve the display label and authoritative sheet bonus."""
     if check_key in SKILL_FIELDS:
@@ -624,6 +641,29 @@ def handle_roll_command(user_id, peer_id, text):
         if active["id"] != character_id:
             send_message(peer_id, "Активный персонаж изменился. Проверь выбор персонажа.")
             return
+        if _pending_check_disadvantage(active, skill_key):
+            send_message(
+                peer_id,
+                "Истощение даёт помеху на этот бросок: пришли два d20 через пробел "
+                "(например: /бросок 12 8) — возьмётся меньший.",
+            )
+            return
+
+    elif len(parts) == 3 and get_pending_check(user_id, peer_id):
+        pending = get_pending_check(user_id, peer_id)
+        skill_key, dc, character_id, reason = pending
+        if active["id"] != character_id:
+            send_message(peer_id, "Активный персонаж изменился. Проверь выбор персонажа.")
+            return
+        try:
+            die_a, die_b = int(parts[1]), int(parts[2])
+        except ValueError:
+            send_message(peer_id, "Формат: /бросок 12 8 (два результата d20).")
+            return
+        if not (1 <= die_a <= 20 and 1 <= die_b <= 20):
+            send_message(peer_id, "Результаты d20 должны быть от 1 до 20.")
+            return
+        die = min(die_a, die_b)
 
     elif len(parts) >= 4:
         skill_key = _parse_check_key(" ".join(parts[1:-2]))
@@ -730,6 +770,14 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
         check_label, check_bonus = _check_label_and_bonus(active, skill_key)
         if check_label is None or check_bonus is None:
             send_message(peer_id, "Не удалось определить бонус навыка или спасброска этой проверки по карточке персонажа.")
+            return
+        if _pending_check_disadvantage(active, skill_key):
+            dice = [roll_dice("1d20").rolls[0], roll_dice("1d20").rolls[0]]
+            send_message(
+                peer_id,
+                f"🎲 Цифровой бросок с помехой (истощение): **{dice[0]} и {dice[1]}** — берём {min(dice)}.",
+            )
+            handle_roll_command(user_id, peer_id, f"/бросок {dice[0]} {dice[1]}")
             return
         die_result = roll_dice("1d20")
         send_message(peer_id, f"🎲 Цифровой бросок d20: **{die_result.rolls[0]}**.")

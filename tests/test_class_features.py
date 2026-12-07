@@ -868,5 +868,133 @@ class LayOnHandsAndSurgeTests(unittest.TestCase):
         self.assertFalse(fighter.action_budget.action_used)
 
 
+class ExhaustionTests(unittest.TestCase):
+    def _exhausted(self, combatant, level):
+        from engine.conditions import ActiveCondition, ConditionType
+
+        combatant.conditions.append(
+            ActiveCondition(
+                condition_type=ConditionType.EXHAUSTION,
+                source="test",
+                exhaustion_level=level,
+            )
+        )
+        return combatant
+
+    def test_level3_imposes_attack_disadvantage(self):
+        fighter, weapon = make_combatant("Fighter", CharacterClass.FIGHTER)
+        fighter.side = CombatSide.PLAYER
+        self._exhausted(fighter, 3)
+        goblin, _ = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        # Disadvantage requires two physical d20 results.
+        result = resolve_attack_with_rolls(fighter, goblin, weapon, [15, 10])
+        self.assertEqual(result.attack_roll, 10)
+
+    def test_speed_halved_at_level2_and_zero_at_level5(self):
+        from engine.conditions import exhaustion_speed_multiplier
+
+        fighter, _ = make_combatant("Fighter", CharacterClass.FIGHTER)
+        ally, _ = make_combatant("Ally", CharacterClass.FIGHTER)
+        self._exhausted(fighter, 2)
+        self.assertEqual(exhaustion_speed_multiplier(fighter.conditions), 0.5)
+        state = CombatState(combatants=[ally, fighter], current_turn_index=0)
+        advance_turn(state)
+        self.assertEqual(state.combatants[1].action_budget.movement_remaining_feet, 15)
+
+        fighter2, _ = make_combatant("Fighter2", CharacterClass.FIGHTER)
+        self._exhausted(fighter2, 5)
+        state2 = CombatState(combatants=[ally, fighter2], current_turn_index=0)
+        advance_turn(state2)
+        self.assertEqual(state2.combatants[1].action_budget.movement_remaining_feet, 0)
+
+    def test_level4_halves_effective_max_hp_for_healing(self):
+        from engine.combat import apply_healing, effective_max_hp
+
+        fighter, _ = make_combatant("Fighter", CharacterClass.FIGHTER)
+        fighter.character.hp = 5
+        self._exhausted(fighter, 4)
+        self.assertEqual(effective_max_hp(fighter), 10)
+        apply_healing(fighter, 20)
+        self.assertEqual(fighter.character.hp, 10)
+        self.assertEqual(fighter.character.max_hp, 20)
+
+    def test_level6_kills_at_turn_end(self):
+        fighter, _ = make_combatant("Fighter", CharacterClass.FIGHTER)
+        ally, _ = make_combatant("Ally", CharacterClass.FIGHTER)
+        self._exhausted(fighter, 6)
+        state = CombatState(combatants=[fighter, ally], current_turn_index=0)
+        advance_turn(state)
+        self.assertFalse(fighter.is_alive)
+        self.assertEqual(fighter.character.hp, 0)
+
+    def test_level3_imposes_saving_throw_disadvantage(self):
+        caster, _ = make_combatant("Вражеский маг", CharacterClass.WIZARD, level=5)
+        caster.side = CombatSide.ENEMY
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Fireball"],
+            spell_slots_max={3: 1},
+            spell_slots_remaining={3: 1},
+        )
+        target, _ = make_combatant("Жертва", CharacterClass.FIGHTER)
+        target.side = CombatSide.PLAYER
+        self._exhausted(target, 3)
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        outcomes = iter([
+            SimpleNamespace(total=18, outcome=None),
+            SimpleNamespace(total=3, outcome=None),
+        ])
+        with patch(
+            "engine.combat.roll_check", side_effect=lambda *a, **k: next(outcomes)
+        ):
+            result = resolve_spell(
+                caster, SPELL_CATALOG["Fireball"], target, slot_level=3, state=state
+            )
+        self.assertTrue(result.target_failed_save)
+
+    def test_sync_back_to_sheet_preserves_true_max_and_level(self):
+        from engine.combat import CombatSide as Side
+
+        member = {"id": 7, "user_id": 42, "name": "Hero"}
+        fighter, _ = make_combatant("Hero", CharacterClass.FIGHTER)
+        fighter.side = Side.PLAYER
+        fighter.character.hp = 15
+        fighter.character.max_hp = 20
+        self._exhausted(fighter, 4)
+        session = SimpleNamespace(
+            campaign=SimpleNamespace(id="campaign-test"),
+            combat_state=SimpleNamespace(combatants=[fighter]),
+        )
+        stored = {"game_state": {}}
+
+        def update_campaign_state(peer_id, user_id, character_id, mutate, *, campaign_id_override=None):
+            mutate(stored["game_state"])
+
+        with patch.object(vk_combat.party, "get_party", return_value=[member]), patch.object(
+            vk_combat.characters, "update_campaign_character_state",
+            side_effect=update_campaign_state,
+        ):
+            vk_combat._sync_player_hp(100, session)
+        # HP capped by effective (halved) max, true max preserved, level synced.
+        self.assertEqual(stored["game_state"]["current_hp"], 10)
+        self.assertEqual(stored["game_state"]["max_hp"], 20)
+        self.assertEqual(stored["game_state"]["exhaustion"], 4)
+
+    def test_vk_pending_check_disadvantage_by_exhaustion_level(self):
+        import main as main_module
+
+        active = {"id": 1, "data": {}}
+        with patch.object(
+            main_module.characters, "get_game_state", return_value={"exhaustion": 1}
+        ):
+            self.assertTrue(main_module._pending_check_disadvantage(active, "stealth"))
+            self.assertFalse(main_module._pending_check_disadvantage(active, "save:dex"))
+        with patch.object(
+            main_module.characters, "get_game_state", return_value={"exhaustion": 3}
+        ):
+            self.assertTrue(main_module._pending_check_disadvantage(active, "save:dex"))
+
+
 if __name__ == "__main__":
     unittest.main()

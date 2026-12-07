@@ -46,6 +46,7 @@ from engine.combat import (
     disengage,
     apply_damage,
     calculate_effective_damage,
+    effective_max_hp,
     get_current_combatant,
     move_combatant_to_zone,
     resolve_spell,
@@ -79,6 +80,7 @@ from engine.conditions import (
     is_incapacitated,
     bardic_inspiration_die_expr,
     cannot_act_due_to_surprise,
+    exhaustion_level,
     apply_condition,
     remove_condition,
 )
@@ -1038,6 +1040,19 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
         if member is not None:
             combatant.vk_user_id = int(member["user_id"])
             combatant.character_id = int(member["id"])
+            try:
+                _gs = characters.get_game_state({"data": member.get("data") or {}})
+                _exhaustion = int(_gs.get("exhaustion") or 0)
+            except Exception:
+                _exhaustion = 0
+            if _exhaustion > 0:
+                combatant.conditions.append(
+                    ActiveCondition(
+                        condition_type=ConditionType.EXHAUSTION,
+                        source="sheet",
+                        exhaustion_level=min(6, _exhaustion),
+                    )
+                )
     _clear_pending(peer_id)
     zones = list(getattr(session.current_location, "combat_zones", []) or [])
     if zones:
@@ -1194,9 +1209,12 @@ def _sync_player_hp(peer_id: int, session) -> None:
             spell_state=spellcaster,
             character=combatant.character,
             resources=dict(getattr(combatant, "class_resources_used", {}) or {}),
+            effective_maximum=effective_max_hp(combatant),
+            exhaustion=exhaustion_level(getattr(combatant, "conditions", []) or []),
         ) -> None:
-            game_state["current_hp"] = max(0, min(int(current), int(maximum)))
+            game_state["current_hp"] = max(0, min(int(current), int(effective_maximum)))
             game_state["max_hp"] = int(maximum)
+            game_state["exhaustion"] = int(exhaustion)
             game_state["temporary_hp"] = max(0, int(temporary))
             game_state.pop("temp_hp", None)
             if resources:
