@@ -1198,6 +1198,7 @@ def handle_help_command(user_id, peer_id, text):
         "/бой встать — подняться из prone за половину перемещения",
         "/бой щит — реакция Shield: +5 к КЗ до следующей атаки по тебе (ячейка 1+)",
         "/бой контрзаклинание — реакция Counterspell: отменяет следующее заклинание врага (ячейка 3+)",
+        "/бой готовность [меня|атака|каст|вход|любая] — готовое действие: атака по триггеру до следующего хода",
         "/бой ярость — варвар: Rage бонусным действием (+урон, сопротивление физическому)",
         "/бой дыхание — боец: Второе дыхание бонусным действием (бросок 1d10 через /бросок урон)",
         "/бой пропустить — завершить свой ход",
@@ -1807,6 +1808,29 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"контрзаклинание", "counterspell"}:
         try:
             send_message(peer_id, vk_combat.counterspell_reaction(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"готовность", "ready"}:
+        trigger_map = {
+            "": "attack_me",
+            "меня": "attack_me",
+            "атакуют": "attack_me",
+            "атака": "attack_any",
+            "каст": "cast",
+            "заклинание": "cast",
+            "вход": "enter_zone",
+            "зона": "enter_zone",
+            "любая": "any",
+        }
+        trigger_key = (argument or "").strip().casefold()
+        try:
+            send_message(
+                peer_id,
+                vk_combat.ready_turn(
+                    peer_id, user_id, trigger_map.get(trigger_key, trigger_key)
+                ),
+            )
         except Exception as error:
             send_message(peer_id, str(error))
         return

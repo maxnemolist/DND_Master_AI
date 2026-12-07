@@ -192,6 +192,13 @@ class Combatant(BaseModel):
     rage_damaged_this_turn: bool = False
     """Set when a raging combatant takes damage since their last turn.
     Either flag keeps Rage alive at the end of their next turn."""
+    ready_attack_trigger: str | None = None
+    """Ready action trigger declared on this combatant's turn:
+    ``attack_me`` | ``attack_any`` | ``cast`` | ``enter_zone`` | ``any``.
+    The readied attack executes when the trigger fires before the
+    combatant's next turn; cleared at their next turn start if unused."""
+    ready_action: str = "attack"
+    """Kind of readied action (only ``attack`` is supported)."""
 
 
 class DeathSaveResult(BaseModel):
@@ -210,6 +217,19 @@ class DeathSaveResult(BaseModel):
     stabilized: bool
     died: bool
     revived: bool
+
+
+class ReadyTriggerEvent(BaseModel):
+    """A fired Ready trigger awaiting execution by the adapter layer.
+
+    The engine only detects triggers (attacks, casts, zone entries);
+    executing the readied attack is the frontend's job (VK drains this
+    queue after NPC turns, when physical rolls are no longer pending).
+    """
+
+    actor_name: str
+    target_name: str
+    kind: str  # "attack" | "cast" | "enter_zone"
 
 
 class CombatState(BaseModel):
@@ -239,6 +259,8 @@ class CombatState(BaseModel):
     """Append-only mechanical event journal retained for campaign history."""
     journaled_event_count: int = Field(default=0, ge=0)
     """Number of mechanical events already copied to the durable campaign journal."""
+    pending_ready_actions: list[ReadyTriggerEvent] = Field(default_factory=list)
+    """Ready triggers that fired and await execution by the frontend."""
 
     _finalized: bool = PrivateAttr(default=False)
     """Idempotence guard for :func:`bot.combat_end.finalize_combat`. Set to
@@ -590,6 +612,8 @@ def advance_turn(state: CombatState) -> CombatState:
         remove_condition(new_current.conditions, ConditionType.DODGING)
     if has_condition(new_current.conditions, ConditionType.COUNTERSPELL_READY):
         remove_condition(new_current.conditions, ConditionType.COUNTERSPELL_READY)
+    # A readied action that never triggered expires at the next own turn.
+    new_current.ready_attack_trigger = None
     if (
         new_current.stat_block is not None
         and new_current.stat_block.tier == NPCTier.BOSS
@@ -847,6 +871,54 @@ def _consume_shield_reaction(attacker: "Combatant", defender: "Combatant") -> No
         defender.conditions, ConditionType.SHIELD_REACTION
     ):
         remove_condition(defender.conditions, ConditionType.SHIELD_REACTION)
+
+
+def _queue_ready_triggers(
+    state: "CombatState | None",
+    kind: str,
+    actor: "Combatant",
+    defender: "Combatant | None" = None,
+) -> None:
+    """Queue Ready executions for opposing combatants whose trigger fired.
+
+    ``kind`` is ``attack`` (actor attacked someone), ``cast`` (actor cast a
+    spell) or ``enter_zone`` (actor entered the readier's zone). One entry
+    per readier; executing clears their declared trigger.
+    """
+    if state is None:
+        return
+    for candidate in state.combatants:
+        if candidate is actor or candidate.side == actor.side:
+            continue
+        trigger = candidate.ready_attack_trigger
+        if not trigger:
+            continue
+        if not candidate.is_alive or candidate.character.hp <= 0:
+            continue
+        if is_incapacitated(candidate.conditions):
+            continue
+        matched = (
+            kind == "attack"
+            and (
+                trigger in ("attack_any", "any")
+                or (trigger == "attack_me" and defender is candidate)
+            )
+            or kind == "cast"
+            and trigger in ("cast", "any")
+            or kind == "enter_zone"
+            and trigger in ("enter_zone", "any")
+            and candidate.current_zone is not None
+            and candidate.current_zone == actor.current_zone
+        )
+        if not matched:
+            continue
+        if any(e.actor_name == candidate.name for e in state.pending_ready_actions):
+            continue
+        state.pending_ready_actions.append(
+            ReadyTriggerEvent(
+                actor_name=candidate.name, target_name=actor.name, kind=kind
+            )
+        )
 
 
 def _consume_helped(attacker: "Combatant", defender: "Combatant") -> None:
@@ -1183,6 +1255,7 @@ def resolve_attack(
         )
         apply_damage(defender, damage, state=state, critical=critical)
 
+    _queue_ready_triggers(state, "attack", attacker, defender)
     return AttackResult(
         attacker=attacker.name,
         defender=defender.name,
@@ -1387,6 +1460,7 @@ def resolve_attack_with_rolls(
             )
             apply_damage(defender, damage, state=state, critical=critical)
 
+    _queue_ready_triggers(state, "attack", attacker, defender)
     return AttackResult(
         attacker=attacker.name,
         defender=defender.name,
@@ -1474,6 +1548,8 @@ def resolve_spell(
         raise ValueError(f"{caster.name} is not a spellcaster")
     if caster.raging:
         raise ValueError(f"{caster.name} cannot cast spells while raging")
+
+    _queue_ready_triggers(state, "cast", caster)
 
     # Counterspell reaction: an opposing combatant that declared
     # Counterspell (COUNTERSPELL_READY, slot already spent at declaration)
@@ -2127,6 +2203,7 @@ def resolve_npc_attack(
         damage = calculate_effective_damage(defender.character, damage, npc_attack.damage_type, defender.stat_block, raging=defender.raging)
         apply_damage(defender, damage, state=state, critical=critical)
 
+    _queue_ready_triggers(state, "attack", attacker, defender)
     return AttackResult(
         attacker=attacker.name,
         defender=defender.name,
@@ -2270,6 +2347,8 @@ def move_combatant_to_zone(
                 return ooa_results
 
     combatant.current_zone = target_zone
+    if combatant.is_alive:
+        _queue_ready_triggers(state, "enter_zone", combatant)
     return ooa_results
 
 

@@ -421,6 +421,96 @@ class VkClassFeatureTests(unittest.TestCase):
         self.assertIn("12/20", text)
 
 
+class ReadyActionTests(unittest.TestCase):
+    def _setup(self):
+        rogue, weapon = make_combatant("Rogue", CharacterClass.ROGUE, level=3)
+        ally, _ = make_combatant("Ally", CharacterClass.FIGHTER)
+        goblin, gob_weapon = make_combatant("Goblin", CharacterClass.FIGHTER)
+        goblin.side = CombatSide.ENEMY
+        state = start_combat([rogue, ally, goblin])
+        return rogue, ally, goblin, weapon, gob_weapon, state
+
+    def test_attack_me_trigger_queues_on_enemy_attack(self):
+        rogue, ally, goblin, weapon, gob_weapon, state = self._setup()
+        rogue.ready_attack_trigger = "attack_me"
+        resolve_attack_with_rolls(
+            goblin, rogue, gob_weapon, [15], damage_roll_total=3, state=state
+        )
+        self.assertEqual(len(state.pending_ready_actions), 1)
+        event = state.pending_ready_actions[0]
+        self.assertEqual(event.actor_name, "Rogue")
+        self.assertEqual(event.target_name, "Goblin")
+        # A second attack does not duplicate the queue entry.
+        resolve_attack_with_rolls(
+            goblin, rogue, gob_weapon, [15], damage_roll_total=3, state=state
+        )
+        self.assertEqual(len(state.pending_ready_actions), 1)
+
+    def test_attack_any_trigger_queues_on_attack_against_ally(self):
+        rogue, ally, goblin, weapon, gob_weapon, state = self._setup()
+        rogue.ready_attack_trigger = "attack_any"
+        resolve_attack_with_rolls(
+            goblin, ally, gob_weapon, [15], damage_roll_total=3, state=state
+        )
+        self.assertEqual(len(state.pending_ready_actions), 1)
+        self.assertEqual(state.pending_ready_actions[0].actor_name, "Rogue")
+
+    def test_cast_trigger_queues_on_enemy_cast(self):
+        rogue, ally, goblin, weapon, gob_weapon, state = self._setup()
+        rogue.ready_attack_trigger = "cast"
+        goblin.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Fireball"],
+            spell_slots_max={3: 1},
+            spell_slots_remaining={3: 1},
+        )
+        resolve_spell(goblin, SPELL_CATALOG["Fireball"], ally, slot_level=3, state=state)
+        self.assertEqual(len(state.pending_ready_actions), 1)
+        self.assertEqual(state.pending_ready_actions[0].kind, "cast")
+
+    def test_ready_expires_at_rogues_next_turn(self):
+        rogue, ally, goblin, weapon, gob_weapon, state = self._setup()
+        rogue.ready_attack_trigger = "attack_me"
+        state.current_turn_index = state.combatants.index(rogue)
+        for _ in range(6):
+            advance_turn(state)
+            if state.combatants[state.current_turn_index] is rogue:
+                break
+        self.assertIsNone(rogue.ready_attack_trigger)
+
+    def test_vk_ready_turn_and_drain_executes_attack(self):
+        from engine.combat import ReadyTriggerEvent
+        from engine.dice import RollOutcome
+
+        rogue, ally, goblin, weapon, gob_weapon, state = self._setup()
+        goblin.character.ac = 1
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=None,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=rogue
+        ), patch.object(vk_combat, "_persist"):
+            text = vk_combat.ready_turn(1, 2, "attack_me")
+        self.assertIn("готовится атаковать", text)
+        self.assertTrue(rogue.action_budget.action_used)
+        self.assertEqual(rogue.ready_attack_trigger, "attack_me")
+
+        state.pending_ready_actions.append(
+            ReadyTriggerEvent(actor_name="Rogue", target_name="Goblin", kind="attack")
+        )
+        hp_before = goblin.character.hp
+        crit = SimpleNamespace(total=20, rolls=[20], outcome=RollOutcome.CRITICAL_SUCCESS)
+        with patch("engine.combat.roll_check", return_value=crit):
+            messages = vk_combat._drain_ready_actions(session, state)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Готовое действие", messages[0])
+        self.assertLess(goblin.character.hp, hp_before)
+        self.assertIsNone(rogue.ready_attack_trigger)
+        self.assertEqual(state.pending_ready_actions, [])
+
+
 class CounterspellTests(unittest.TestCase):
     def _setup(self, reactor_zone=None, caster_zone=None):
         from engine.conditions import ActiveCondition, ConditionType

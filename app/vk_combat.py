@@ -2396,6 +2396,106 @@ def counterspell_reaction(peer_id: int, user_id: int) -> str:
     )
 
 
+READY_TRIGGERS = {"attack_me", "attack_any", "cast", "enter_zone", "any"}
+
+
+def ready_turn(peer_id: int, user_id: int, trigger: str = "attack_me") -> str:
+    """Ready an attack (Action) against a trigger until the next own turn.
+
+    The readied attack executes automatically (engine roll) when the
+    trigger fires during enemy turns; see _drain_ready_actions.
+    """
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if trigger not in READY_TRIGGERS:
+        raise ValueError("Неизвестный триггер готовности.")
+    if actor.action_budget.action_used:
+        raise ValueError("Действие уже потрачено в этом ходу.")
+    weapon = next(
+        (
+            item for item in actor.inventory.equipped.values()
+            if isinstance(item, Weapon)
+        ),
+        None,
+    )
+    if weapon is None:
+        raise ValueError("Для готового действия нужно экипированное оружие.")
+    consume_action(actor)
+    actor.ready_attack_trigger = trigger
+    actor.ready_action = "attack"
+    record_combat_event(
+        state, f"{actor.name} готовится атаковать ({trigger})."
+    )
+    _persist(service, session, peer_id)
+    trigger_ru = {
+        "attack_me": "как только его атакуют",
+        "attack_any": "как только противник атакует любого",
+        "cast": "как только противник начнёт кастовать заклинание",
+        "enter_zone": "как только противник войдёт в его зону",
+        "any": "при любом из этих событий",
+    }[trigger]
+    return (
+        f"🏹 {actor.name} готовится атаковать оружием {weapon.name} "
+        f"({trigger_ru}). Атака выполнится автоматически до следующего хода; "
+        "можно переместиться (/бой идти ЗОНА), затем завершить ход: /бой пропустить."
+    )
+
+
+def _drain_ready_actions(session, state) -> list[str]:
+    """Execute queued Ready attacks (engine auto-rolls) after NPC turns."""
+    messages: list[str] = []
+    while state.pending_ready_actions:
+        event = state.pending_ready_actions.pop(0)
+        actor = next(
+            (c for c in state.combatants if c.name == event.actor_name), None
+        )
+        target = next(
+            (c for c in state.combatants if c.name == event.target_name), None
+        )
+        if (
+            actor is None
+            or target is None
+            or not actor.is_alive
+            or not target.is_alive
+            or actor.character.hp <= 0
+            or target.character.hp <= 0
+            or not actor.ready_attack_trigger
+        ):
+            continue
+        actor.ready_attack_trigger = None
+        weapon = next(
+            (
+                item for item in actor.inventory.equipped.values()
+                if isinstance(item, Weapon)
+            ),
+            None,
+        )
+        if weapon is None:
+            continue
+        result = resolve_attack(
+            actor,
+            target,
+            weapon,
+            state=state,
+            location=getattr(session, "current_location", None),
+        )
+        if result.hit:
+            text = (
+                f"⚡ Готовое действие: {actor.name} атакует {target.name} "
+                f"({weapon.name}) и наносит {result.damage} урона. "
+                f"Осталось ХП: {target.character.hp}/{target.character.max_hp}."
+            )
+        else:
+            text = (
+                f"⚡ Готовое действие: {actor.name} атакует {target.name} "
+                f"({weapon.name}) и промахивается."
+            )
+        record_combat_event(state, text)
+        messages.append(text)
+    return messages
+
+
 def end_combat(peer_id: int, forced: bool = False) -> str:
     service, session = _service_session(peer_id)
     state = session.combat_state
@@ -2483,11 +2583,12 @@ def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
     concentration_before = _concentration_snapshot(state)
     advance_turn(state)
     npc_messages = _run_npc_turns(session)
+    ready_messages = _drain_ready_actions(session, state)
     concentration_messages = _lost_concentration_messages(state, concentration_before)
     save_messages = _drain_combat_messages(state)
     if not state.is_active:
         end_message = _finalize_if_needed(service, session, peer_id)
-        return "\n\n".join(x for x in [message, *npc_messages, *concentration_messages, *save_messages, end_message] if x)
+        return "\n\n".join(x for x in [message, *npc_messages, *ready_messages, *concentration_messages, *save_messages, end_message] if x)
     current = get_current_combatant(state)
     if current.side == CombatSide.PLAYER and any(
         c.condition_type == ConditionType.SHIELD_REACTION for c in current.conditions
@@ -2506,7 +2607,7 @@ def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
         )
     else:
         turn_text = f"Ожидается ход противника: {current.name}."
-    return "\n\n".join(x for x in [message, *npc_messages, *concentration_messages, *save_messages, turn_text] if x)
+    return "\n\n".join(x for x in [message, *npc_messages, *ready_messages, *concentration_messages, *save_messages, turn_text] if x)
 
 
 def _run_npc_turns(session) -> list[str]:
