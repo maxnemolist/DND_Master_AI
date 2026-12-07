@@ -47,6 +47,7 @@ from engine.combat import (
     apply_damage,
     calculate_effective_damage,
     colossus_slayer_applies,
+    consume_material_component,
     effective_max_hp,
     get_current_combatant,
     move_combatant_to_zone,
@@ -1342,10 +1343,12 @@ def _canonical_spell_name(name: str) -> str | None:
 
 def _spell_is_supported_in_vk(spell) -> bool:
     # Only single-target spells with fully modeled mechanics are enabled.
-    if spell.name in {"Burning Hands", "Thunderwave", "Fireball", "Lightning Bolt"}:
+    if spell.name in {"Burning Hands", "Thunderwave", "Fireball", "Lightning Bolt", "Shatter"}:
         return False
+    if spell.name in {"Dispel Magic", "Remove Curse"}:
+        return True
     if spell.requires_attack_roll:
-        return spell.name == "Fire Bolt"
+        return bool(spell.damage_dice)
     if spell.damage_dice and spell.saving_throw is None and spell.name != "Magic Missile":
         return False
     return bool(spell.damage_dice or spell.healing_dice or spell.condition_applied)
@@ -1426,6 +1429,7 @@ def cast_combat_spell(
     spell_name: str,
     target_name: str | None = None,
     slot_level: int | None = None,
+    ritual: bool = False,
 ) -> str:
     service, session, state = _combat_state(peer_id)
     caster = _require_current_player(peer_id, user_id, state)
@@ -1446,6 +1450,13 @@ def cast_combat_spell(
             "Посмотри доступные: /бой заклинания."
         )
     spell = SPELL_CATALOG[canonical]
+    if ritual:
+        if not spell.ritual:
+            raise ValueError(f"«{spell.name}» нельзя сотворить ритуально.")
+        raise ValueError(
+            "Ритуальный каст занимает 10 минут и недоступен во время боя: "
+            "потрать ячейку обычным способом или сотвори ритуал вне боя."
+        )
     if not _spell_is_supported_in_vk(spell):
         raise ValueError(
             f"«{spell.name}» пока не подключено к боевым правилам VK "
@@ -1503,6 +1514,7 @@ def cast_combat_spell(
     _validate_spell_range(caster, target, spell, getattr(session, "current_location", None))
 
     if spell.requires_attack_roll:
+        consume_material_component(caster, spell)
         cast_spell(caster.spellcaster, spell, slot_level)
         if spell.casting_time == CastingTime.ACTION:
             consume_action(caster)

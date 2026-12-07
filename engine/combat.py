@@ -45,6 +45,7 @@ from engine.inventory import (
     Weapon,
     WeaponCategory,
     WeaponProperty,
+    remove_item,
 )
 from engine.npc_stat_block import NPCAttack, NPCStatBlock, NPCTier
 from world.combat_zone import ZoneTag
@@ -1735,6 +1736,38 @@ def _counterspell_check_succeeds(reactor: "Combatant", dc: int) -> bool:
     return roll_check(expr, dc).total >= dc
 
 
+def consume_material_component(caster: "Combatant", spell: Spell) -> None:
+    """Require (and optionally consume) the spell's material component.
+
+    Matches inventory items by case-insensitive substring of the item name
+    (e.g. ``diamond`` matches ``Diamond (300 gp)``).
+    """
+    component = getattr(spell, "material_component", None)
+    if not component:
+        return
+    inventory = caster.inventory
+    found = next(
+        (
+            item
+            for item in list(inventory.items) + list(inventory.equipped.values())
+            if component.casefold() in item.name.casefold()
+        ),
+        None,
+    )
+    if found is None:
+        raise ValueError(
+            f"{caster.name} lacks the material component for {spell.name}: {component}"
+        )
+    if getattr(spell, "material_consumed", False):
+        try:
+            remove_item(inventory, found.name, 1)
+        except ValueError:
+            for slot, item in list(inventory.equipped.items()):
+                if item.name == found.name:
+                    del inventory.equipped[slot]
+                    break
+
+
 # ---------------------------------------------------------------------------
 # Spell resolution
 # ---------------------------------------------------------------------------
@@ -1785,6 +1818,8 @@ def resolve_spell(
                 counterspelled_by=reactor.name,
             )
 
+    consume_material_component(caster, spell)
+
     # A new concentration spell ends the previous spell and all of its
     # linked conditions across the encounter before the new spell is applied.
     if spell.concentration and caster.spellcaster.concentration_spell is not None:
@@ -1811,6 +1846,31 @@ def resolve_spell(
     actual_slot = slot_level if spell.level > 0 else None
     if actual_slot is None and spell.level > 0:
         actual_slot = spell.level
+
+    # Dispel Magic / Remove Curse: no dice — they end magical effects.
+    if spell.name == "Dispel Magic" and target is not None:
+        drop_concentration(target, state)
+        return SpellCastResult(
+            caster=caster.name,
+            spell_name=spell.name,
+            slot_used=actual_slot,
+            target=target.name,
+        )
+    if spell.name == "Remove Curse" and target is not None:
+        for condition in list(target.conditions):
+            if condition.condition_type not in (
+                ConditionType.EXHAUSTION,
+                ConditionType.CONCENTRATING,
+                ConditionType.UNCONSCIOUS,
+            ):
+                remove_condition(target.conditions, condition.condition_type)
+                break
+        return SpellCastResult(
+            caster=caster.name,
+            spell_name=spell.name,
+            slot_used=actual_slot,
+            target=target.name,
+        )
 
     damage = 0
     healing = 0
@@ -1888,7 +1948,10 @@ def resolve_spell(
             target.character, damage, spell.damage_type, target.stat_block,
             raging=target.raging,
         )
+        _hp_before_vampiric = target.character.hp
         apply_damage(target, damage, state)
+        if spell.name == "Vampiric Touch":
+            apply_healing(caster, _hp_before_vampiric - target.character.hp)
 
     # Healing
     if spell.healing_dice is not None:

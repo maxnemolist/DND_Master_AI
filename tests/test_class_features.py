@@ -1162,5 +1162,119 @@ class SubclassTests(unittest.TestCase):
         self.assertEqual(draconic.ac, 16)
 
 
+class RitualsComponentsAndCatalogTests(unittest.TestCase):
+    def _caster(self, spells, slots=None):
+        caster, _ = make_combatant("Маг", CharacterClass.WIZARD, level=5)
+        caster.side = CombatSide.PLAYER
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=spells,
+            spell_slots_max=slots or {1: 2, 3: 2},
+            spell_slots_remaining=dict(slots or {1: 2, 3: 2}),
+        )
+        return caster
+
+    def test_ritual_cast_consumes_no_slot_but_normal_cast_does(self):
+        from engine.spells import cast_spell
+
+        caster = self._caster(["Detect Magic", "Cure Wounds"])
+        cast_spell(caster.spellcaster, SPELL_CATALOG["Detect Magic"], ritual=True)
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[1], 2)
+        self.assertEqual(caster.spellcaster.concentration_spell, "Detect Magic")
+        with self.assertRaises(ValueError):
+            cast_spell(caster.spellcaster, SPELL_CATALOG["Cure Wounds"], ritual=True)
+
+    def test_material_component_required_and_consumed(self):
+        from engine.inventory import Item, ItemType, add_item
+
+        caster = self._caster(["Revivify"])
+        target, _ = make_combatant("Павший", CharacterClass.FIGHTER)
+        target.side = CombatSide.PLAYER
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        with self.assertRaises(ValueError):
+            resolve_spell(
+                caster, SPELL_CATALOG["Revivify"], target, slot_level=3, state=state
+            )
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[3], 2)
+
+        add_item(
+            caster.inventory,
+            Item(name="Diamond (300 gp)", item_type=ItemType.ADVENTURING_GEAR, weight=0),
+        )
+        resolve_spell(
+            caster, SPELL_CATALOG["Revivify"], target, slot_level=3, state=state
+        )
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[3], 1)
+        self.assertFalse(
+            any("diamond" in item.name.casefold() for item in caster.inventory.items)
+        )
+
+    def test_dispel_magic_drops_target_concentration(self):
+        from engine.conditions import ActiveCondition, ConditionType
+
+        caster = self._caster(["Dispel Magic"])
+        target, _ = make_combatant("Цель", CharacterClass.WIZARD, level=5)
+        target.side = CombatSide.ENEMY
+        target.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Hold Person"],
+            spell_slots_max={2: 1},
+            spell_slots_remaining={2: 1},
+            concentration_spell="Hold Person",
+        )
+        target.conditions.append(
+            ActiveCondition(
+                condition_type=ConditionType.CONCENTRATING, source="Hold Person"
+            )
+        )
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        resolve_spell(
+            caster, SPELL_CATALOG["Dispel Magic"], target, slot_level=3, state=state
+        )
+        self.assertIsNone(target.spellcaster.concentration_spell)
+        self.assertFalse(
+            any(c.condition_type == ConditionType.CONCENTRATING for c in target.conditions)
+        )
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[3], 1)
+
+    def test_vampiric_touch_heals_caster_by_damage_dealt(self):
+        caster = self._caster(["Vampiric Touch"])
+        caster.character.hp = 10
+        target, _ = make_combatant("Жертва", CharacterClass.FIGHTER)
+        target.side = CombatSide.ENEMY
+        state = CombatState(combatants=[caster, target], current_turn_index=0)
+        with patch(
+            "engine.combat.roll", return_value=SimpleNamespace(total=6)
+        ):
+            resolve_spell(
+                caster, SPELL_CATALOG["Vampiric Touch"], target, slot_level=3, state=state
+            )
+        self.assertEqual(target.character.hp, 14)
+        self.assertEqual(caster.character.hp, 16)
+
+    def test_catalog_expansion_support_flags(self):
+        self.assertTrue(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Acid Splash"]))
+        self.assertTrue(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Ray of Sickness"]))
+        self.assertTrue(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Dispel Magic"]))
+        self.assertFalse(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Shatter"]))
+        self.assertFalse(vk_combat._spell_is_supported_in_vk(SPELL_CATALOG["Detect Magic"]))
+
+    def test_vk_ritual_cast_rejected_in_combat(self):
+        caster = self._caster(["Detect Magic"])
+        enemy, _ = make_combatant("Гоблин", CharacterClass.FIGHTER)
+        enemy.side = CombatSide.ENEMY
+        state = CombatState(combatants=[caster, enemy], current_turn_index=0)
+        session = SimpleNamespace(
+            combat_state=state,
+            current_location=None,
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=caster
+        ), patch.object(vk_combat, "_get_pending", return_value=None):
+            with self.assertRaisesRegex(ValueError, "10 минут"):
+                vk_combat.cast_combat_spell(1, 2, "Detect Magic", ritual=True)
+
+
 if __name__ == "__main__":
     unittest.main()

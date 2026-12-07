@@ -1780,8 +1780,9 @@ def handle_battle_command(user_id, peer_id, text):
         target_name = fields[1] if len(fields) > 1 and fields[1] else None
         try:
             slot_level = int(fields[2]) if len(fields) > 2 and fields[2] else None
+            ritual = len(fields) > 3 and fields[3].strip().casefold() == "ритуал"
             answer = vk_combat.cast_combat_spell(
-                peer_id, user_id, spell_name, target_name, slot_level
+                peer_id, user_id, spell_name, target_name, slot_level, ritual=ritual
             )
             pending_roll = vk_combat._get_pending(peer_id)
             roll_context = None

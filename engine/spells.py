@@ -48,6 +48,7 @@ class SpellRange(StrEnum):
 
     SELF = "Self"
     TOUCH = "Touch"
+    FEET_10 = "10 feet"
     FEET_30 = "30 feet"
     FEET_60 = "60 feet"
     FEET_90 = "90 feet"
@@ -80,6 +81,13 @@ class Spell(BaseModel):
     requires_attack_roll: bool = False
     condition_applied: str | None = None  # ConditionType name as string
     higher_level_dice: str | None = None  # extra dice per slot above base level
+    ritual: bool = False
+    """Can be cast as a ritual (+10 minutes, no spell slot)."""
+    material_component: str | None = None
+    """Required material component item name (matched case-insensitively
+    as a substring of an inventory item name), or None."""
+    material_consumed: bool = False
+    """Whether casting consumes the material component item."""
 
 
 class SpellcasterState(BaseModel):
@@ -288,17 +296,27 @@ def cast_spell(
     state: SpellcasterState,
     spell: Spell,
     slot_level: int | None = None,
+    ritual: bool = False,
 ) -> SpellcasterState:
     """Consume a spell slot and manage concentration. Mutates state in place.
 
     - Cantrips: no slot consumed.
     - slot_level defaults to spell.level if not provided.
+    - Ritual casts (``ritual=True``, spell must allow it) consume no slot
+      and take 10 extra minutes — caller enforces the time cost.
     - If spell requires concentration and caster is already concentrating,
       the old concentration ends.
     - Raises ValueError if can't cast.
     """
     if spell.name not in state.spells_known:
         raise ValueError(f"Spell '{spell.name}' is not known")
+
+    if ritual:
+        if not spell.ritual:
+            raise ValueError(f"Spell '{spell.name}' cannot be cast as a ritual")
+        if spell.concentration:
+            state.concentration_spell = spell.name
+        return state
 
     # Cantrips: no slot needed
     if spell.level == 0:
@@ -604,6 +622,174 @@ SPELL_CATALOG: dict[str, Spell] = {
         casting_time=CastingTime.ACTION,
         spell_range=SpellRange.TOUCH,
         components=["V", "S", "M"],
+        material_component="diamond",
+        material_consumed=True,
         description="You touch a creature that has died within the last minute and restore it to 1 HP.",
+    ),
+    # --- Cantrips (added) ---
+    "Acid Splash": Spell(
+        name="Acid Splash", level=0, school=SpellSchool.CONJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S"], damage_dice="1d6", damage_type=DamageType.ACID,
+        saving_throw=Ability.DEX, higher_level_dice="1d6",
+        description="Conjured acid bubbles splash one creature (Dexterity save).",
+    ),
+    "Toll the Dead": Spell(
+        name="Toll the Dead", level=0, school=SpellSchool.NECROMANCY,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S"], damage_dice="1d8", damage_type=DamageType.NECROTIC,
+        saving_throw=Ability.WIS, higher_level_dice="1d8",
+        description="Necrotic tolling (Wisdom save); damaged targets take an extra die (not yet modeled).",
+    ),
+    "Poison Spray": Spell(
+        name="Poison Spray", level=0, school=SpellSchool.CONJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_10,
+        components=["V", "S"], damage_dice="1d12", damage_type=DamageType.POISON,
+        saving_throw=Ability.CON, higher_level_dice="1d12",
+        description="Poisonous gas in a cone (Constitution save).",
+    ),
+    "Frostbite": Spell(
+        name="Frostbite", level=0, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S"], damage_dice="1d6", damage_type=DamageType.COLD,
+        saving_throw=Ability.CON, higher_level_dice="1d6",
+        description="Biting cold (Constitution save); next attack disadvantage not yet modeled.",
+    ),
+    "Shocking Grasp": Spell(
+        name="Shocking Grasp", level=0, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.TOUCH,
+        components=["V", "S"], damage_dice="1d8", damage_type=DamageType.LIGHTNING,
+        requires_attack_roll=True, higher_level_dice="1d8",
+        description="Lightning through touch (melee spell attack).",
+    ),
+    # --- Level 1 (added) ---
+    "Ray of Sickness": Spell(
+        name="Ray of Sickness", level=1, school=SpellSchool.NECROMANCY,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S"], damage_dice="2d6", damage_type=DamageType.POISON,
+        requires_attack_roll=True, condition_applied="Poisoned", higher_level_dice="2d6",
+        description="Sickening ray (spell attack); target is Poisoned on hit.",
+    ),
+    "Chromatic Orb": Spell(
+        name="Chromatic Orb", level=1, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_90,
+        components=["V", "S", "M"], material_component="diamond",
+        damage_dice="3d8", damage_type=DamageType.FIRE,
+        requires_attack_roll=True, higher_level_dice="1d8",
+        description="Orb of elemental energy (spell attack; diamond of 50+ gp required, not consumed).",
+    ),
+    "Inflict Wounds": Spell(
+        name="Inflict Wounds", level=1, school=SpellSchool.NECROMANCY,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.TOUCH,
+        components=["V", "S"], damage_dice="3d10", damage_type=DamageType.NECROTIC,
+        requires_attack_roll=True, higher_level_dice="1d10",
+        description="Necrotic energy through touch (melee spell attack).",
+    ),
+    "Guiding Bolt": Spell(
+        name="Guiding Bolt", level=1, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_120,
+        components=["V", "S"], damage_dice="4d6", damage_type=DamageType.RADIANT,
+        requires_attack_roll=True, condition_applied="Helped", higher_level_dice="1d6",
+        description="Radiant bolt (spell attack); next attack against the target has advantage.",
+    ),
+    # --- Level 2 (added) ---
+    "Blindness/Deafness": Spell(
+        name="Blindness/Deafness", level=2, school=SpellSchool.NECROMANCY,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
+        components=["V"], damage_dice=None, saving_throw=Ability.CON,
+        condition_applied="Blinded", duration_rounds=60,
+        description="Blindness (Constitution save, ends after 1 minute; repeated saves not modeled).",
+    ),
+    "Ray of Enfeeblement": Spell(
+        name="Ray of Enfeeblement", level=2, school=SpellSchool.NECROMANCY,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S"], damage_dice="2d6", damage_type=DamageType.NECROTIC,
+        requires_attack_roll=True, concentration=True, duration_rounds=60,
+        description="Shadows weaken the target (spell attack; Strength halving not yet modeled).",
+    ),
+    "Suggestion": Spell(
+        name="Suggestion", level=2, school=SpellSchool.ENCHANTMENT,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
+        components=["V", "M"], saving_throw=Ability.WIS,
+        condition_applied="Charmed", concentration=True,
+        description="Suggestion (Wisdom save; course of action is narrated).",
+    ),
+    "Invisibility": Spell(
+        name="Invisibility", level=2, school=SpellSchool.ILLUSION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.TOUCH,
+        components=["V", "S"], condition_applied="Invisible",
+        concentration=True, duration_rounds=60,
+        description="Target becomes Invisible (concentration, 1 minute).",
+    ),
+    "Shatter": Spell(
+        name="Shatter", level=2, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S", "M"], damage_dice="3d8", damage_type=DamageType.THUNDER,
+        saving_throw=Ability.CON, higher_level_dice="1d8",
+        description="Shattering noise (Constitution save). Area effect: VK single-target only.",
+    ),
+    # --- Level 3 (added) ---
+    "Dispel Magic": Spell(
+        name="Dispel Magic", level=3, school=SpellSchool.ABJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_120,
+        components=["V", "S"],
+        description="Ends one spell of 3rd level or lower on the target (ability check vs higher).",
+    ),
+    "Remove Curse": Spell(
+        name="Remove Curse", level=3, school=SpellSchool.ABJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.TOUCH,
+        components=["V", "S"],
+        description="Touch ends one curse or magical effect on the target.",
+    ),
+    "Vampiric Touch": Spell(
+        name="Vampiric Touch", level=3, school=SpellSchool.NECROMANCY,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.TOUCH,
+        components=["V", "S"], damage_dice="3d6", damage_type=DamageType.NECROTIC,
+        requires_attack_roll=True, concentration=True, duration_rounds=60,
+        higher_level_dice="1d6",
+        description="Melee spell attack draining life; caster regains HP equal to necrotic damage dealt (concentration ongoing drain not modeled).",
+    ),
+    # --- Ritual utility spells (out-of-combat; engine ritual casting) ---
+    "Detect Magic": Spell(
+        name="Detect Magic", level=1, school=SpellSchool.DIVINATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.SELF,
+        components=["V", "S"], concentration=True, duration_rounds=60, ritual=True,
+        description="Sense magic within 30 feet for 10 minutes (concentration).",
+    ),
+    "Alarm": Spell(
+        name="Alarm", level=1, school=SpellSchool.ABJURATION,
+        casting_time=CastingTime.MINUTE_10, spell_range=SpellRange.FEET_30,
+        components=["V", "S", "M"], ritual=True, duration_rounds=480,
+        description="Wards an area for 8 hours.",
+    ),
+    "Comprehend Languages": Spell(
+        name="Comprehend Languages", level=1, school=SpellSchool.DIVINATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.SELF,
+        components=["V", "S", "M"], ritual=True, duration_rounds=60,
+        description="Understand spoken languages for 1 hour.",
+    ),
+    "Purify Food and Drink": Spell(
+        name="Purify Food and Drink", level=1, school=SpellSchool.TRANSMUTATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_10,
+        components=["V", "S"], ritual=True,
+        description="Purify food and drink within 10 feet.",
+    ),
+    "Speak with Animals": Spell(
+        name="Speak with Animals", level=1, school=SpellSchool.DIVINATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.SELF,
+        components=["V", "S"], ritual=True, duration_rounds=60,
+        description="Communicate with beasts and have them understand for 10 minutes.",
+    ),
+    "Unseen Servant": Spell(
+        name="Unseen Servant", level=1, school=SpellSchool.CONJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S", "M"], ritual=True, duration_rounds=60,
+        description="An invisible force performs simple tasks for 1 hour.",
+    ),
+    "Water Breathing": Spell(
+        name="Water Breathing", level=3, school=SpellSchool.TRANSMUTATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
+        components=["V", "S", "M"], ritual=True, duration_rounds=1440,
+        description="Up to ten creatures can breathe underwater for 24 hours.",
     ),
 }

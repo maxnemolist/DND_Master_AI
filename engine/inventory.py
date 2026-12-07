@@ -76,6 +76,8 @@ class DamageType(StrEnum):
     RADIANT = "Radiant"
     NECROTIC = "Necrotic"
     FORCE = "Force"
+    ACID = "Acid"
+    PSYCHIC = "Psychic"
 
 
 class WeaponProperty(StrEnum):

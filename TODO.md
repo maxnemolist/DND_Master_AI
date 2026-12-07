@@ -40,7 +40,8 @@
 - [x] **Ready action** — `/бой готовность [меня|атака|каст|вход|любая]`: движок ставит триггеры в очередь (`pending_ready_actions`), VK выполняет готовую атаку автоматически после ходов NPC; срок — до начала следующего своего хода.
 - [x] **Штрафы истощения по уровням (2024)**: L1 помеха на проверки способностей (движок и VK pending-проверки — два физических d20), L2 скорость ÷2, L3 помеха на атаки и спасброски (включая концентрацию и смертельные), L4 макс. HP ÷2, L5 скорость 0, L6 смерть. Уровень листа синхронизируется в бой и обратно на каждом persist.
 - [x] **Подклассы**: реестр всех 13 подклассов PHB 2024 в `SUBCLASS_FEATURES`, определение по строке листа (RU/EN) в VK-билдере и `create_character`. Механики: Champion Improved Critical (крит с 19), Life Disciple of Life (+2+уровень заклинания к лечению), Hunter Colossus Slayer (+1d8 по уже раненой цели, 1/ход; авто- и физический путь), Draconic Resilience (+1 КД), Fiend Dark One's Blessing (временные HP за убийство). Остальные подклассы пока зарегистрированы как flavor-фичи без механик.
-- [ ] Ритуалы/компоненты заклинаний.
+- [x] **Ритуалы и компоненты**: `Spell.ritual/material_component/material_consumed`; ритуальный каст в движке не тратит ячейку, в бою запрещён с объяснением; материальный компонент проверяется по инвентарю и расходуется у Revivify (алмаз) и Chromatic Orb (алмаз, не расходуется).
+- [x] **Каталог заклинаний расширен 21 → 45**: дополнительные заговоры/1–3 уровни на общих механиках (Acid Splash, Toll the Dead, Poison Spray, Frostbite, Shocking Grasp, Ray of Sickness, Chromatic Orb, Inflict Wounds, Guiding Bolt, Blindness/Deafness, Ray of Enfeeblement, Suggestion, Invisibility, Shatter, Dispel Magic, Remove Curse, Vampiric Touch) и ритуальные утилиты (Detect Magic, Alarm, Comprehend Languages, Purify Food and Drink, Speak with Animals, Unseen Servant, Water Breathing). Типы урона Acid/Psychic и дистанция 10 ft добавлены в движок.
 
 ## P1 — ближайшее
 
