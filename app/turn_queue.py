@@ -79,6 +79,22 @@ def queue_position(turn_id: int, peer_id: int, user_id: int) -> int:
     return 0
 
 
+def clear_turns_for_peer(peer_id: int, user_id: int | None = None) -> int:
+    """Drop queued turns (used by undo so a rewound action cannot replay)."""
+    with sqlite3.connect(_db_path()) as db:
+        _ensure(db)
+        if user_id is None:
+            cursor = db.execute(
+                "DELETE FROM pending_turns WHERE peer_id=?", (int(peer_id),)
+            )
+        else:
+            cursor = db.execute(
+                "DELETE FROM pending_turns WHERE peer_id=? AND user_id=?",
+                (int(peer_id), int(user_id)),
+            )
+        return int(cursor.rowcount or 0)
+
+
 def complete_turn(turn_id: int) -> bool:
     with sqlite3.connect(_db_path()) as db:
         _ensure(db)

@@ -678,6 +678,75 @@ class RealmVKService:
             self._sessions.pop(int(peer_id), None)
             vk_combat.clear_pending_for_peer(int(peer_id))
 
+    def create_manual_snapshot(self, peer_id: int, user_id: int, label: str = "") -> str:
+        """`/мастер снимок`: checkpoint the current campaign state."""
+        from app import snapshots
+
+        snapshots.init_snapshots()
+        # Persist the cached session first so the snapshot matches what the
+        # players currently see, not the last auto-checkpoint.
+        with self._lock:
+            session = self._sessions.get(int(peer_id))
+        if session is not None:
+            try:
+                from bot.persistence import persist_session
+
+                persist_session(self.db_factory, session)
+            except Exception:
+                logger.warning("Persist before manual snapshot failed", exc_info=True)
+        snapshot_id = snapshots.create_snapshot(
+            peer_id, user_id, self.db_factory, label=label or "ручной снимок"
+        )
+        if snapshot_id is None:
+            return "Нет активной кампании — снимок не сделан."
+        return f"📸 Снимок #{snapshot_id} сохранён. Откатить его: /мастер откат."
+
+    def undo_last_turn(self, peer_id: int, user_id: int) -> str:
+        """`/мастер откат`: restore the newest pre-turn snapshot for this peer."""
+        from app import snapshots, turn_queue, vk_combat
+
+        if vk_combat.is_combat_active(peer_id):
+            return (
+                "Во время боя откат недоступен. Заверши бой (/бой завершить) "
+                "или доиграй ход, затем отправь /мастер откат."
+            )
+        snapshots.init_snapshots()
+        restored = snapshots.restore_latest_snapshot(peer_id, self.db_factory)
+        if restored is None:
+            return (
+                "Нет снимка для отката. Снимки делаются автоматически перед "
+                "каждым ходом исследования и вручную — /мастер снимок."
+            )
+        self.invalidate_peer_session(peer_id)
+        cleared = turn_queue.clear_turns_for_peer(peer_id, user_id)
+        label = restored.get("label") or ""
+        suffix = f" (метка: {label})" if label else ""
+        cleared_text = f" Очищено ходов в очереди: {cleared}." if cleared else ""
+        return (
+            f"↩️ Откат выполнен: состояние кампании возвращено к снимку "
+            f"#{restored['snapshot_id']} от {restored.get('created_at') or '?'}{suffix}."
+            f"{cleared_text} История диалога также отмотана назад — "
+            "можешь отправить действие заново."
+        )
+
+    def session_recap(self, peer_id: int, user_id: int) -> str:
+        """`/сессия итоги`: deterministic recap since the previous one."""
+        from app import recap as recap_module
+
+        campaign_id = self._campaign_id_for_peer(int(peer_id))
+        if not campaign_id:
+            return "Нет активной кампании. Сначала создай или выбери кампанию: /кампания."
+        current_location = None
+        with self._lock:
+            session = self._sessions.get(int(peer_id))
+            if session is not None and session.current_location is not None:
+                current_location = session.current_location.name
+        result = recap_module.build_recap(
+            campaign_id, peer_id=peer_id,
+            current_location=current_location,
+        )
+        return str(result["text"])
+
     def start_new_campaign(
         self,
         *,
@@ -1112,6 +1181,23 @@ class RealmVKService:
             # on every turn.
             if session.interpreter is None or session.narrator is None:
                 return None
+
+            # Stage 6 undo: snapshot the persisted pre-turn state so
+            # `/мастер откат` can rewind this exploration turn. Best
+            # effort — a snapshot failure must never break the turn.
+            try:
+                from app.snapshots import create_snapshot, init_snapshots
+
+                init_snapshots()
+                create_snapshot(
+                    peer_id, user_id, self.db_factory,
+                    label=str(player_message)[:120],
+                )
+            except Exception:
+                logger.warning(
+                    "Turn snapshot failed peer=%s; turn continues without undo",
+                    peer_id, exc_info=True,
+                )
 
             pipeline = ActionPipeline(
                 interpreter=session.interpreter,

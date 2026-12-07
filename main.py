@@ -1243,11 +1243,75 @@ def handle_quest_command(user_id, peer_id, text):
                 add_journal_entry(peer_id, "квест", f"Квест выполнен: {quest['title']}")
             except Exception:
                 pass
+            if active and quest.get("giver_name"):
+                try:
+                    from app.relationships import adjust_relationship, init_relationships
+
+                    init_relationships()
+                    adjust_relationship(
+                        user_id, int(active["id"]), quest["giver_name"], 10,
+                        reason="выполнено задание", peer_id=peer_id,
+                    )
+                except Exception:
+                    pass
+        elif quest.get("giver_name"):
+            failed_active = characters.get_active_character(user_id, peer_id=peer_id)
+            if failed_active:
+                try:
+                    from app.relationships import adjust_relationship, init_relationships
+
+                    init_relationships()
+                    adjust_relationship(
+                        user_id, int(failed_active["id"]), quest["giver_name"], -10,
+                        reason="провалено задание", peer_id=peer_id,
+                    )
+                except Exception:
+                    pass
         verdict = "выполнено" if completed else "провалено"
         suffix = ("\n" + "\n".join(notes)) if notes else ""
         send_message(peer_id, f"Задание [{quest_id}] «{quest['title']}» — {verdict}.{suffix}")
         return
     send_message(peer_id, "Команды заданий: /квест — список, /квест выполнить ID, /квест провал ID.")
+
+
+def handle_relationship_command(user_id, peer_id, text):
+    """`/отношение [ИМЯ]` / `/репутация` — view-only player surface.
+
+    Scores change only from deterministic events (trade, quests), never
+    from a player's own command.
+    """
+    from app.relationships import (
+        format_relationships,
+        get_or_neutral_relationship,
+        init_relationships,
+    )
+
+    init_relationships()
+    active = characters.get_active_character(user_id, peer_id=peer_id)
+    if not active:
+        send_message(peer_id, "Сначала выбери персонажа: /персонаж выбрать ID.")
+        return
+    character_id = int(active["id"])
+    parts = text.strip().split(maxsplit=1)
+    command = parts[0].casefold()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if command in ("/репутация", "!репутация") or not rest:
+        send_message(peer_id, format_relationships(user_id, character_id, peer_id=peer_id))
+        return
+    rel = get_or_neutral_relationship(user_id, character_id, rest, peer_id=peer_id)
+    if rel["event_count"] == 0:
+        send_message(
+            peer_id,
+            f"Отношений с NPC «{rel['npc_name']}» ещё нет (нейтрально, 0). "
+            "Они складываются из торговли, выполненных заданий и диалогов.",
+        )
+        return
+    suffix = f" Последнее событие: {rel['last_reason']}." if rel["last_reason"] else ""
+    send_message(
+        peer_id,
+        f"Отношение с {rel['npc_name']}: {rel['score']:+d} ({rel['label']}); "
+        f"цены у этого NPC ×{rel['price_factor']:.2f}.{suffix}",
+    )
 
 
 def handle_fact_command(peer_id, text):
@@ -1277,8 +1341,11 @@ def handle_help_command(user_id, peer_id, text):
         "ИГРА:",
         "/мастер <действие> — обратиться к ИИ-мастеру и описать действие персонажа",
         "/мастер очередь — разыграть ходы, сохранённые в очередь при недоступности модели",
+        "/мастер откат — вернуть состояние к снимку перед последним ходом исследования",
+        "/мастер снимок [метка] — вручную сохранить снимок состояния кампании",
         "/персонаж — список персонажей",
         "/персонаж карточка — лист активного персонажа",
+        "/персонаж создать — новый герой через конструктор в веб-панели (Dice20-шаги, каталог dnd.su)",
         "/персонаж состояние — ХП, золото и инвентарь",
         "/персонаж кз 15 — исправить класс защиты активного персонажа",
         "/отдых короткий [число костей] — потратить кости хитов и восстановить HP",
@@ -1287,6 +1354,7 @@ def handle_help_command(user_id, peer_id, text):
         "/факт список — журнал подтверждённых фактов мира",
         "/факт журнал [торговля|лут|слух|квест] — типизированные записи (покупки, добыча, слухи, квесты)",
         "/квест — активные задания; /квест выполнить ID / /квест провал ID — закрыть задание с наградой",
+        "/отношение [ИМЯ] — отношения персонажа с NPC; /репутация — общая репутация и влияние на цены",
         "",
         "КАМПАНИИ:",
         "/кампания — текущая кампания и список доступных",
@@ -1330,12 +1398,13 @@ def handle_help_command(user_id, peer_id, text):
         "/персонаж предмет добавить НАЗВАНИЕ",
         "/персонаж предмет убрать НАЗВАНИЕ",
         "/персонаж восстановить [ID] — вернуть персонажа из архива",
-        "/кошелёк — посмотреть баланс",
-        "/торговля список — предложения торговцев",
+        "/кошелёк — посмотреть баланс и репутацию",
+        "/торговля список — предложения торговцев (цены зависят от репутации и спроса)",
         "/торговля купить ID — купить предмет",
         "",
         "СЕССИЯ:",
         "/сессия статус — состояние игровой сессии",
+        "/сессия итоги — хроника кампании с прошлого итога (journal, задания, партия, отношения)",
         "/сессия начать — начать игру с ботом-мастером",
         "/сессия завершить — завершить игровую сессию",
         "",
@@ -1362,6 +1431,11 @@ def handle_session_command(user_id, peer_id, text):
                 "⚪ Игровая сессия ещё не открыта. Отправь /сессия начать "
                 "или просто начни действие через /мастер — бот откроет её автоматически."
             )
+        return
+    if sub in {"итоги", "recap", "хроника"}:
+        from app.realm_service import get_service
+
+        send_message(peer_id, get_service().session_recap(peer_id, user_id))
         return
     if sub in {"начать", "старт", "открыть"}:
         if vk_sessions.is_session_active(peer_id):
@@ -2713,6 +2787,16 @@ def handle_character_command(user_id, peer_id, text):
             send_message(peer_id, "\n".join(lines))
         return
 
+    if command == "создать":
+        send_message(
+            peer_id,
+            "🧙 Новый персонаж собирается в веб-панели: вкладка «Персонажи» → "
+            "«Конструктор персонажа» (шаги как в Dice20, расы и классы — каталог dnd.su). "
+            "Укажи там свой VK user_id — персонаж сразу появится в списке /персонаж. "
+            "Уровень пока 1-й; готовый лист с Dice20 по-прежнему можно импортировать JSON-файлом.",
+        )
+        return
+
     if command == "карточка":
         if len(parts) >= 3:
             character_id = parse_bounded_int(parts[2], 1)
@@ -2959,7 +3043,15 @@ def handle_economy_command(user_id, peer_id, text):
         if balance is None:
             send_message(peer_id, "Баланс ещё не задан. Бот-мастер назначит стартовое золото при настройке кампании.")
         else:
-            send_message(peer_id, f"Кошелёк {active['name']}: {balance} зм.")
+            from app.relationships import get_reputation, init_relationships
+
+            init_relationships()
+            reputation = get_reputation(user_id, character_id, peer_id=peer_id)
+            send_message(
+                peer_id,
+                f"Кошелёк {active['name']}: {balance} зм.\n"
+                f"Репутация: {reputation['score']:+d} ({reputation['label']}).",
+            )
         return
 
     if command in ("/торговля", "!торговля"):
@@ -2974,10 +3066,14 @@ def handle_economy_command(user_id, peer_id, text):
             if not offers:
                 send_message(peer_id, "Нет активных торговых предложений.")
             else:
-                send_message(peer_id, "\n".join(
-                    f"#{o['id']} — {o['item_name']} у {o['npc_name']}: {o['price_gp']} зм."
-                    for o in offers
-                ))
+                def _offer_line(o):
+                    line = f"#{o['id']} — {o['item_name']} у {o['npc_name']}: {o['price_gp']} зм."
+                    base = int(o.get("base_price_gp") or o["price_gp"])
+                    if base != int(o["price_gp"]):
+                        line += f" (база {base} зм; репутация/спрос ×{float(o.get('price_factor', 1.0)):.2f})"
+                    return line
+
+                send_message(peer_id, "\n".join(_offer_line(o) for o in offers))
             return
         if sub == "купить":
             offer_id = parse_bounded_int(parts[2], 1) if len(parts) >= 3 else None
@@ -3013,6 +3109,12 @@ def main():
     init_processed_vk_messages()
     from app import economy
     economy.init_economy()
+    from app import relationships
+    relationships.init_relationships()
+    from app import snapshots as _snapshots
+    _snapshots.init_snapshots()
+    from app import recap as _recap
+    _recap.init_recaps()
     party.init_party()
     print("D&D Master запущен. PDF/Dice20 JSON-импорт, персонажи и учёт торговли подключены.")
 
@@ -3169,6 +3271,11 @@ def main():
                     handle_quest_command(user_id, peer_id, text)
                     continue
 
+                if lower.startswith(("/отношение", "!отношение", "/репутация", "!репутация")):
+                    party.register_member(peer_id, user_id)
+                    handle_relationship_command(user_id, peer_id, text)
+                    continue
+
                 if not lower.startswith(("/мастер", "!мастер")):
                     _maybe_greet_first_contact(user_id, peer_id)
                     continue
@@ -3202,6 +3309,22 @@ def main():
                         send_message(peer_id, f"Очередь ходов разыграна: {flushed}.")
                     else:
                         send_message(peer_id, "Очередь ходов пуста.")
+                    continue
+
+                if player_message.casefold() in {"откат", "undo", "назад"}:
+                    from app.realm_service import get_service
+
+                    send_message(peer_id, get_service().undo_last_turn(peer_id, user_id))
+                    continue
+
+                if player_message.casefold() == "снимок" or player_message.casefold().startswith("снимок "):
+                    from app.realm_service import get_service
+
+                    label = player_message.split(maxsplit=1)[1] if " " in player_message else ""
+                    send_message(
+                        peer_id,
+                        get_service().create_manual_snapshot(peer_id, user_id, label=label),
+                    )
                     continue
 
                 # Older queued turns are replayed before this new one, so

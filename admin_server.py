@@ -37,6 +37,16 @@ from ai.provider_config import (
     save_provider_settings,
 )
 from app import characters
+from app.adventure_generator import (
+    generate_adventure_with_llm,
+    generate_adventure as _generate_adventure_offline,
+)
+from app.illustrations import ILLUSTRATIONS_DIR, generate_illustration
+from app.statblock_editor import (
+    apply_stat_block_edits,
+    stat_block_to_form,
+    validate_stat_block,
+)
 from db.database import get_engine, get_session_factory, init_db
 from db.models import CampaignRow, LocationRow, NPCRow, SummaryRow
 from engine.character.enums import CharacterClass, Race
@@ -226,6 +236,51 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
   </aside>
   <div id="character-editor" class="character-stage"><div class="sheet-empty"><div><div style="font-size:34px;margin-bottom:8px">⚔️</div><strong>Выбери героя</strong><div class="small" style="margin-top:5px">Здесь появится его интерактивный лист</div></div></div></div>
 </div>
+<hr>
+<h3>Конструктор персонажа</h3>
+<p class="muted small">Шаги как в Dice20 (раса → класс → предыстория → характеристики → навыки → снаряжение), каталоги рас и классов — движковые dnd.su. Уровень 1.</p>
+<div class="row"><button class="btn primary" id="open-builder">🧙 Создать персонажа</button><span class="muted small" id="builder-step-label"></span></div>
+<div id="builder" style="display:none;margin-top:12px">
+ <div class="field"><label>VK user_id владельца</label><input id="b-vk-user" type="number" placeholder="ID игрока в VK"></div>
+ <div id="b-step-1" class="builder-step">
+  <div class="grid"><div class="field"><label>Имя</label><input id="b-name" placeholder="Имя героя"></div><div class="field"><label>Мировоззрение</label><select id="b-alignment"></select></div></div>
+  <div class="field"><label>Предыстория</label><select id="b-background"></select></div>
+  <div class="field"><label>Биография / пара слов о герое</label><textarea id="b-biography" style="min-height:70px"></textarea></div>
+ </div>
+ <div id="b-step-2" class="builder-step" style="display:none">
+  <div class="field"><label>Поиск расы</label><input id="b-race-search" placeholder="эльф, гном, tiefling…"></div>
+  <div class="field"><label>Раса (каталог dnd.su)</label><select id="b-race" size="6"></select></div>
+  <div class="notice small" id="b-race-info"></div>
+  <div class="field"><label>Расовые бонусы</label><select id="b-racial-mode"><option value="flexible">Гибкие +2/+1 (2024)</option><option value="flexible3">Гибкие +1/+1/+1 (2024)</option><option value="table">По таблице расы (2014)</option></select></div>
+  <div class="row" id="b-racial-row"></div>
+ </div>
+ <div id="b-step-3" class="builder-step" style="display:none">
+  <div class="field"><label>Поиск класса</label><input id="b-class-search" placeholder="воин, маг, warlock…"></div>
+  <div class="field"><label>Класс (каталог dnd.su)</label><select id="b-class" size="6"></select></div>
+  <div class="notice small" id="b-class-info"></div>
+  <div class="field"><label>Подкласс (необязательно, свободный текст)</label><input id="b-subclass" list="b-subclass-list" placeholder="например, Чемпион"><datalist id="b-subclass-list"></datalist></div>
+ </div>
+ <div id="b-step-4" class="builder-step" style="display:none">
+  <div class="row"><div class="field"><label>Способ</label><select id="b-method"><option value="point_buy">Покупка очков (27)</option><option value="standard">Стандартный массив</option><option value="rolled">Броски 4к6 (отбросить низший)</option><option value="manual">Вручную</option></select></div><button class="btn" id="b-roll" type="button">🎲 Бросить характеристики</button><span class="muted small" id="b-cost"></span></div>
+  <div class="abilities" id="b-abilities"></div>
+  <p class="muted small">Расовые бонусы применятся автоматически на следующем шаге расчёта.</p>
+ </div>
+ <div id="b-step-5" class="builder-step" style="display:none">
+  <div class="notice small" id="b-skills-info"></div>
+  <div id="b-skills" class="row"></div>
+  <div id="b-expertise-wrap" style="display:none;margin-top:10px"><div class="notice small">Мастерство плута (до 2 из выбранных):</div><div id="b-expertise" class="row"></div></div>
+ </div>
+ <div id="b-step-6" class="builder-step" style="display:none">
+  <div class="grid"><div class="field"><label>Доспех</label><select id="b-armor"></select></div><div class="field"><label>Оружие</label><select id="b-weapon"></select></div></div>
+  <div class="row"><label class="row"><input id="b-shield" type="checkbox" style="width:auto"> Щит</label><label class="row"><input id="b-gold" type="checkbox" style="width:auto"> Вместо снаряжения взять золото (5d4×10)</label></div>
+  <div id="b-spells-wrap" style="display:none"><div class="field"><label>Заговоры (через запятую, имена из каталога движка)</label><input id="b-cantrips" placeholder="Fire Bolt, Light"></div><div class="field"><label>Заклинания 1 уровня</label><input id="b-spells" placeholder="Magic Missile, Shield"></div></div>
+ </div>
+ <div id="b-step-7" class="builder-step" style="display:none">
+  <pre id="b-review"></pre>
+  <button class="btn primary" id="b-create">Создать персонажа</button>
+ </div>
+ <div class="row" style="margin-top:12px"><button class="btn" id="b-prev">← Назад</button><button class="btn" id="b-next">Далее →</button></div>
+</div>
 <div id="character-status" class="notice">Данные загружаются.</div>
 </section>
 
@@ -234,6 +289,10 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <p class="muted">Загрузи PDF, DOCX, TXT или Markdown. ИИ подготовит черновик кампании, локаций и NPC. Перед импортом проверь результат: недостающие характеристики будут отмечены для ручной проверки.</p>
 <div class="field"><label for="adventure-file">Файл приключения</label><input id="adventure-file" type="file" accept=".pdf,.docx,.txt,.md"></div>
 <div class="row"><button class="btn primary" id="upload-adventure">Загрузить файл</button><button class="btn" id="reload-adventures">Список загруженных</button></div>
+<hr>
+<h3>Сгенерировать приключение «под ключ»</h3>
+<div class="grid"><div class="field"><label>Тема</label><input id="gen-theme" placeholder="Например: северное фэнтези, пропал староста"></div><div class="row"><div class="field"><label>Уровень партии</label><input id="gen-level" type="number" min="1" max="20" value="1"></div><div class="field"><label>Игроков</label><input id="gen-size" type="number" min="1" max="8" value="3"></div><label class="row"><input id="gen-llm" type="checkbox" style="width:auto"> Через модель</label></div></div>
+<div class="row"><button class="btn primary" id="generate-adventure">Сгенерировать приключение</button><span class="muted small">Создаст готовый черновик: локации, NPC и боевой блок врага — дальше проверь и импортируй как обычно.</span></div>
 <div id="adventure-list" class="list" style="margin-top:12px"></div>
 <div id="adventure-preview" style="margin-top:16px"></div>
 <div id="adventure-status" class="notice">Поддерживаются текстовые PDF, DOCX, TXT и MD. Сканированные PDF без текстового слоя пока требуют OCR-обработки отдельно.</div>
@@ -403,13 +462,15 @@ async function openCampaign(id){
     const available=c.available_characters||[];
     const characterOptions=available.map(ch=>'<option value="'+ch.id+'">'+escapeHtml(ch.name)+' · VK '+ch.vk_user_id+'</option>').join('');
     const assignedHtml=assigned.length?assigned.map(ch=>
-      '<div class="notice"><b>'+escapeHtml(ch.name)+'</b><div class="small muted">VK '+ch.vk_user_id+' · персонаж #'+ch.character_id+' · HP '+ch.hp+'/'+ch.max_hp+' · КД '+(ch.ac??'—')+' · ур. '+(ch.level??'—')+' · опыт '+(ch.experience??'—')+' · золото '+(ch.gold??'—')+'</div><button class="btn danger" data-unassign="'+ch.character_id+'">Убрать из кампании</button></div>'
+      '<div class="notice"><b>'+escapeHtml(ch.name)+'</b><div class="small muted">VK '+ch.vk_user_id+' · персонаж #'+ch.character_id+' · HP '+ch.hp+'/'+ch.max_hp+' · КД '+(ch.ac??'—')+' · ур. '+(ch.level??'—')+' · опыт '+(ch.experience??'—')+' · золото '+(ch.gold??'—')+(ch.reputation?' · репутация '+ch.reputation.score+' ('+escapeHtml(ch.reputation.label)+')':'')+'</div><button class="btn danger" data-unassign="'+ch.character_id+'">Убрать из кампании</button></div>'
     ).join(''):'<div class="notice">Персонажи ещё не назначены. Назначение не меняет исходную карточку.</div>';
     const locationsHtml=c.locations.map((l,i)=>
       '<div class="notice"><div class="field"><label>Название</label><input id="location-name-'+i+'" value="'+escapeHtml(l.name)+'"></div><div class="field"><label>Описание</label><textarea id="location-description-'+i+'">'+escapeHtml(l.description)+'</textarea></div><div class="field"><label>Переходы (JSON-массив имён)</label><input id="location-connections-'+i+'" value="'+escapeHtml(JSON.stringify(l.connections||[]))+'"></div><button class="btn" data-save-location="'+i+'">Сохранить локацию</button></div>'
     ).join('');
     const summariesHtml='<hr><h3>Итоги сессий (recap)</h3>'+((c.summaries&&c.summaries.length)?c.summaries.map(s=>'<div class="notice"><div class="small muted">'+escapeHtml(s.start_interaction)+'–'+escapeHtml(s.end_interaction)+'</div>'+escapeHtml(s.text)+'</div>').join(''):'<div class="muted small">Сводок пока нет.</div>');
     const factsHtml='<hr><h3>Факты и журнал</h3>'+((c.facts&&c.facts.length)?c.facts.map(f=>'<div class="notice"><b>'+escapeHtml(f.category)+'</b> <span class="muted small">['+escapeHtml(f.id)+']</span><div>'+escapeHtml(f.fact)+'</div></div>').join(''):'<div class="muted small">Подтверждённых фактов пока нет.</div>');
+    const recapsHtml=((c.recaps&&c.recaps.length)?c.recaps.map(r=>'<div class="notice"><div class="small muted">'+escapeHtml(r.created_at||'')+'</div><pre>'+escapeHtml(r.text)+'</pre></div>').join(''):'<div class="muted small">Итогов сессии пока нет — нажми «Собрать итоги».</div>');
+    const stage6Html='<hr><h3>Итоги, снимки и пакет кампании</h3><div class="row"><button class="btn primary" id="build-recap">📜 Собрать итоги с прошлого раза</button><button class="btn" id="export-package">📦 Скачать пакет кампании (JSON)</button><span class="muted small">Снимков для отката: '+escapeHtml(c.snapshots_count??0)+' (откат — в VK: /мастер откат)</span></div><div id="recap-out">'+recapsHtml+'</div><div class="field" style="margin-top:12px"><label>Импорт пакета кампании (JSON из экспорта)</label><textarea id="import-package-text" style="min-height:90px" placeholder="Вставь JSON пакета…"></textarea></div><div class="row"><input id="import-package-name" placeholder="Название (необязательно)" style="max-width:260px"><input id="import-package-peer" type="number" placeholder="VK peer_id (необязательно)" style="max-width:200px"><button class="btn" id="import-package">Импортировать как новую кампанию</button></div>';
     $('campaign-detail').innerHTML=
       '<h3>'+escapeHtml(c.name)+'</h3>'+
       '<div class="muted small">ID: '+escapeHtml(c.id)+' · статус: '+(archived?'архив':'активна')+'</div>'+
@@ -428,6 +489,7 @@ async function openCampaign(id){
       locationsHtml+
       summariesHtml+
       factsHtml+
+      stage6Html+
       (archived?'':('<hr><h3>Новый NPC</h3><div class="field"><label>Имя NPC</label><input id="new-npc-name" maxlength="100" placeholder="Имя"></div><div class="field"><label>Описание</label><textarea id="new-npc-description"></textarea></div><div class="field"><label>Характер</label><textarea id="new-npc-personality"></textarea></div><button class="btn" id="create-npc">Создать NPC</button>'));
     const rename=$('rename-campaign');
     if(rename)rename.onclick=async()=>{
@@ -438,6 +500,22 @@ async function openCampaign(id){
     if(archive)archive.onclick=async()=>{
       if(!confirm('Переместить кампанию в архив? Все данные и история сохранятся.'))return;
       try{await api('/api/campaigns/'+encodeURIComponent(id)+'/archive',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});status('campaign-status','Кампания архивирована, данные сохранены.','ok');await openCampaign(id);}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const buildRecap=$('build-recap');
+    if(buildRecap)buildRecap.onclick=async()=>{
+      try{const r=await api('/api/campaigns/'+encodeURIComponent(id)+'/recap',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});$('recap-out').innerHTML='<div class="notice"><pre>'+escapeHtml(r.text)+'</pre></div>';status('campaign-status','Итоги собраны и сохранены.','ok');}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const exportPackage=$('export-package');
+    if(exportPackage)exportPackage.onclick=async()=>{
+      try{const r=await api('/api/campaigns/'+encodeURIComponent(id)+'/package?include_history=1&include_characters=0');const blob=new Blob([JSON.stringify(r,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='campaign-package.json';a.click();URL.revokeObjectURL(a.href);status('campaign-status','Пакет кампании скачан (мир и история, без личных листов персонажей).','ok');}
+      catch(e){status('campaign-status',e.message,'error');}
+    };
+    const importPackage=$('import-package');
+    if(importPackage)importPackage.onclick=async()=>{
+      let pkg;try{pkg=JSON.parse($('import-package-text').value);}catch(e){status('campaign-status','JSON пакета не разбирается: '+e.message,'error');return;}
+      try{const r=await api('/api/campaigns/import-package',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:pkg,name:$('import-package-name').value||null,peer_id:$('import-package-peer').value||null})});status('campaign-status','Кампания импортирована: '+r.name+' (локаций '+r.locations+', NPC '+r.npcs+').','ok');await loadCampaigns();await openCampaign(r.id);}
       catch(e){status('campaign-status',e.message,'error');}
     };
     const bind=$('bind-campaign');
@@ -486,8 +564,8 @@ async function openCampaign(id){
 }
 function openNpc(n){
  selectedNpc=n.id;
- $('npc-editor').innerHTML='<h3>'+escapeHtml(n.name)+'</h3><div class="grid"><div class="field"><label>Имя</label><input id="npc-name" value="'+escapeHtml(n.name)+'"></div><div class="field"><label>Раса</label><input id="npc-race" value="'+escapeHtml(n.race)+'"></div><div class="field"><label>Класс</label><input id="npc-class" value="'+escapeHtml(n.char_class||'')+'"></div><div class="field"><label>Уровень</label><input type="number" id="npc-level" min="1" max="20" value="'+n.level+'"></div><div class="field"><label>Текущие HP</label><input type="number" id="npc-hp" min="0" value="'+n.hp+'"></div><div class="field"><label>Максимум HP</label><input type="number" id="npc-maxhp" min="1" value="'+n.max_hp+'"></div><div class="field"><label>Класс защиты</label><input type="number" id="npc-ac" min="0" max="50" value="'+n.ac+'"></div><div class="field"><label>Отношение</label><select id="npc-disposition">'+['hostile','unfriendly','neutral','friendly','allied'].map(x=>'<option '+(x===n.disposition?'selected':'')+'>'+x+'</option>').join('')+'</select></div></div><label>Характеристики</label>'+statInputs('npc',n.ability_scores)+'<div class="field"><label>Описание</label><textarea id="npc-description">'+escapeHtml(n.description)+'</textarea></div><div class="field"><label>Характер и манера поведения</label><textarea id="npc-personality">'+escapeHtml(n.personality)+'</textarea></div><div class="field"><label>Цель NPC</label><textarea id="npc-goal">'+escapeHtml(n.goal||'')+'</textarea></div><div class="field"><label>Локация</label><input id="npc-location" value="'+escapeHtml(n.location_name||'')+'"></div><button class="btn primary" id="save-npc">Сохранить NPC</button>';
- $('save-npc').onclick=async()=>{const body={name:$('npc-name').value,race:$('npc-race').value,char_class:$('npc-class').value,level:$('npc-level').value,hp:$('npc-hp').value,max_hp:$('npc-maxhp').value,ac:$('npc-ac').value,disposition:$('npc-disposition').value,description:$('npc-description').value,personality:$('npc-personality').value,goal:$('npc-goal').value,location_name:$('npc-location').value,ability_scores:Object.fromEntries(['STR','DEX','CON','INT','WIS','CHA'].map(k=>[k,$('npc-'+k).value]))};try{await api('/api/npcs/'+n.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});status('campaign-status','Характеристики '+body.name+' сохранены. Для уже открытой игровой сессии обновления вступят в силу после её перезагрузки.','ok');await openCampaign(selectedCampaign);}catch(e){status('campaign-status',e.message,'error');}};
+ $('npc-editor').innerHTML='<h3>'+escapeHtml(n.name)+'</h3><div class="grid"><div class="field"><label>Имя</label><input id="npc-name" value="'+escapeHtml(n.name)+'"></div><div class="field"><label>Раса</label><input id="npc-race" value="'+escapeHtml(n.race)+'"></div><div class="field"><label>Класс</label><input id="npc-class" value="'+escapeHtml(n.char_class||'')+'"></div><div class="field"><label>Уровень</label><input type="number" id="npc-level" min="1" max="20" value="'+n.level+'"></div><div class="field"><label>Текущие HP</label><input type="number" id="npc-hp" min="0" value="'+n.hp+'"></div><div class="field"><label>Максимум HP</label><input type="number" id="npc-maxhp" min="1" value="'+n.max_hp+'"></div><div class="field"><label>Класс защиты</label><input type="number" id="npc-ac" min="0" max="50" value="'+n.ac+'"></div><div class="field"><label>Отношение</label><select id="npc-disposition">'+['hostile','unfriendly','neutral','friendly','allied'].map(x=>'<option '+(x===n.disposition?'selected':'')+'>'+x+'</option>').join('')+'</select></div></div><label>Характеристики</label>'+statInputs('npc',n.ability_scores)+'<div class="field"><label>Описание</label><textarea id="npc-description">'+escapeHtml(n.description)+'</textarea></div><div class="field"><label>Характер и манера поведения</label><textarea id="npc-personality">'+escapeHtml(n.personality)+'</textarea></div><div class="field"><label>Цель NPC</label><textarea id="npc-goal">'+escapeHtml(n.goal||'')+'</textarea></div><div class="field"><label>Статблок (JSON движка; пусто — без боевого блока)</label><textarea id="npc-statblock" style="min-height:80px">'+escapeHtml(n.stat_block?JSON.stringify(n.stat_block):'')+'</textarea></div><div class="field"><label>Локация</label><input id="npc-location" value="'+escapeHtml(n.location_name||'')+'"></div><button class="btn primary" id="save-npc">Сохранить NPC</button>';
+ $('save-npc').onclick=async()=>{const body={name:$('npc-name').value,race:$('npc-race').value,char_class:$('npc-class').value,level:$('npc-level').value,hp:$('npc-hp').value,max_hp:$('npc-maxhp').value,ac:$('npc-ac').value,disposition:$('npc-disposition').value,description:$('npc-description').value,personality:$('npc-personality').value,goal:$('npc-goal').value,stat_block:(()=>{const t=$('npc-statblock').value.trim();return t?JSON.parse(t):null;})(),location_name:$('npc-location').value,ability_scores:Object.fromEntries(['STR','DEX','CON','INT','WIS','CHA'].map(k=>[k,$('npc-'+k).value]))};try{await api('/api/npcs/'+n.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});status('campaign-status','Характеристики '+body.name+' сохранены. Для уже открытой игровой сессии обновления вступят в силу после её перезагрузки.','ok');await openCampaign(selectedCampaign);}catch(e){status('campaign-status',e.message,'error');}};
 }
 async function loadCharacters(){
  try{
@@ -541,7 +619,7 @@ function renderCharacterSheet(c){
  const conditions=(c.conditions||[]).map(x=>'<span class="sheet-state">'+escapeHtml(x)+'</span>').join('');
  $('character-editor').innerHTML=
   '<div class="sheet-shell">'+
-   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div><div class="portrait-actions"><label class="portrait-upload">📷 Загрузить фото<input id="portrait-file" type="file" accept="image/jpeg,image/png,image/webp"></label>'+(c.portrait_url?'<button class="btn portrait-remove" id="remove-portrait">Убрать фото</button>':'')+'<span class="muted small">JPG, PNG или WebP · до 8 МБ</span></div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
+   '<div class="sheet-head"><div class="sheet-avatar">'+avatar+'</div><div class="sheet-identity"><h2>'+escapeHtml(c.name)+' <span class="sheet-level">'+escapeHtml(c.level||'?')+'</span></h2><div class="subline">'+escapeHtml(c.char_class)+(c.subclass?' · '+escapeHtml(c.subclass):'')+'</div><div class="sheet-head-meta"><span class="sheet-chip">'+escapeHtml(c.race)+'</span><span class="sheet-chip">'+escapeHtml(c.background)+'</span>'+(c.alignment?'<span class="sheet-chip">'+escapeHtml(c.alignment)+'</span>':'')+'</div><div class="portrait-actions"><label class="portrait-upload">📷 Загрузить фото<input id="portrait-file" type="file" accept="image/jpeg,image/png,image/webp"></label>'+(c.portrait_url?'<button class="btn portrait-remove" id="remove-portrait">Убрать фото</button>':'')+'<button class="btn portrait-remove" id="generate-illustration">🎨 Иллюстрация</button><span class="muted small">JPG, PNG или WebP · до 8 МБ</span></div></div><button class="btn danger" id="archive-character" title="Переместить персонажа в архив">🗑 В архив</button></div>'+
    '<div class="sheet-hero">'+
     '<div class="sheet-hp"><div class="sheet-hp-top"><div><div class="sheet-hp-value">'+hp+' <small>/ '+(maxHp||'—')+' HP</small></div><div class="sheet-hp-state">'+(maxHp?(hp===maxHp?'Полное здоровье':hp<=0?'Без сознания':'Текущее состояние'):'Максимум HP не распознан')+'</div></div><span class="sheet-chip">♥ Хиты</span></div><div class="sheet-hp-track"><div class="sheet-hp-fill" style="width:'+percent+'%"></div></div></div>'+
     '<div class="sheet-metric"><span>Класс защиты</span><strong>'+displayValue(c.ac)+'</strong></div>'+
@@ -577,6 +655,15 @@ function renderCharacterSheet(c){
    const fresh=await api('/api/characters/'+c.id);selectedCharacterData=fresh.character;renderCharacterSheet(selectedCharacterData);
    status('character-status','Портрет персонажа сохранён.','ok');
   }catch(e){status('character-status',e.message,'error');portraitInput.disabled=false;portraitInput.value='';}
+ };
+ const generateIllustration=$('generate-illustration');
+ if(generateIllustration)generateIllustration.onclick=async()=>{
+  generateIllustration.disabled=true;
+  try{
+   const r=await api('/api/characters/'+c.id+'/illustration',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+   const fresh=await api('/api/characters/'+c.id);selectedCharacterData=fresh.character;renderCharacterSheet(selectedCharacterData);
+   status('character-status',r.provider==='ai'?'Иллюстрация сгенерирована моделью и сохранена как портрет.':'Локальная иллюстрация сохранена как портрет. Для нейросетевой генерации задай REALM_IMAGE_API_KEY в .env.','ok');
+  }catch(e){status('character-status',e.message,'error');generateIllustration.disabled=false;}
  };
  const removePortrait=$('remove-portrait');
  if(removePortrait)removePortrait.onclick=async()=>{
@@ -744,29 +831,51 @@ async function loadAdventures(){
  try{const r=await api('/api/adventures');$('adventure-list').innerHTML='';r.adventures.forEach(a=>{const b=document.createElement('button');b.textContent=a.filename+' · '+a.characters_count+' символов';b.onclick=()=>selectAdventure(a.id);$('adventure-list').appendChild(b);});}
  catch(e){status('adventure-status',e.message,'error');}
 }
+function showDraft(d){
+ currentDraft=d;
+ const globalNotes=Array.isArray(d.review_notes)?d.review_notes:[];
+ const abilityLabels={STR:'СИЛ',DEX:'ЛОВ',CON:'ТЕЛ',INT:'ИНТ',WIS:'МДР',CHA:'ХАР'};
+ const reviewHtml=globalNotes.length?'<h3>Замечания по документу</h3><div class="notice">'+globalNotes.map(x=>'<div>• '+escapeHtml(x)+'</div>').join('')+'</div>':'<div class="notice">Общие замечания не сформированы. Всё равно проверь извлечённые данные.</div>';
+ const npcHtml=d.npcs.map((n,i)=>{
+  const scores=n.ability_scores||{};
+  const stats=Object.keys(abilityLabels).map(k=>abilityLabels[k]+': '+(scores[k]??'не распознано')).join(' · ');
+  const notes=Array.isArray(n.review_notes)?n.review_notes:[];
+  const sb=n.stat_block||{};
+  const tierOpts=['minion','elite','boss'].map(t=>'<option '+(t===(sb.tier||'minion')?'selected':'')+'>'+t+'</option>').join('');
+  const attacksJson=JSON.stringify(sb.attacks||[{name:'Атака',damage_dice:'1d6',damage_type:'Slashing',to_hit_bonus:2,range_type:'melee'}],null,1);
+  const sbHtml='<div class="small" style="margin-top:6px"><b>Статблок (структурно):</b><div class="row" style="margin-top:4px"><label>Тир <select id="sb-tier-'+i+'">'+tierOpts+'</select></label><label>Архетип <input id="sb-arch-'+i+'" value="'+escapeHtml(sb.archetype||'')+'" placeholder="goblin"></label><label>КД <input id="sb-ac-'+i+'" type="number" min="1" max="30" value="'+escapeHtml(sb.armor_class??'')+'" style="width:70px"></label><label>HP <input id="sb-hp-'+i+'" type="number" min="1" value="'+escapeHtml(sb.hit_points??'')+'" style="width:80px"></label><label>CR <input id="sb-cr-'+i+'" value="'+escapeHtml(sb.challenge_rating||'')+'" style="width:70px"></label></div><label>Атаки (JSON: name, damage_dice, damage_type, to_hit_bonus, range_type)</label><textarea id="sb-attacks-'+i+'" style="min-height:70px">'+escapeHtml(attacksJson)+'</textarea><button class="btn" data-statblock-save="'+i+'">Сохранить статблок</button> <span class="muted" id="sb-result-'+i+'"></span></div>';
+  return '<div class="notice"><b>'+escapeHtml(n.name)+'</b> · '+escapeHtml(n.category||'npc')+' · '+escapeHtml(n.disposition||'neutral')+'<div class="small">HP '+escapeHtml(n.hp??'не распознано')+'/'+escapeHtml(n.max_hp??'не распознано')+' · КД '+escapeHtml(n.ac??'не распознана')+' · ур. '+escapeHtml(n.level??'не указан')+'</div><div class="small">'+escapeHtml(stats)+'</div><div class="small muted">'+escapeHtml(n.description||'')+'</div>'+(notes.length?'<div class="small" style="color:#e7bf83">'+notes.map(x=>'⚠ '+escapeHtml(x)).join('<br>')+'</div>':'')+sbHtml+'</div>';
+ }).join('');
+ $('adventure-preview').innerHTML='<h3>'+escapeHtml(d.name)+'</h3><p>'+escapeHtml(d.summary||'')+'</p><div class="grid"><div class="notice">Локаций: '+d.locations.length+'</div><div class="notice">NPC и врагов: '+d.npcs.length+'</div></div>'+reviewHtml+'<h3>Локации</h3>'+d.locations.map(l=>'<div class="notice"><b>'+escapeHtml(l.name)+'</b><div class="small">'+escapeHtml(l.description||'')+'</div><div class="small muted">'+escapeHtml((l.connections||[]).join(' · '))+'</div></div>').join('')+'<h3>Персонажи и противники</h3>'+npcHtml+'<div class="field"><label>VK peer_id, чтобы сразу подключить кампанию к беседе (необязательно)</label><input id="adventure-peer" type="number" placeholder="Например, ID беседы VK"></div><button class="btn primary" id="import-adventure">Создать кампанию и сохранить в игровой базе</button>';
+ $('import-adventure').onclick=importAdventure;
+ $('adventure-preview').querySelectorAll('[data-statblock-save]').forEach(btn=>{
+  btn.onclick=async()=>{
+   const i=btn.dataset.statblockSave;const n=d.npcs[Number(i)];
+   let attacks;try{attacks=JSON.parse($('sb-attacks-'+i).value);}catch(e){$('sb-result-'+i).textContent='Атаки: невалидный JSON.';return;}
+   const numOrNull=v=>{const t=String(v).trim();return t===''?null:Number(t);};
+   const edits={tier:$('sb-tier-'+i).value,archetype:$('sb-arch-'+i).value.trim(),armor_class:numOrNull($('sb-ac-'+i).value),hit_points:numOrNull($('sb-hp-'+i).value),challenge_rating:$('sb-cr-'+i).value.trim()||null,attacks:attacks};
+   try{
+    await api('/api/adventures/'+selectedAdventure+'/statblock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({npc_name:n.name,edits:edits})});
+    $('sb-result-'+i).textContent='Сохранено.';
+    status('adventure-status','Статблок NPC «'+n.name+'» сохранён в черновике.','ok');
+   }catch(e){$('sb-result-'+i).textContent=e.message;status('adventure-status',e.message,'error');}
+  };
+ });
+}
 async function selectAdventure(id){
  selectedAdventure=id;currentDraft=null;
- try{const a=await api('/api/adventures/'+id);$('adventure-preview').innerHTML='<h3>'+escapeHtml(a.filename)+'</h3><div class="muted small">Извлечено символов: '+a.characters_count+'</div><pre>'+escapeHtml(a.preview_text)+'</pre><button class="btn primary" id="parse-adventure">Разобрать приключение выбранной моделью</button>';$('parse-adventure').onclick=parseAdventure;}
+ try{const a=await api('/api/adventures/'+id);
+  if(a.draft){showDraft(a.draft);status('adventure-status','Черновик готов. Перед импортом можно исправить статблоки прямо здесь.','ok');}
+  else{$('adventure-preview').innerHTML='<h3>'+escapeHtml(a.filename)+'</h3><div class="muted small">Извлечено символов: '+a.characters_count+'</div><pre>'+escapeHtml(a.preview_text)+'</pre><button class="btn primary" id="parse-adventure">Разобрать приключение выбранной моделью</button>';$('parse-adventure').onclick=parseAdventure;}
+ }
  catch(e){status('adventure-status',e.message,'error');}
 }
 async function parseAdventure(){
  status('adventure-status','Модель анализирует приключение и извлекает структуру. Это может занять время…');
  try{
   const r=await api('/api/adventures/'+selectedAdventure+'/parse',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-  currentDraft=r.draft;
-  const d=r.draft;
-  const globalNotes=Array.isArray(d.review_notes)?d.review_notes:[];
-  const abilityLabels={STR:'СИЛ',DEX:'ЛОВ',CON:'ТЕЛ',INT:'ИНТ',WIS:'МДР',CHA:'ХАР'};
-  const reviewHtml=globalNotes.length?'<h3>Замечания по документу</h3><div class="notice">'+globalNotes.map(x=>'<div>• '+escapeHtml(x)+'</div>').join('')+'</div>':'<div class="notice">Общие замечания не сформированы. Всё равно проверь извлечённые данные.</div>';
-  const npcHtml=d.npcs.map(n=>{
-   const scores=n.ability_scores||{};
-   const stats=Object.keys(abilityLabels).map(k=>abilityLabels[k]+': '+(scores[k]??'не распознано')).join(' · ');
-   const notes=Array.isArray(n.review_notes)?n.review_notes:[];
-   return '<div class="notice"><b>'+escapeHtml(n.name)+'</b> · '+escapeHtml(n.category||'npc')+' · '+escapeHtml(n.disposition||'neutral')+'<div class="small">HP '+escapeHtml(n.hp??'не распознано')+'/'+escapeHtml(n.max_hp??'не распознано')+' · КД '+escapeHtml(n.ac??'не распознана')+' · ур. '+escapeHtml(n.level??'не указан')+'</div><div class="small">'+escapeHtml(stats)+'</div><div class="small muted">'+escapeHtml(n.description||'')+'</div>'+(notes.length?'<div class="small" style="color:#e7bf83">'+notes.map(x=>'⚠ '+escapeHtml(x)).join('<br>')+'</div>':'')+'</div>';
-  }).join('');
-  $('adventure-preview').innerHTML='<h3>'+escapeHtml(d.name)+'</h3><p>'+escapeHtml(d.summary||'')+'</p><div class="grid"><div class="notice">Локаций: '+d.locations.length+'</div><div class="notice">NPC и врагов: '+d.npcs.length+'</div></div>'+reviewHtml+'<h3>Локации</h3>'+d.locations.map(l=>'<div class="notice"><b>'+escapeHtml(l.name)+'</b><div class="small">'+escapeHtml(l.description||'')+'</div></div>').join('')+'<h3>Персонажи и противники</h3>'+npcHtml+'<div class="field"><label>VK peer_id, чтобы сразу подключить кампанию к беседе (необязательно)</label><input id="adventure-peer" type="number" placeholder="Например, ID беседы VK"></div><button class="btn primary" id="import-adventure">Создать кампанию и сохранить в игровой базе</button>';
-  $('import-adventure').onclick=importAdventure;
-  status('adventure-status','Черновик готов. Проверь имена, HP, КД, характеристики и предупреждения. После импорта статы можно исправить в разделе «Кампании и NPC».','ok');
+  showDraft(r.draft);
+  status('adventure-status','Черновик готов. Проверь имена, HP, КД и характеристики; боевые блоки можно исправить прямо в черновике.','ok');
  }catch(e){status('adventure-status',e.message,'error');}
 }
 async function importAdventure(){
@@ -780,7 +889,123 @@ async function importAdventure(){
   loadCampaigns();
  }catch(e){status('adventure-status',e.message,'error');}
 }
+let builderCatalog=null,builderStep=1;
+const BUILDER_STEPS=['Основное','Раса','Класс','Характеристики','Навыки','Снаряжение и заклинания','Проверка'];
+function builderClass(){return builderCatalog.classes.find(c=>c.id===$('b-class').value);}
+function builderRace(){return builderCatalog.races.find(r=>r.id===$('b-race').value);}
+function fillBuilderSelect(sel,items,valueOf,textOf){
+ sel.innerHTML=items.map((it,i)=>'<option value="'+escapeHtml(valueOf(it))+'">'+escapeHtml(textOf(it))+'</option>').join('');
+}
+function renderRacialRow(){
+ const mode=$('b-racial-mode').value;const row=$('b-racial-row');
+ const opts=sel=>builderCatalog.abilities.map(a=>'<option '+(a.code===sel?'selected':'')+' value="'+a.code+'">'+a.name+'</option>').join('');
+ if(mode==='table'){row.innerHTML='<span class="muted small">Бонусы возьмутся из таблицы расы в движке (для рас без таблицы сервер попросит гибкие).</span>';return;}
+ if(mode==='flexible'){row.innerHTML='<label>+2 <select id="b-rplus2">'+opts('STR')+'</select></label><label>+1 <select id="b-rplus1">'+opts('CON')+'</select></label>';}
+ else{row.innerHTML='<label>+1 <select id="b-rplus1a">'+opts('STR')+'</select></label><label>+1 <select id="b-rplus1b">'+opts('DEX')+'</select></label><label>+1 <select id="b-rplus1c">'+opts('CON')+'</select></label>';}
+}
+function updateBuilderRaceInfo(){
+ const r=builderRace();if(!r)return;
+ const bonus=Object.entries(r.ability_bonuses_table||{}).map(([k,v])=>k+' +'+v).join(', ')||'— (гибкие)';
+ $('b-race-info').textContent=r.name+' · размер '+r.size+' · скорость '+r.speed+' · языки: '+r.languages.join(', ')+' · табличные бонусы: '+bonus+(r.features.length?' · черты: '+r.features.join(', '):'');
+}
+function updateBuilderClassInfo(){
+ const c=builderClass();if(!c)return;
+ $('b-class-info').textContent=c.name+' · кость хитов '+c.hit_die+' · спасброски '+c.saving_throws.join(', ')+' · навыки класса: выбрать '+c.skill_choice.choose+(c.spellcasting_ability?' · заклинания от '+c.spellcasting_ability:'')+(c.features.length?' · черты 1 ур.: '+c.features.join(', '):'');
+ $('b-subclass-list').innerHTML=(c.subclasses||[]).map(s=>'<option value="'+escapeHtml(s)+'">').join('');
+ $('b-spells-wrap').style.display=c.spellcasting_ability?'block':'none';
+ $('b-expertise-wrap').style.display=c.name_en==='Rogue'?'block':'none';
+ $('b-skills-info').textContent='Выбери навыков класса: '+c.skill_choice.choose+' (доступны: '+c.skill_choice.options.join(', ')+'). Навыки предыстории добавятся автоматически.';
+ const armor=$('b-armor');const curA=armor.value;
+ const allowedGroups=new Set(['none','light']);if(c.armor.medium)allowedGroups.add('medium');if(c.armor.heavy)allowedGroups.add('heavy');if(c.name_en==='Barbarian')allowedGroups.add('barbarian');if(c.name_en==='Monk')allowedGroups.add('monk');
+ armor.innerHTML=builderCatalog.armors.filter(a=>a.groups.some(g=>allowedGroups.has(g))||a.id==='none').map(a=>'<option value="'+a.id+'">'+escapeHtml(a.name)+'</option>').join('');
+ if(armor.querySelector('option[value="'+curA+'"]'))armor.value=curA;
+ $('b-shield').disabled=!c.armor.shield;
+ const weapon=$('b-weapon');const curW=weapon.value;
+ const martialOk=c.martial_weapons||c.name_en==='Rogue'||c.name_en==='Bard';
+ weapon.innerHTML=builderCatalog.weapons.filter(w=>martialOk||!w.category.toLowerCase().includes('martial')).map(w=>'<option value="'+escapeHtml(w.id)+'">'+escapeHtml(w.name)+' ('+escapeHtml(w.damage)+', '+escapeHtml(w.damage_type)+')</option>').join('');
+ if(weapon.querySelector('option[value="'+curW+'"]'))weapon.value=curW;
+}
+function updateBuilderCost(){
+ if(!builderCatalog||$('b-method').value!=='point_buy'){$('b-cost').textContent='';return;}
+ let cost=0;builderCatalog.abilities.forEach(a=>{const v=Number($('b-ab-'+a.code).value||8);cost+=Number(builderCatalog.point_buy_cost[String(v)]||0);});
+ $('b-cost').textContent='Потрачено: '+cost+' / '+builderCatalog.point_buy_budget;
+}
+function builderSpec(){
+ const mode=$('b-racial-mode').value;const bonuses={};
+ if(mode==='flexible'){bonuses[$('b-rplus2').value]=2;bonuses[$('b-rplus1').value]=1;}
+ else if(mode==='flexible3'){bonuses[$('b-rplus1a').value]=1;bonuses[$('b-rplus1b').value]=1;bonuses[$('b-rplus1c').value]=1;}
+ const scores={};builderCatalog.abilities.forEach(a=>{scores[a.code]=Number($('b-ab-'+a.code).value||10);});
+ const checked=id=>Array.from(document.querySelectorAll(id+':checked')).map(x=>x.value);
+ const list=id=>$(id).value.split(',').map(s=>s.trim()).filter(Boolean);
+ return {
+  name:$('b-name').value.trim(),alignment:$('b-alignment').value,background:$('b-background').value,biography:$('b-biography').value,
+  race:$('b-race').value,'class':$('b-class').value,subclass:$('b-subclass').value.trim(),
+  ability_method:$('b-method').value,ability_scores:scores,
+  racial_bonus_mode:mode==='table'?'table':'flexible',racial_bonuses:bonuses,
+  skills:checked('[data-bskill]'),expertise:checked('[data-bexpertise]'),
+  armor:$('b-armor').value,shield:$('b-shield').checked,weapon:$('b-weapon').value,take_gold:$('b-gold').checked,
+  cantrips:list('b-cantrips'),spells:list('b-spells')
+ };
+}
+function showBuilderStep(n){
+ builderStep=Math.max(1,Math.min(7,n));
+ document.querySelectorAll('.builder-step').forEach(el=>el.style.display='none');
+ $('b-step-'+builderStep).style.display='block';
+ $('builder-step-label').textContent='Шаг '+builderStep+'/7: '+BUILDER_STEPS[builderStep-1];
+ $('b-prev').disabled=builderStep===1;$('b-next').style.display=builderStep===7?'none':'';
+ if(builderStep===7)$('b-review').textContent=JSON.stringify(builderSpec(),null,2);
+}
+async function loadBuilderCatalog(){
+ if(builderCatalog)return builderCatalog;
+ builderCatalog=await api('/api/builder/catalog');
+ fillBuilderSelect($('b-alignment'),builderCatalog.alignments,x=>x,x=>x);
+ fillBuilderSelect($('b-background'),builderCatalog.backgrounds,b=>b.id,b=>b.name+' (навыки: '+b.skills_ru.join(', ')+')');
+ const renderRaces=()=>{const q=$('b-race-search').value.trim().toLowerCase();const items=builderCatalog.races.filter(r=>!q||(r.name+' '+r.name_en).toLowerCase().includes(q));const cur=$('b-race').value;fillBuilderSelect($('b-race'),items,r=>r.id,r=>r.name+' ('+r.name_en+')');if($('b-race').querySelector('option[value="'+cur+'"]'))$('b-race').value=cur;updateBuilderRaceInfo();};
+ const renderClasses=()=>{const q=$('b-class-search').value.trim().toLowerCase();const items=builderCatalog.classes.filter(c=>!q||(c.name+' '+c.name_en).toLowerCase().includes(q));const cur=$('b-class').value;fillBuilderSelect($('b-class'),items,c=>c.id,c=>c.name+' ('+c.name_en+')');if($('b-class').querySelector('option[value="'+cur+'"]'))$('b-class').value=cur;updateBuilderClassInfo();};
+ renderRaces();renderClasses();
+ $('b-race-search').oninput=renderRaces;$('b-class-search').oninput=renderClasses;
+ $('b-race').onchange=updateBuilderRaceInfo;$('b-class').onchange=updateBuilderClassInfo;
+ renderRacialRow();$('b-racial-mode').onchange=renderRacialRow;
+ const defaults={STR:15,DEX:14,CON:13,INT:12,WIS:10,CHA:8};
+ $('b-abilities').innerHTML=builderCatalog.abilities.map(a=>'<div class="stat"><b>'+escapeHtml(a.name)+' ('+a.code+')</b><input id="b-ab-'+a.code+'" type="number" min="3" max="20" value="'+defaults[a.code]+'"></div>').join('');
+ builderCatalog.abilities.forEach(a=>{$('b-ab-'+a.code).oninput=updateBuilderCost;});
+ $('b-skills').innerHTML=builderCatalog.skills.map(s=>'<label class="row"><input type="checkbox" data-bskill value="'+escapeHtml(s)+'" style="width:auto"> '+escapeHtml(s)+'</label>').join('');
+ $('b-expertise').innerHTML=builderCatalog.skills.map(s=>'<label class="row"><input type="checkbox" data-bexpertise value="'+escapeHtml(s)+'" style="width:auto"> '+escapeHtml(s)+'</label>').join('');
+ updateBuilderClassInfo();updateBuilderCost();
+ return builderCatalog;
+}
+$('open-builder').onclick=async()=>{
+ const box=$('builder');box.style.display=box.style.display==='none'?'block':'none';
+ if(box.style.display==='block'){try{await loadBuilderCatalog();showBuilderStep(1);}catch(e){status('character-status',e.message,'error');}}
+};
+$('b-prev').onclick=()=>showBuilderStep(builderStep-1);
+$('b-next').onclick=()=>showBuilderStep(builderStep+1);
+$('b-roll').onclick=()=>{
+ builderCatalog.abilities.forEach(a=>{
+  const dice=[0,0,0,0].map(()=>1+Math.floor(Math.random()*6)).sort((x,y)=>x-y);
+  $('b-ab-'+a.code).value=dice[1]+dice[2]+dice[3];
+ });
+ updateBuilderCost();
+};
+$('b-create').onclick=async()=>{
+ const vkUser=Number($('b-vk-user').value);
+ if(!vkUser){status('character-status','Укажи VK user_id владельца.','error');return;}
+ try{
+  const r=await api('/api/characters/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({vk_user_id:vkUser,spec:builderSpec()})});
+  $('builder').style.display='none';
+  status('character-status','Персонаж создан (ID '+r.id+').','ok');
+  await openCharacter({id:r.id});
+ }catch(e){status('character-status',e.message,'error');}
+};
 $('reload-campaigns').onclick=loadCampaigns;$('reload-characters').onclick=loadCharacters;$('reload-adventures').onclick=loadAdventures;
+$('generate-adventure').onclick=async()=>{
+ status('adventure-status','Собираю приключение «под ключ»…');
+ try{
+  const r=await api('/api/adventures/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({theme:$('gen-theme').value,party_level:Number($('gen-level').value)||1,party_size:Number($('gen-size').value)||3,use_llm:$('gen-llm').checked})});
+  await loadAdventures();await selectAdventure(r.id);
+  status('adventure-status','Приключение «'+r.draft.name+'» готово: проверь черновик и нажми «Создать кампанию».','ok');
+ }catch(e){status('adventure-status',e.message,'error');}
+};
 $('upload-adventure').onclick=async()=>{
  const file=$('adventure-file').files[0];if(!file){status('adventure-status','Сначала выбери файл.','error');return;}
  const form=new FormData();form.append('file',file);
@@ -945,6 +1170,39 @@ def _safe_json(raw: str | None, fallback: object) -> object:
         return json.loads(raw)
     except (TypeError, ValueError):
         return fallback
+
+
+def _campaign_recaps(campaign_id: str, limit: int = 3) -> list[dict[str, Any]]:
+    try:
+        from app import recap as recap_module
+
+        recap_module.init_recaps()
+        return recap_module.list_recaps(str(campaign_id), limit=limit)
+    except Exception:
+        return []
+
+
+def _campaign_snapshots_count(campaign_id: str) -> int:
+    try:
+        from app import snapshots as snapshots_module
+
+        snapshots_module.init_snapshots()
+        return snapshots_module.count_snapshots_for_campaign(str(campaign_id))
+    except Exception:
+        return 0
+
+
+def _campaign_character_reputation(
+    vk_user_id: int, character_id: int, peer_id: int | None
+) -> dict[str, Any] | None:
+    """Best-effort reputation summary for the campaign card (Stage 5)."""
+    try:
+        from app.relationships import get_reputation, init_relationships
+
+        init_relationships()
+        return get_reputation(vk_user_id, character_id, peer_id=peer_id)
+    except Exception:
+        return None
 
 
 def _realmai_db_exists() -> bool:
@@ -1237,6 +1495,10 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                 "level": state.get("level", data.get("level")),
                 "experience": state.get("experience", data.get("experience")),
                 "gold": state.get("gold"),
+                "reputation": _campaign_character_reputation(
+                    int(owner_id), int(character_id),
+                    int(binding[0]) if binding else None,
+                ),
             })
         return {
             "id": campaign.id,
@@ -1263,6 +1525,7 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                 "goal": getattr(npc, "goal", "") or "",
                 "location_name": npc.location_name or "",
                 "has_stat_block": bool(npc.stat_block_json),
+                "stat_block": _safe_json(getattr(npc, "stat_block_json", None), None),
             } for npc in npcs],
             "locations": [{
                 "name": location.name,
@@ -1277,6 +1540,8 @@ def get_campaign_detail(campaign_id: str) -> dict[str, Any] | None:
                 "created_at": str(summary.created_at),
             } for summary in summaries],
             "facts": _campaign_facts(campaign_id),
+            "recaps": _campaign_recaps(campaign_id),
+            "snapshots_count": _campaign_snapshots_count(campaign_id),
         }
 
 
@@ -1587,6 +1852,23 @@ def update_npc(npc_id: int, payload: dict[str, Any]) -> None:
     except ValueError as exc:
         raise ValueError("Недопустимое отношение NPC.") from exc
 
+    # Structured stat-block editing (Stage 5): a present ``stat_block`` key
+    # is validated through the same layer as import; invalid fields are
+    # reported by name instead of silently dropped.
+    validated_block: dict[str, Any] | None = None
+    if "stat_block" in payload:
+        raw_block = payload.get("stat_block")
+        if raw_block is None:
+            validated_block = None
+        else:
+            result = validate_stat_block(raw_block)
+            if not result["valid"]:
+                details = "; ".join(
+                    f"{e['field']}: {e['message']}" for e in result["errors"][:5]
+                )
+                raise ValueError(f"Статблок NPC не прошёл проверку: {details}")
+            validated_block = result["stat_block"]
+
     factory = get_session_factory(get_engine())
     with factory() as db:
         row = db.get(NPCRow, npc_id)
@@ -1612,6 +1894,18 @@ def update_npc(npc_id: int, payload: dict[str, Any]) -> None:
         row.personality = str(payload.get("personality") or "")[:3000]
         row.goal = str(payload.get("goal") or "")[:500]
         row.location_name = str(payload.get("location_name") or "").strip() or None
+        if "stat_block" in payload:
+            row.stat_block_json = (
+                json.dumps(validated_block, ensure_ascii=False) if validated_block else None
+            )
+            # Flat fields not sent by the editor follow the block.
+            if validated_block:
+                if "ac" not in payload and validated_block.get("armor_class") is not None:
+                    row.ac = int(validated_block["armor_class"])
+                if "max_hp" not in payload and validated_block.get("hit_points") is not None:
+                    row.max_hp = int(validated_block["hit_points"])
+                    if row.hp > row.max_hp:
+                        row.hp = row.max_hp
         db.commit()
 
 
@@ -3291,6 +3585,175 @@ def parse_adventure(adventure_id: str) -> dict[str, Any]:
     return draft
 
 
+def export_campaign_package(
+    campaign_id: str, *, include_history: bool = True, include_characters: bool = False
+) -> dict[str, Any]:
+    """Stage 6: portable campaign package (world+history; player state opt-in)."""
+    from app.campaign_package import dump_campaign
+
+    factory = get_session_factory(get_engine())
+    return dump_campaign(
+        str(campaign_id), factory, str(characters.DB_PATH),
+        include_history=include_history, include_characters=include_characters,
+    )
+
+
+def import_campaign_package_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
+    """Stage 6: import a package as a new campaign (world-only sections)."""
+    from app.campaign_package import import_package
+
+    package = payload.get("package") if isinstance(payload.get("package"), dict) else payload
+    factory = get_session_factory(get_engine())
+    result = import_package(
+        package, factory, str(characters.DB_PATH),
+        name=str(payload.get("name") or "") or None,
+    )
+    peer_id = payload.get("peer_id")
+    if peer_id not in (None, ""):
+        binding = bind_campaign_to_peer(result["id"], peer_id)
+        result["peer_id"] = binding["peer_id"]
+    return result
+
+
+def build_campaign_recap(campaign_id: str) -> dict[str, Any]:
+    """Stage 6: deterministic recap for the panel (advances the watermark)."""
+    from app import recap as recap_module
+
+    current_location = None
+    if _realmai_db_exists():
+        factory = get_session_factory(get_engine())
+        with factory() as db:
+            row = db.get(CampaignRow, str(campaign_id))
+            if row is None:
+                raise ValueError("Кампания не найдена.")
+            current_location = row.current_location
+    return recap_module.build_recap(
+        str(campaign_id), current_location=current_location,
+    )
+
+
+def generate_adventure_draft(payload: dict[str, Any]) -> dict[str, Any]:
+    """Generate an adventure «под ключ» and store it like an uploaded file.
+
+    Creates ``source.json`` + ``draft.json`` under a fresh adventure id so
+    the existing preview/import flow (including stat-block editing) works
+    unchanged. ``use_llm`` asks the configured model first and falls back
+    to the deterministic generator on any failure.
+    """
+    theme = str(payload.get("theme") or payload.get("name") or "").strip()[:500]
+    level = _try_int(payload.get("party_level")) or 1
+    size = _try_int(payload.get("party_size")) or 3
+    if bool(payload.get("use_llm")):
+        draft = generate_adventure_with_llm(
+            theme, party_level=level, party_size=size, client=AIClient()
+        )
+    else:
+        draft = _generate_adventure_offline(
+            theme, party_level=level, party_size=size,
+            seed=theme or None, name=str(payload.get("name") or ""),
+        )
+    adventure_id = uuid.uuid4().hex
+    folder = _adventure_dir(adventure_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    source_text = (
+        f"{draft.get('name', '')}\n\n{draft.get('summary', '')}\n\n"
+        + "\n".join(
+            f"{loc.get('name')}: {loc.get('description', '')}"
+            for loc in draft.get("locations") or []
+        )
+    )
+    (folder / "source.json").write_text(
+        json.dumps(
+            {"filename": f"{draft.get('name') or 'Приключение'}.generated", "text": source_text},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (folder / "draft.json").write_text(
+        json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return {"id": adventure_id, "draft": draft}
+
+
+def edit_adventure_stat_block(
+    adventure_id: str, npc_name: object, edits: dict[str, Any] | None,
+    replacement: Any = ...,
+) -> dict[str, Any]:
+    """Apply a structured stat-block edit to one NPC in a draft.
+
+    ``edits`` merges into the current block; passing ``replacement``
+    replaces it wholesale. Returns the validated block plus its panel form.
+    Invalid edits raise ``ValueError`` naming the offending fields.
+    """
+    folder = _adventure_dir(adventure_id)
+    draft_path = folder / "draft.json"
+    if not draft_path.exists():
+        raise ValueError("Сначала выполни разбор или генерацию приключения.")
+    draft = json.loads(draft_path.read_text(encoding="utf-8"))
+    target_name = str(npc_name or "").strip()
+    npc = next(
+        (n for n in draft.get("npcs") or []
+         if isinstance(n, dict) and str(n.get("name") or "").casefold() == target_name.casefold()),
+        None,
+    )
+    if npc is None:
+        raise ValueError("NPC с таким именем в черновике не найден.")
+    if replacement is not ...:
+        result = validate_stat_block(replacement)
+    else:
+        result = apply_stat_block_edits(npc.get("stat_block"), edits or {})
+    if not result["valid"]:
+        details = "; ".join(
+            f"{e['field']}: {e['message']}" for e in result["errors"][:5]
+        )
+        raise ValueError(f"Статблок NPC «{target_name}» не прошёл проверку: {details}")
+    block = result["stat_block"]
+    npc["stat_block"] = block
+    if block.get("hit_points") is not None:
+        npc["max_hp"] = block["hit_points"]
+        if npc.get("hp") is None or int(npc.get("hp") or 0) > int(block["hit_points"]):
+            npc["hp"] = block["hit_points"]
+    if block.get("armor_class") is not None:
+        npc["ac"] = block["armor_class"]
+    draft_path.write_text(
+        json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return {
+        "ok": True,
+        "npc_name": npc["name"],
+        "stat_block": block,
+        "form": stat_block_to_form(block),
+    }
+
+
+def generate_character_illustration(character_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    """Generate an illustration for a character and adopt it as the portrait."""
+    detail = get_player_character_detail(character_id)
+    if detail is None:
+        raise ValueError("Персонаж не найден.")
+    subject = ", ".join(str(part) for part in (
+        detail.get("name"), detail.get("race"), detail.get("char_class"),
+        f"уровень {detail.get('level')}" if detail.get("level") else "",
+        detail.get("background"),
+    ) if str(part or "").strip())
+    from app.illustrations import illustration_available
+
+    style = str(payload.get("style") or "portrait")[:60]
+    meta = generate_illustration(
+        subject, style=style, mood=str(payload.get("mood") or "")[:200],
+        kind="portrait", seed=str(character_id),
+    )
+    raw = Path(meta["path"]).read_bytes()
+    saved = save_character_portrait(character_id, raw)
+    return {
+        "ok": True,
+        "portrait_url": saved["portrait_url"],
+        "provider": meta["provider"],
+        "prompt": meta["prompt"],
+        "external_configured": illustration_available()["external_configured"],
+    }
+
+
 def bind_campaign_to_peer(campaign_id: str, peer_id: object) -> dict[str, Any]:
     """Bind a campaign to a VK conversation without mixing campaign memory.
 
@@ -3473,10 +3936,26 @@ def import_adventure(adventure_id: str, peer_id: object = None) -> dict[str, Any
             notes.append("Отношение NPC не распознано; установлено neutral.")
         stat_block = None
         if isinstance(item.get("stat_block"), dict):
-            try:
-                stat_block = NPCStatBlock.model_validate(item["stat_block"])
-            except Exception as exc:
-                notes.append("Боевой блок не прошёл проверку формата движка; его нужно отредактировать: " + str(exc)[:160])
+            # Structured import (Stage 5): normalize aliases/shorthands,
+            # then validate with field-level errors. A valid block also
+            # fills flat HP/AC fields that the document did not specify.
+            result = validate_stat_block(item["stat_block"])
+            if result["valid"]:
+                stat_block = NPCStatBlock.model_validate(result["stat_block"])
+                if maximum_raw is None and hp_raw is None and stat_block.hit_points:
+                    maximum = hp = int(stat_block.hit_points)
+                    notes = [n for n in notes if not n.startswith("HP не распознаны")]
+                if item.get("ac") is None and stat_block.armor_class is not None:
+                    ac = int(stat_block.armor_class)
+                    notes = [n for n in notes if not n.startswith("КД не распознан")]
+            else:
+                details = "; ".join(
+                    f"{e['field']}: {e['message']}" for e in result["errors"][:4]
+                )
+                notes.append(
+                    "Боевой блок не прошёл проверку; отредактируй его в черновике "
+                    "приключения перед импортом (" + details + ")."
+                )
         location_name = str(item.get("location_name") or "").strip()
         if location_name not in location_names:
             location_name = None
@@ -3644,6 +4123,17 @@ class AdminHandler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "Портрет не найден."})
                 else:
                     self._send(200, portrait, "image/webp")
+            elif path.startswith("/illustrations/"):
+                filename = unquote(path[len("/illustrations/"):])
+                if not filename or "/" in filename or "\\" in filename or ".." in filename:
+                    self._json(404, {"error": "Иллюстрация не найдена."})
+                else:
+                    file_path = ILLUSTRATIONS_DIR / filename
+                    if not file_path.is_file():
+                        self._json(404, {"error": "Иллюстрация не найдена."})
+                    else:
+                        content_type = "image/svg+xml" if file_path.suffix == ".svg" else "image/png"
+                        self._send(200, file_path.read_bytes(), content_type)
             elif path == "/api/config":
                 settings = load_provider_settings()
                 provider = settings["provider"]
@@ -3685,8 +4175,24 @@ class AdminHandler(BaseHTTPRequestHandler):
                 if campaign_path.endswith("/bind"):
                     self._json(404, {"error": "Not found"})
                     return
+                if campaign_path.endswith("/package"):
+                    package_id = campaign_path[: -len("/package")].strip("/")
+                    query = parse_qs(urlparse(self.path).query)
+                    include_history = query.get("include_history", ["1"])[0] not in ("0", "false")
+                    include_characters = query.get("include_characters", ["0"])[0] in ("1", "true")
+                    package = export_campaign_package(
+                        package_id,
+                        include_history=include_history,
+                        include_characters=include_characters,
+                    )
+                    self._json(200, package)
+                    return
                 detail = get_campaign_detail(campaign_path)
                 self._json(200 if detail else 404, detail or {"error": "Кампания не найдена."})
+            elif path == "/api/builder/catalog":
+                from app.character_builder import builder_catalog
+
+                self._json(200, builder_catalog())
             elif path == "/api/characters":
                 self._json(200, {"characters": list_player_characters()})
             elif path == "/api/characters/archived":
@@ -3699,12 +4205,18 @@ class AdminHandler(BaseHTTPRequestHandler):
             elif path.startswith("/api/adventures/"):
                 adventure_id = path.split("/")[3]
                 source = _read_adventure(adventure_id)
+                draft_path = _adventure_dir(adventure_id) / "draft.json"
+                draft = (
+                    json.loads(draft_path.read_text(encoding="utf-8"))
+                    if draft_path.exists() else None
+                )
                 self._json(200, {
                     "id": adventure_id,
                     "filename": source.get("filename"),
                     "characters_count": len(source.get("text", "")),
                     "preview_text": str(source.get("text", ""))[:5000],
-                    "has_draft": (_adventure_dir(adventure_id) / "draft.json").exists(),
+                    "has_draft": draft_path.exists(),
+                    "draft": draft,
                 })
             else:
                 self._json(404, {"error": "Not found"})
@@ -3800,6 +4312,26 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200, {"model": settings["model"], "answer": answer[:1000]})
             elif path == "/api/adventures":
                 self._upload_adventure()
+            elif path == "/api/adventures/generate":
+                payload = self._read_json()
+                result = generate_adventure_draft(payload)
+                if payload.get("import_now"):
+                    result["import"] = import_adventure(result["id"], payload.get("peer_id"))
+                self._json(201, result)
+            elif path == "/api/illustrations/generate":
+                payload = self._read_json()
+                meta = generate_illustration(
+                    str(payload.get("subject") or ""),
+                    style=str(payload.get("style") or "fantasy")[:60],
+                    mood=str(payload.get("mood") or "")[:200],
+                    kind=str(payload.get("kind") or "scene")[:30],
+                    seed=str(payload.get("seed") or ""),
+                )
+                self._json(200, {
+                    "url": meta["url"], "filename": meta["filename"],
+                    "prompt": meta["prompt"], "provider": meta["provider"],
+                    "kind": meta["kind"], "subject": meta["subject"],
+                })
             elif path == "/api/campaigns":
                 result = create_campaign(self._read_json().get("name"))
                 self._json(201, result)
@@ -3831,6 +4363,11 @@ class AdminHandler(BaseHTTPRequestHandler):
                 campaign_id = unquote(prefix[len("/api/campaigns/"):]).strip("/")
                 update_location(campaign_id, unquote(location_name), self._read_json())
                 self._json(200, {"ok": True})
+            elif path == "/api/campaigns/import-package":
+                self._json(201, import_campaign_package_endpoint(self._read_json()))
+            elif path.startswith("/api/campaigns/") and path.endswith("/recap"):
+                campaign_id = unquote(path[len("/api/campaigns/"):-len("/recap")]).strip("/")
+                self._json(200, build_campaign_recap(campaign_id))
             elif path.startswith("/api/campaigns/") and path.endswith("/npcs"):
                 campaign_id = unquote(path[len("/api/campaigns/"):-len("/npcs")]).strip("/")
                 npc_id = create_npc(campaign_id, self._read_json())
@@ -3844,10 +4381,26 @@ class AdminHandler(BaseHTTPRequestHandler):
                 npc_id = _int_value(path.rsplit("/", 1)[-1], "ID NPC", 1, 2_147_483_647)
                 update_npc(npc_id, self._read_json())
                 self._json(200, {"ok": True})
+            elif path == "/api/characters/create":
+                from app.character_builder import create_character_row
+
+                payload = self._read_json()
+                vk_user_id = _int_value(
+                    payload.get("vk_user_id"), "VK user_id", 1, 2_147_483_647
+                )
+                spec = payload.get("spec") if isinstance(payload.get("spec"), dict) else {}
+                character_id, _data = create_character_row(vk_user_id, spec)
+                self._json(201, {
+                    "ok": True, "id": character_id,
+                    "character": get_player_character_detail(character_id),
+                })
             elif re.fullmatch(r"/api/characters/\d+/portrait", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 raw = self._read_portrait_upload()
                 self._json(200, save_character_portrait(character_id, raw))
+            elif re.fullmatch(r"/api/characters/\d+/illustration", path):
+                character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
+                self._json(200, generate_character_illustration(character_id, self._read_json()))
             elif re.fullmatch(r"/api/characters/\d+/portrait/remove", path):
                 character_id = _int_value(path.split("/")[3], "ID персонажа", 1, 2_147_483_647)
                 remove_character_portrait(character_id)
@@ -3873,6 +4426,20 @@ class AdminHandler(BaseHTTPRequestHandler):
                 character_id = _int_value(path.rsplit("/", 1)[-1], "ID персонажа", 1, 2_147_483_647)
                 update_player_character(character_id, self._read_json())
                 self._json(200, {"ok": True})
+            elif path.startswith("/api/adventures/") and path.endswith("/statblock"):
+                adventure_id = path.split("/")[3]
+                payload = self._read_json()
+                edits = payload.get("edits") if isinstance(payload.get("edits"), dict) else {}
+                if "stat_block" in payload:
+                    result = edit_adventure_stat_block(
+                        adventure_id, payload.get("npc_name"), None,
+                        replacement=payload.get("stat_block"),
+                    )
+                else:
+                    result = edit_adventure_stat_block(
+                        adventure_id, payload.get("npc_name"), edits,
+                    )
+                self._json(200, result)
             elif path.startswith("/api/adventures/") and path.endswith("/parse"):
                 adventure_id = path.split("/")[3]
                 draft = parse_adventure(adventure_id)

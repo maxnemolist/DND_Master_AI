@@ -14,6 +14,87 @@ from app.characters import DB_PATH, get_character
 
 MAX_BALANCE_GP = 2_147_483_647
 
+# Dynamic pricing (Stage 5): each previous purchase of the same item by this
+# character in this scope raises its price by 5% (demand), capped at +50%.
+SCARCITY_PER_PURCHASE = 0.05
+SCARCITY_CAP = 0.50
+PRICE_FACTOR_MIN = 0.50
+PRICE_FACTOR_MAX = 2.50
+
+
+def compute_dynamic_price(
+    base_price_gp: int,
+    *,
+    reputation_score: int = 0,
+    purchases: int = 0,
+    supply_factor: float = 1.0,
+) -> tuple[int, float]:
+    """Effective price and combined factor for a base price.
+
+    Pure and deterministic: friendly NPCs (positive relationship score)
+    discount, hostile ones surcharge, and repeated purchases of the same
+    item push the price up through scarcity. Score/purchases of 0 and an
+    even supply reproduce the legacy price exactly.
+    """
+    from app.relationships import price_factor_for_score
+
+    base = max(1, int(base_price_gp))
+    reputation_factor = price_factor_for_score(reputation_score)
+    scarcity_factor = 1.0 + min(SCARCITY_CAP, max(0, int(purchases)) * SCARCITY_PER_PURCHASE)
+    try:
+        supply = float(supply_factor)
+    except (TypeError, ValueError):
+        supply = 1.0
+    supply = max(0.1, min(5.0, supply))
+    factor = reputation_factor * scarcity_factor * supply
+    factor = max(PRICE_FACTOR_MIN, min(PRICE_FACTOR_MAX, factor))
+    # Round half up (not banker's rounding) for player-facing prices.
+    price = max(1, int(base * factor + 0.5))
+    return price, round(factor, 4)
+
+
+def _relationship_score(
+    vk_user_id: int, character_id: int, npc_name: str, peer_id: int | None
+) -> int:
+    """Best-effort relationship score; missing tables/rows mean neutral 0."""
+    try:
+        from app.relationships import get_or_neutral_relationship, init_relationships
+
+        init_relationships()
+        rel = get_or_neutral_relationship(vk_user_id, character_id, npc_name, peer_id=peer_id)
+        return int(rel["score"])
+    except Exception:
+        return 0
+
+
+def _purchase_count(
+    vk_user_id: int, character_id: int, item_name: str, campaign_id: str | None
+) -> int:
+    with connect() as db:
+        row = db.execute(
+            """SELECT COUNT(*) FROM trade_ledger
+               WHERE vk_user_id=? AND character_id=? AND item_name=?
+                 AND (campaign_id IS ? OR (campaign_id='' AND ? IS NULL))""",
+            (vk_user_id, character_id, item_name, campaign_id, campaign_id),
+        ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def _record_purchase_reputation(
+    vk_user_id: int, character_id: int, npc_name: str, peer_id: int | None
+) -> None:
+    """Gradually warm relations with a merchant after a completed purchase."""
+    try:
+        from app.relationships import adjust_relationship, init_relationships
+
+        init_relationships()
+        adjust_relationship(
+            vk_user_id, character_id, npc_name, 2,
+            reason="успешная торговля", peer_id=peer_id,
+        )
+    except Exception:
+        pass  # reputation must never break a completed purchase
+
 
 def connect() -> sqlite3.Connection:
     db = sqlite3.connect(DB_PATH, timeout=10)
@@ -63,6 +144,17 @@ def init_economy() -> None:
                 item_name TEXT NOT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )"""
+        )
+        # Dynamic pricing (Stage 5): offers keep their base price and the
+        # effective ``price_gp`` is recomputed from NPC reputation and how
+        # often this character already bought the same item.
+        offer_columns = {
+            row[1] for row in db.execute("PRAGMA table_info(trade_offers)").fetchall()
+        }
+        if "base_price_gp" not in offer_columns:
+            db.execute("ALTER TABLE trade_offers ADD COLUMN base_price_gp INTEGER")
+        db.execute(
+            "UPDATE trade_offers SET base_price_gp=price_gp WHERE base_price_gp IS NULL"
         )
         for table in ("trade_offers", "trade_ledger"):
             columns = {
@@ -265,12 +357,22 @@ def create_offer(
             f"Нужны NPC, предмет и цена от 1 до {MAX_BALANCE_GP} зм."
         )
     campaign_id = _campaign_id(peer_id)
+    # The incoming price is the BASE price; the stored offer price is the
+    # dynamic one (reputation + scarcity), refreshed again on listing.
+    score = _relationship_score(vk_user_id, character_id, npc_name, peer_id)
+    purchases = _purchase_count(vk_user_id, character_id, item_name.strip(), campaign_id)
+    effective_price, _factor = compute_dynamic_price(
+        price_gp, reputation_score=score, purchases=purchases
+    )
     with connect() as db:
         cur = db.execute(
             """INSERT INTO trade_offers
-               (vk_user_id, character_id, npc_name, item_name, price_gp, campaign_id)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (vk_user_id, character_id, npc_name.strip(), item_name.strip(), price_gp, campaign_id),
+               (vk_user_id, character_id, npc_name, item_name, price_gp, base_price_gp, campaign_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                vk_user_id, character_id, npc_name.strip(), item_name.strip(),
+                effective_price, price_gp, campaign_id,
+            ),
         )
         return int(cur.lastrowid)
 
@@ -303,26 +405,74 @@ def ensure_default_offers(
     return list_offers(vk_user_id, character_id, peer_id=peer_id)
 
 
-def list_offers(
+def refresh_offer_prices(
     vk_user_id: int, character_id: int, peer_id: int | None = None
 ) -> list[dict[str, Any]]:
+    """Recompute pending offer prices from current reputation/scarcity.
+
+    Returns the refreshed offers with a price breakdown
+    (``base_price_gp``, ``reputation_score``, ``price_factor``). Legacy
+    offers without a base price treat their stored price as the base.
+    """
+    init_economy()
     campaign_id = _campaign_id(peer_id)
     with connect() as db:
         if campaign_id:
             rows = db.execute(
-                """SELECT id, npc_name, item_name, price_gp FROM trade_offers
+                """SELECT id, npc_name, item_name, price_gp, base_price_gp FROM trade_offers
                    WHERE vk_user_id=? AND character_id=? AND campaign_id=? AND status='pending'
                    ORDER BY id""",
                 (vk_user_id, character_id, campaign_id),
             ).fetchall()
         else:
             rows = db.execute(
-                """SELECT id, npc_name, item_name, price_gp FROM trade_offers
+                """SELECT id, npc_name, item_name, price_gp, base_price_gp FROM trade_offers
                    WHERE vk_user_id=? AND character_id=? AND campaign_id IS NULL AND status='pending'
                    ORDER BY id""",
                 (vk_user_id, character_id),
             ).fetchall()
-    return [dict(row) for row in rows]
+    refreshed: list[dict[str, Any]] = []
+    scores: dict[str, int] = {}
+    for row in rows:
+        offer = dict(row)
+        base_price = int(offer["base_price_gp"] or offer["price_gp"])
+        npc_name = str(offer["npc_name"])
+        if npc_name not in scores:
+            scores[npc_name] = _relationship_score(
+                vk_user_id, character_id, npc_name, peer_id
+            )
+        purchases = _purchase_count(
+            vk_user_id, character_id, str(offer["item_name"]), campaign_id
+        )
+        effective, factor = compute_dynamic_price(
+            base_price, reputation_score=scores[npc_name], purchases=purchases
+        )
+        with connect() as db:
+            db.execute(
+                """UPDATE trade_offers SET price_gp=?, base_price_gp=?
+                   WHERE id=?""",
+                (effective, base_price, offer["id"]),
+            )
+        refreshed.append({
+            **offer,
+            "price_gp": effective,
+            "base_price_gp": base_price,
+            "reputation_score": scores[npc_name],
+            "purchases": purchases,
+            "price_factor": factor,
+        })
+    return refreshed
+
+
+def list_offers(
+    vk_user_id: int, character_id: int, peer_id: int | None = None
+) -> list[dict[str, Any]]:
+    # Listing always shows current dynamic prices (Stage 5); callers that
+    # only need raw rows can still rely on the same fields.
+    try:
+        return refresh_offer_prices(vk_user_id, character_id, peer_id=peer_id)
+    except sqlite3.Error:
+        return []
 
 
 def _journal_purchase(peer_id, npc_name, item_name, price_gp) -> None:
@@ -411,6 +561,7 @@ def purchase(
             )
             new_balance = balance - price
         _journal_purchase(peer_id, offer["npc_name"], offer["item_name"], price)
+        _record_purchase_reputation(vk_user_id, character_id, offer["npc_name"], peer_id)
         return True, (
             f"Покупка подтверждена: {offer['item_name']} у {offer['npc_name']}. "
             f"Списано {price} зм. Остаток: {new_balance} зм."
@@ -459,6 +610,7 @@ def purchase(
         )
         new_balance = balance - price
     _journal_purchase(peer_id, offer["npc_name"], offer["item_name"], price)
+    _record_purchase_reputation(vk_user_id, character_id, offer["npc_name"], peer_id)
     return True, (
         f"Покупка подтверждена: {offer['item_name']} у {offer['npc_name']}. "
         f"Списано {price} зм. Остаток: {new_balance} зм."

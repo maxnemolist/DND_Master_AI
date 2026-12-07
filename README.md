@@ -96,13 +96,16 @@ The default AI provider is local Ollama (`http://localhost:11434`) and the defau
 The web panel is a configuration and campaign-preparation tool; the VK bot remains the AI Dungeon Master.
 
 - **AI provider** — select Ollama, VEGA or a future OpenAI-compatible endpoint, load the available model list, save an API key locally and run a test prompt.
-- **Campaigns and NPCs** — browse RealmAI campaigns, locations and NPCs/enemies; manually adjust AC, HP, ability scores, disposition, description and personality.
+- **Campaigns and NPCs** — browse RealmAI campaigns, locations and NPCs/enemies; manually adjust AC, HP, ability scores, disposition, description and personality. The NPC editor also validates and stores the full combat stat block as structured JSON from `app/statblock_editor.py` (field-level errors instead of silent drops); campaign cards show each hero's reputation.
 - **Player characters** — edit imported VK character identity, class, level, HP, AC and ability scores in the existing \`campaign.db\`.
+- **Character builder** — a Dice20-style guided wizard (race → class → background → ability scores by point buy, standard array, rolls or manual → skills → equipment/spells → review) built on the engine's dnd.su catalogues (117 races, 31 classes with Russian names). It writes the same sheet shape as a Dice20 import, so the panel sheet, state adapter and VK combat accept builder-made heroes unchanged. Level 1 only. VK: `/персонаж создать` points to the panel wizard.
 - **Character sheets** — open a Dice20-inspired browser sheet with HP, AC, initiative, speed, ability scores, attacks, saving throws, proficiencies, features, inventory, coins, resources, companions, level history and biography. Upload a JPG, PNG or WebP portrait (up to 8 MB) either in this panel or directly as a VK photo message after selecting the character with `/персонаж выбрать ID`; the bot validates and converts it to a 1024 px WebP thumbnail stored locally in `data/character_portraits/`. The same avatar appears in the character roster and character sheet in the web panel. Upload a Dice20 v1 `.json` export into the selected existing VK character; the import keeps the VK owner and PDF fields, stores the original export in `campaign.db`, and maps runtime counters and equipment into the sheet. Spells and optional sections appear only when present in the export. This is a local GM panel feature, not a public player link.
 - **Character archive** — archive a player character from the VK bot using `/персонаж удалить`, then choose an ID and confirm with `/персонаж подтвердить удаление` (or cancel with `/персонаж отмена удаления`). The local admin sheet has a separate **В архив** action that requires the exact character name. Archiving hides the character from active lists and clears its active selection, while retaining the complete record in `character_archive`. Archived characters can be restored without losing campaign state: in VK via `/персонаж восстановить [ID]`, or in the panel's archive list (**Восстановить** button). Restoring never auto-selects the hero; choose them again with `/персонаж выбрать ID`.
-- **Adventure import** — upload PDF, DOCX, TXT or Markdown, ask the selected model to extract a campaign draft, inspect extracted NPC stats and warnings, then import locations and NPCs into \`data/realmai.db\`. An optional VK \`peer_id\` binds the imported campaign to the conversation.
+- **Adventure import** — upload PDF, DOCX, TXT or Markdown, ask the selected model to extract a campaign draft, inspect extracted NPC stats and warnings, then import locations and NPCs into \`data/realmai.db\`. An optional VK \`peer_id\` binds the imported campaign to the conversation. Before importing, every NPC draft carries a structured stat-block editor (tier, archetype, AC, HP, CR, attacks JSON) backed by `POST /api/adventures/<id>/statblock`; invalid fields are reported by name. Imported blocks are normalized first (Russian/legacy key aliases, damage types) and a valid block fills missing flat HP/AC fields.
+- **Turnkey adventure generation** — the same panel generates a ready-to-play draft from a theme (`POST /api/adventures/generate`, offline deterministic templates or via the selected model with offline fallback): locations with a repaired bidirectional graph, a quest-giver NPC, a merchant baseline and an enemy with a validated library stat block. The draft then flows through the usual preview → stat-block editing → import path.
+- **Illustrations** — character sheets have a **🎨 Иллюстрация** action (`POST /api/characters/<id>/illustration`) that generates portrait art and adopts it as the portrait, plus a generic `POST /api/illustrations/generate` for scenes/covers served from `/illustrations/…`. With `REALM_IMAGE_API_KEY`/`REALM_IMAGE_BASE_URL`/`REALM_IMAGE_MODEL` set, an OpenAI-compatible images endpoint is used (`provider: "ai"`); without it, a deterministic local stylized render is produced and honestly labelled `provider: "local"`.
 
-Missing NPC stats are flagged and replaced by conservative temporary values so the database remains valid; always review warnings and correct imported values before play. The first version does not yet expose every field of advanced NPC combat stat blocks in a structured editor. Scanned adventure PDFs without a text layer need OCR support before import.
+Missing NPC stats are flagged and replaced by conservative temporary values so the database remains valid; always review warnings and correct imported values before play. Advanced stat-block fields beyond the editor's form (phases, legendary actions, signature abilities) remain editable as JSON in the NPC editor. Scanned adventure PDFs without a text layer need OCR support before import.
 
 The panel stores non-secret model settings in ignored \`data/ai_provider.json\`. API keys remain in ignored \`.env\` with restrictive file permissions. The panel binds to \`127.0.0.1\` only and has no remote-login mechanism; do not expose its port to the internet.
 
@@ -111,6 +114,8 @@ The panel stores non-secret model settings in ignored \`data/ai_provider.json\`.
 - `/помощь` — show all player commands
 - `/сессия начать` / `/сессия завершить` — open or close the game session; any player can start or end the table session
 - `/сессия статус` — show session status
+- `/сессия итоги` — deterministic campaign chronicle since the previous recap (journal, quests, party, relationships)
+- `/мастер откат` — roll the campaign back to the snapshot taken before the last exploration turn (unavailable during combat); `/мастер снимок [label]` — manual snapshot
 - `/мастер <действие>` — send an action to the AI game master; the first action opens a session automatically. If the model is unavailable, the turn is saved to a persistent queue instead of being lost
 - `/мастер очередь` — replay turns queued during a model outage (older queued turns also replay automatically before a new `/мастер` action)
 - `/бой начать NPC1, NPC2` — ask the bot to start an encounter
@@ -149,9 +154,10 @@ Important limits: the catalogue is broader than the automated rules. Imported ab
 
 - `/персонаж состояние` — view current HP, wallet balance and purchased items
 - `/персонаж предмет добавить НАЗВАНИЕ` / `убрать НАЗВАНИЕ` — manage your inventory list
-- `/кошелёк` — view the wallet
-- `/торговля список` — list merchant offers created by the game
-- `/торговля купить ID` — buy an offered item, debit gold and add it to the purchased-items list
+- `/кошелёк` — view the wallet and overall reputation
+- `/торговля список` — list merchant offers; prices are dynamic (reputation with that NPC ±25%, +5% scarcity per previous purchase of the same item, capped)
+- `/торговля купить ID` — buy an offered item, debit gold and add it to the purchased-items list (completed trades warm relations with the merchant)
+- `/отношение [ИМЯ]` / `/репутация` — view per-NPC relationship scores and overall reputation; scores move only from game events (trade, quest completion/failure), never from player commands
 
 HP, maximum HP, gold and merchant offers are not manually editable by players; the bot controls those through game events.
 
