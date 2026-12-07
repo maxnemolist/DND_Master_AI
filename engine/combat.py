@@ -287,6 +287,10 @@ class SpellCastResult(BaseModel):
     condition_applied: str | None = None
     target_failed_save: bool = True  # True = spell fully effective; False = target saved
     save_outcome: RollOutcome | None = None
+    negated_by_counterspell: bool = False
+    """True when an opposing Counterspell reaction cancelled this cast
+    (no slot was consumed)."""
+    counterspelled_by: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -584,6 +588,8 @@ def advance_turn(state: CombatState) -> CombatState:
     # (SRD 5e) — it protected them through the enemy turns, clear it now.
     if has_condition(new_current.conditions, ConditionType.DODGING):
         remove_condition(new_current.conditions, ConditionType.DODGING)
+    if has_condition(new_current.conditions, ConditionType.COUNTERSPELL_READY):
+        remove_condition(new_current.conditions, ConditionType.COUNTERSPELL_READY)
     if (
         new_current.stat_block is not None
         and new_current.stat_block.tier == NPCTier.BOSS
@@ -1400,6 +1406,52 @@ def resolve_attack_with_rolls(
 
 
 # ---------------------------------------------------------------------------
+# Counterspell reaction
+# ---------------------------------------------------------------------------
+
+
+def _counterspell_reactor(
+    state: "CombatState | None", caster: "Combatant"
+) -> "Combatant | None":
+    """First opposing combatant holding a declared Counterspell reaction.
+
+    Range is 60 ft; in the zone model that means same zone (or a zone-less
+    encounter). Out-of-range reactors are ignored and keep their reaction.
+    """
+    if state is None:
+        return None
+    for candidate in state.combatants:
+        if candidate is caster or candidate.side == caster.side:
+            continue
+        if not candidate.is_alive or candidate.character.hp <= 0:
+            continue
+        if candidate.spellcaster is None:
+            continue
+        if is_incapacitated(candidate.conditions):
+            continue
+        if not has_condition(candidate.conditions, ConditionType.COUNTERSPELL_READY):
+            continue
+        if (
+            candidate.current_zone is not None
+            and caster.current_zone is not None
+            and candidate.current_zone != caster.current_zone
+        ):
+            continue
+        return candidate
+    return None
+
+
+def _counterspell_check_succeeds(reactor: "Combatant", dc: int) -> bool:
+    """Ability check (spellcasting ability) against DC 10 + spell level."""
+    spellcaster = reactor.spellcaster
+    assert spellcaster is not None  # guarded by _counterspell_reactor
+    score = reactor.character.ability_scores.get(spellcaster.spellcasting_ability)
+    modifier = compute_modifier(score)
+    expr = f"1d20+{modifier}" if modifier >= 0 else f"1d20{modifier}"
+    return roll_check(expr, dc).total >= dc
+
+
+# ---------------------------------------------------------------------------
 # Spell resolution
 # ---------------------------------------------------------------------------
 
@@ -1422,6 +1474,30 @@ def resolve_spell(
         raise ValueError(f"{caster.name} is not a spellcaster")
     if caster.raging:
         raise ValueError(f"{caster.name} cannot cast spells while raging")
+
+    # Counterspell reaction: an opposing combatant that declared
+    # Counterspell (COUNTERSPELL_READY, slot already spent at declaration)
+    # attempts to interrupt this cast before any slot is consumed.
+    reactor = _counterspell_reactor(state, caster)
+    if reactor is not None:
+        remove_condition(reactor.conditions, ConditionType.COUNTERSPELL_READY)
+        negated = spell.level <= 3 or _counterspell_check_succeeds(
+            reactor, 10 + spell.level
+        )
+        record_combat_event(
+            state,
+            f"{reactor.name} counterspells {caster.name}'s {spell.name} "
+            f"({'negated' if negated else 'failed check, spell proceeds'}).",
+        )
+        if negated:
+            return SpellCastResult(
+                caster=caster.name,
+                spell_name=spell.name,
+                slot_used=None,
+                target_failed_save=False,
+                negated_by_counterspell=True,
+                counterspelled_by=reactor.name,
+            )
 
     # A new concentration spell ends the previous spell and all of its
     # linked conditions across the encounter before the new spell is applied.

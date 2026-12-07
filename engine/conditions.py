@@ -58,6 +58,7 @@ class ConditionType(StrEnum):
     DODGING = "Dodging"
     HELPED = "Helped"
     SHIELD_REACTION = "Shield Reaction"
+    COUNTERSPELL_READY = "Counterspell Ready"
 
 
 # ---------------------------------------------------------------------------

@@ -2354,6 +2354,48 @@ def shield_reaction(peer_id: int, user_id: int) -> str:
     )
 
 
+def counterspell_reaction(peer_id: int, user_id: int) -> str:
+    """Declare Counterspell (reaction, level 3+ slot) until next turn.
+
+    Unlike Shield's instant +AC, Counterspell triggers when an enemy casts:
+    :func:`engine.combat.resolve_spell` checks for this condition and
+    negates the cast (auto for spell level ≤ 3, ability check above).
+    """
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    spellcaster = getattr(actor, "spellcaster", None)
+    if spellcaster is None or not any(
+        str(name).casefold() == "counterspell" for name in (spellcaster.spells_known or [])
+    ):
+        raise ValueError("Counterspell не изучен этим персонажем.")
+    if any(
+        c.condition_type == ConditionType.COUNTERSPELL_READY for c in actor.conditions
+    ):
+        raise ValueError("Counterspell уже наготове до следующего хода.")
+    slot_level = next(
+        (
+            level for level in sorted(spellcaster.spell_slots_remaining)
+            if level >= 3 and spellcaster.spell_slots_remaining.get(level, 0) > 0
+        ),
+        None,
+    )
+    if slot_level is None:
+        raise ValueError("Нет свободной ячейки 3+ уровня для Counterspell.")
+    spellcaster.spell_slots_remaining[slot_level] -= 1
+    apply_condition(
+        actor.conditions,
+        ActiveCondition(condition_type=ConditionType.COUNTERSPELL_READY, source="counterspell"),
+    )
+    record_combat_event(state, f"{actor.name} держит реакцию Counterspell.")
+    _persist(service, session, peer_id)
+    return (
+        f"🔮 {actor.name} держит реакцию Counterspell "
+        f"(потрачена ячейка {slot_level} уровня): следующее заклинание врага "
+        "по нему будет отменено. Ход продолжается — заверши его /бой пропустить."
+    )
+
+
 def end_combat(peer_id: int, forced: bool = False) -> str:
     service, session = _service_session(peer_id)
     state = session.combat_state
@@ -2451,6 +2493,10 @@ def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
         c.condition_type == ConditionType.SHIELD_REACTION for c in current.conditions
     ):
         remove_condition(current.conditions, ConditionType.SHIELD_REACTION)
+    if current.side == CombatSide.PLAYER and any(
+        c.condition_type == ConditionType.COUNTERSPELL_READY for c in current.conditions
+    ):
+        remove_condition(current.conditions, ConditionType.COUNTERSPELL_READY)
     _persist(service, session, peer_id)
     if current.side == CombatSide.PLAYER:
         turn_text = (

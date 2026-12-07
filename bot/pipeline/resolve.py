@@ -944,7 +944,7 @@ def resolve_cast_spell(
     target_hp_before = target.character.hp if target is not None else 0
 
     try:
-        result = resolve_spell(caster, spell, target=target)
+        result = resolve_spell(caster, spell, target=target, state=combat_state)
     except ValueError as exc:
         # Slot exhausted / spell unknown to the caster — the validator
         # should have caught this; report without mutating anything.
@@ -998,6 +998,12 @@ def resolve_cast_spell(
         summary += " — " + ", ".join(effects)
     summary += "."
 
+    if result.negated_by_counterspell:
+        summary = (
+            f"{action.actor_name} lance {spell.name}{target_label}, mais "
+            f"{result.counterspelled_by} contresorte (Counterspell) — "
+            "sort annulé, aucun emplacement consommé."
+        )
     facts_lines = [summary]
     if result.save_outcome is not None and not result.target_failed_save:
         facts_lines.append(

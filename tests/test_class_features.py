@@ -421,5 +421,131 @@ class VkClassFeatureTests(unittest.TestCase):
         self.assertIn("12/20", text)
 
 
+class CounterspellTests(unittest.TestCase):
+    def _setup(self, reactor_zone=None, caster_zone=None):
+        from engine.conditions import ActiveCondition, ConditionType
+
+        caster, _ = make_combatant("Вражеский маг", CharacterClass.WIZARD, level=5)
+        caster.side = CombatSide.ENEMY
+        caster.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Fireball"],
+            spell_slots_max={3: 2, 4: 2},
+            spell_slots_remaining={3: 2, 4: 2},
+        )
+        reactor, _ = make_combatant("Маг партии", CharacterClass.WIZARD, level=5)
+        reactor.side = CombatSide.PLAYER
+        reactor.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Counterspell"],
+            spell_slots_max={3: 1},
+            spell_slots_remaining={3: 1},
+        )
+        reactor.conditions.append(
+            ActiveCondition(
+                condition_type=ConditionType.COUNTERSPELL_READY, source="counterspell"
+            )
+        )
+        target, _ = make_combatant("Жертва", CharacterClass.FIGHTER)
+        target.side = CombatSide.PLAYER
+        reactor.current_zone = reactor_zone
+        caster.current_zone = caster_zone
+        state = CombatState(
+            combatants=[caster, reactor, target], current_turn_index=0
+        )
+        return caster, reactor, target, state
+
+    def test_level3_spell_is_negated_without_consuming_caster_slot(self):
+        caster, reactor, target, state = self._setup()
+        hp_before = target.character.hp
+        result = resolve_spell(
+            caster, SPELL_CATALOG["Fireball"], target, slot_level=3, state=state
+        )
+        self.assertTrue(result.negated_by_counterspell)
+        self.assertEqual(result.counterspelled_by, "Маг партии")
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[3], 2)
+        self.assertEqual(target.character.hp, hp_before)
+        self.assertFalse(
+            any(
+                c.condition_type.value == "Counterspell Ready"
+                for c in reactor.conditions
+            )
+        )
+
+    def test_high_level_spell_requires_reactor_check(self):
+        big_fireball = SPELL_CATALOG["Fireball"].model_copy(update={"level": 4})
+        caster, reactor, target, state = self._setup()
+        with patch(
+            "engine.combat.roll_check", return_value=SimpleNamespace(total=30)
+        ):
+            result = resolve_spell(
+                caster, big_fireball, target, slot_level=4, state=state
+            )
+        self.assertTrue(result.negated_by_counterspell)
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[4], 2)
+
+        caster, reactor, target, state = self._setup()
+        hp_before = target.character.hp
+        from engine.dice import roll_check as real_roll_check
+
+        calls = {"n": 0}
+
+        def fail_first_check(expr, dc):
+            calls["n"] += 1
+            return SimpleNamespace(total=1) if calls["n"] == 1 else real_roll_check(expr, dc)
+
+        with patch("engine.combat.roll_check", side_effect=fail_first_check):
+            result = resolve_spell(
+                caster, big_fireball, target, slot_level=4, state=state
+            )
+        self.assertFalse(result.negated_by_counterspell)
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[4], 1)
+        # Spell proceeded (target may save for half, but slot is spent).
+        self.assertLessEqual(target.character.hp, hp_before)
+
+    def test_out_of_range_reactor_does_not_trigger(self):
+        caster, reactor, target, state = self._setup(
+            reactor_zone="Зона Б", caster_zone="Зона А"
+        )
+        hp_before = target.character.hp
+        result = resolve_spell(
+            caster, SPELL_CATALOG["Fireball"], target, slot_level=3, state=state
+        )
+        self.assertFalse(result.negated_by_counterspell)
+        self.assertEqual(caster.spellcaster.spell_slots_remaining[3], 1)
+        self.assertLessEqual(target.character.hp, hp_before)
+        self.assertTrue(
+            any(
+                c.condition_type.value == "Counterspell Ready"
+                for c in reactor.conditions
+            )
+        )
+
+    def test_counterspell_declaration_spends_level3_slot(self):
+        actor, _ = make_combatant("Маг партии", CharacterClass.WIZARD, level=5)
+        actor.side = CombatSide.PLAYER
+        actor.spellcaster = SpellcasterState(
+            spellcasting_ability=Ability.INT,
+            spells_known=["Counterspell"],
+            spell_slots_max={2: 1, 3: 1},
+            spell_slots_remaining={2: 1, 3: 1},
+        )
+        enemy, _ = make_combatant("Гоблин", CharacterClass.FIGHTER)
+        enemy.side = CombatSide.ENEMY
+        state = CombatState(combatants=[actor, enemy], current_turn_index=0)
+        session = SimpleNamespace(combat_state=state)
+        with patch.object(vk_combat, "_combat_state", return_value=(None, session, state)), patch.object(
+            vk_combat, "_require_current_player", return_value=actor
+        ), patch.object(vk_combat, "_persist"):
+            text = vk_combat.counterspell_reaction(1, 2)
+            with self.assertRaises(ValueError):
+                vk_combat.counterspell_reaction(1, 2)
+        self.assertIn("Counterspell", text)
+        self.assertEqual(actor.spellcaster.spell_slots_remaining, {2: 1, 3: 0})
+        self.assertTrue(
+            any(c.condition_type.value == "Counterspell Ready" for c in actor.conditions)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
