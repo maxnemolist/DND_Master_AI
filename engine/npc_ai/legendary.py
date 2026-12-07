@@ -132,7 +132,7 @@ def _execute_legendary(
         effects=action.effects,
     )
     summaries = execute_signature_ability(boss, fake_sig, [target], state)
-    joined = "; ".join(summaries) if summaries else "aucun effet"
+    joined = "; ".join(summaries) if summaries else "без эффекта"
     logger.debug(
         "Legendary action: %s spends %d point(s) on %s",
         boss.name,
@@ -141,4 +141,4 @@ def _execute_legendary(
     )
     # Player-facing summary, posted verbatim in the combat channel:
     # clean French, no internal tags (audit H14).
-    return f"{boss.name} utilise {action.name} : {joined}"
+    return f"{boss.name} использует «{action.name}»: {joined}"

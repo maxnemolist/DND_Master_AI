@@ -502,7 +502,18 @@ class RealmVKService:
                 items_available=[],
             )
             with self.db_factory() as db:
-                LocationRepository(db).upsert(location, session.campaign.id)
+                repo = LocationRepository(db)
+                repo.upsert(location, session.campaign.id)
+                # Every generated exit gets a stub row (and a back-link), so
+                # the location graph has no dangling connections to warn
+                # about and the player can always travel back.
+                from bot.world_navigation import create_exit_stubs
+
+                create_exit_stubs(
+                    repo, location.connections,
+                    parent_name=location.name,
+                    campaign_id=session.campaign.id,
+                )
                 session.campaign.current_location = location.name
                 CampaignRepository(db).update(session.campaign)
                 db.commit()
@@ -631,6 +642,21 @@ class RealmVKService:
             if session.current_location is not None:
                 from bot.scene_hydration import hydrate_scene
                 hydrate_scene(session, db_factory=self.db_factory)
+
+            # A DB-loaded VK session has no PC Character objects until the
+            # party is hydrated here; skill checks (improvise/search) look
+            # the actor up in session.characters and would otherwise always
+            # degrade to the no-roll legacy path. Best-effort: a broken or
+            # unselected sheet must not prevent the session from loading.
+            try:
+                from app.vk_combat import _load_party_into_session
+
+                _load_party_into_session(peer_id, session)
+            except Exception:
+                logger.debug(
+                    "VK party hydration skipped peer=%s (no selected party?)",
+                    peer_id, exc_info=True,
+                )
 
             # ChromaDB / semantic embeddings are intentionally disabled for
             # this VK integration. SQL-backed exchange memory remains active.

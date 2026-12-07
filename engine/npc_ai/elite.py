@@ -331,7 +331,7 @@ def _apply_damage_effect(
             target.character, max(0, rolled), effect.damage_type, target.stat_block
         )
         apply_damage(target, damage, state=state)
-        summaries.append(f"{target.name} subit {damage} dégâts")
+        summaries.append(f"{target.name} получает {damage} урона")
     return summaries
 
 
@@ -346,7 +346,7 @@ def _apply_heal_effect(
             continue
         healing = max(0, roll(dice_expr).total)
         apply_healing(target, healing)
-        summaries.append(f"{target.name} récupère {healing} PV")
+        summaries.append(f"{target.name} восстанавливает {healing} HP")
     return summaries
 
 
@@ -381,7 +381,7 @@ def _apply_condition_effect(
         if effect.save_ability is not None and effect.save_dc is not None:
             save_result = _roll_signature_save(target, effect.save_ability, effect.save_dc)
             if save_result.outcome == RollOutcome.SUCCESS or save_result.total >= effect.save_dc:
-                summaries.append(f"{target.name} résiste à {signature.name}")
+                summaries.append(f"{target.name} сопротивляется «{signature.name}»")
                 continue
         apply_condition(
             target.conditions,
@@ -391,7 +391,7 @@ def _apply_condition_effect(
                 duration_rounds=effect.condition_duration_rounds,
             ),
         )
-        summaries.append(f"{target.name} est maintenant {effect.condition_name}")
+        summaries.append(f"{target.name} теперь {effect.condition_name}")
     return summaries
 
 

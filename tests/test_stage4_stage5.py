@@ -545,5 +545,124 @@ class SchemaAuditTests(_DbTestCase):
         self.assertEqual(copy_report["schema_version"], "1")
 
 
+class EnemyFirstCombatStatusTests(unittest.TestCase):
+    """Playtest finding: a restored/enemy-first combat must not soft-lock."""
+
+    def _state(self):
+        from engine.character import (
+            Ability, AbilityScores, Character, CharacterClass, Race, Size,
+        )
+        from engine.combat import Combatant, CombatSide, CombatState
+        from engine.inventory import create_inventory
+        from engine.npc_library import get_archetype
+
+        def make(name, side, hp, ac, stat_block=None, initiative=10):
+            character = Character(
+                name=name, race=Race.HUMAN, char_class=CharacterClass.FIGHTER,
+                level=3,
+                ability_scores=AbilityScores(STR=16, DEX=14, CON=14, INT=10, WIS=10, CHA=10),
+                hp=hp, max_hp=hp, ac=ac, speed=30, proficiency_bonus=2,
+                saving_throw_proficiencies=(Ability.STR, Ability.CON),
+                hit_die="d10", size=Size.MEDIUM,
+            )
+            combatant = Combatant(
+                name=name, side=side, character=character,
+                inventory=create_inventory(), stat_block=stat_block,
+            )
+            combatant.initiative = initiative
+            return combatant
+
+        goblin = make("Гоблин", CombatSide.ENEMY, 7, 15,
+                      stat_block=get_archetype("goblin"), initiative=20)
+        hero = make("Магнус", CombatSide.PLAYER, 28, 16, initiative=12)
+        state = CombatState(
+            combatants=[goblin, hero], round_number=1, current_turn_index=0,
+        )
+        state.is_active = True
+        return state
+
+    def test_status_advances_enemy_turn_with_russian_summary(self):
+        from app import vk_combat
+        from engine.combat import CombatSide, get_current_combatant
+        from engine.dice import RollOutcome
+
+        state = self._state()
+        session = SimpleNamespace(combat_state=state, current_location=None)
+        miss = SimpleNamespace(
+            total=1, rolls=[1], margin=-15, outcome=RollOutcome.CRITICAL_FAILURE
+        )
+        with patch.object(vk_combat, "_combat_state",
+                          return_value=(SimpleNamespace(), session, state)), \
+             patch.object(vk_combat, "_persist", lambda *a, **k: None), \
+             patch.object(vk_combat.party, "get_party", return_value=[]), \
+             patch("engine.combat.roll_check", return_value=miss):
+            text = vk_combat.combat_status(9001)
+        self.assertEqual(get_current_combatant(state).side, CombatSide.PLAYER)
+        self.assertTrue("промахивается" in text or "попадает по" in text,
+                        f"expected a Russian NPC summary, got: {text[:200]}")
+        for french in (" rate ", "touche", "avec", "dégâts"):
+            self.assertNotIn(french, text)
+
+
+class SessionPartyHydrationTests(unittest.TestCase):
+    """Playtest finding: DB-loaded VK sessions must contain PC characters."""
+
+    def test_session_load_populates_party_characters(self):
+        import db.database as db_database
+        from app import party
+        from app.campaign_memory import bind_peer_to_campaign
+        from app.realm_service import RealmVKService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vk_db = str(Path(tmp) / "campaign.db")
+            realm_db = Path(tmp) / "realmai.db"
+            patches = [
+                patch.object(characters, "DB_PATH", vk_db),
+                patch.object(party, "DB_PATH", vk_db),
+                patch.object(db_database, "DB_PATH", realm_db),
+            ]
+            for item in patches:
+                item.start()
+            try:
+                characters.init_characters()
+                characters.init_active_characters()
+                party.init_party()
+                data = _hero_data()
+                data["race"] = "human"
+                data["class"] = "fighter"
+                data.update({
+                    "strength": 16, "dexterity": 12, "intelligence": 10,
+                    "wisdom": 12, "charisma": 10,
+                })
+                with sqlite3.connect(vk_db) as db:
+                    db.execute(
+                        """INSERT INTO characters
+                           (id, vk_user_id, name, data, pdf_hash, active)
+                           VALUES (1, 100, 'Герой', ?, 'hash', 1)""",
+                        (json.dumps(data, ensure_ascii=False),),
+                    )
+                service = RealmVKService()
+                with service.db_factory() as db:
+                    from db.repositories.campaign_repo import CampaignRepository
+                    from world.campaign import Campaign
+
+                    campaign = Campaign(name="Тестовая")
+                    CampaignRepository(db).save(campaign)
+                    db.commit()
+                bind_peer_to_campaign(9001, campaign.id, vk_db)
+                self.assertTrue(characters.select_character(100, 1, peer_id=9001))
+                party.register_member(9001, 100)
+
+                session = service._load_or_create_session(9001)
+                names = [char.name for char in session.characters.values()]
+                self.assertEqual(names, ["Герой"])
+                from bot.pipeline.resolve import _find_actor_character
+
+                self.assertIsNotNone(_find_actor_character("Герой", session))
+            finally:
+                for item in reversed(patches):
+                    item.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

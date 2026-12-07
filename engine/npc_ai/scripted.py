@@ -213,7 +213,7 @@ def _execute_signature(
             combatant.name,
             plan.signature_name,
         )
-        return f"{combatant.name} ne peut pas utiliser {plan.signature_name}"
+        return f"{combatant.name} не может использовать «{plan.signature_name}»"
 
     signature: SignatureAbility | None = None
     for sig in combatant.stat_block.signature_abilities:
@@ -226,14 +226,14 @@ def _execute_signature(
             combatant.name,
             plan.signature_name,
         )
-        return f"{combatant.name} ne peut pas utiliser {plan.signature_name}"
+        return f"{combatant.name} не может использовать «{plan.signature_name}»"
 
     if signature.uses_remaining == 0:
         # Budget chokepoint (audit H19): the decision layers filter
         # exhausted signatures, but a mispointed plan must not fire the
         # once-per-combat nuke anyway.
         return (
-            f"{combatant.name} cannot use {signature.name}: no uses remaining"
+            f"{combatant.name} не может использовать «{signature.name}»: нет оставшихся применений"
         )
 
     target = _find_by_name(plan.target_name, state)
@@ -243,8 +243,8 @@ def _execute_signature(
 
     consume_action(combatant)
     summaries = execute_signature_ability(combatant, signature, targets, state)
-    joined = "; ".join(summaries) if summaries else "aucun effet"
-    return f"{combatant.name} utilise {signature.name} : {joined}"
+    joined = "; ".join(summaries) if summaries else "без эффекта"
+    return f"{combatant.name} использует «{signature.name}»: {joined}"
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +265,7 @@ def _execute_attack(
             combatant.name,
             plan.target_name,
         )
-        return f"{combatant.name} ne trouve aucune cible"
+        return f"{combatant.name} не находит цель"
 
     npc_attack = _find_npc_attack(combatant, plan.weapon_name)
     if npc_attack is None:
@@ -274,16 +274,16 @@ def _execute_attack(
             combatant.name,
             plan.weapon_name,
         )
-        return f"{combatant.name} ne peut pas attaquer"
+        return f"{combatant.name} не может атаковать"
 
     consume_action(combatant)
     result = resolve_npc_attack(combatant, target, npc_attack, state=state, location=location)
     if result.hit:
         return (
-            f"{combatant.name} touche {target.name} avec {npc_attack.name} "
-            f"— {result.damage} dégâts"
+            f"{combatant.name} попадает по {target.name} ({npc_attack.name}) "
+            f"— {result.damage} урона"
         )
-    return f"{combatant.name} rate {target.name} avec {npc_attack.name}"
+    return f"{combatant.name} промахивается по {target.name} ({npc_attack.name})"
 
 
 def _execute_move(
@@ -293,9 +293,9 @@ def _execute_move(
     location: "Location | None",
 ) -> str:
     if plan.move_to_zone is None or location is None:
-        return f"{combatant.name} ne peut pas se déplacer"
+        return f"{combatant.name} не может переместиться"
     move_combatant_to_zone(state, combatant, plan.move_to_zone, location)
-    return f"{combatant.name} se déplace vers {plan.move_to_zone}"
+    return f"{combatant.name} перемещается в зону «{plan.move_to_zone}»"
 
 
 # ---------------------------------------------------------------------------

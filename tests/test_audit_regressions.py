@@ -117,7 +117,7 @@ class SignatureDamageTypeTests(unittest.TestCase):
                 effect, [target], CombatState(combatants=[target])
             )
         self.assertEqual(target.character.hp, 15)
-        self.assertEqual(summaries, ["Hero subit 5 dégâts"])
+        self.assertEqual(summaries, ["Hero получает 5 урона"])
 
 
 class PhaseThresholdBoundaryTests(unittest.TestCase):

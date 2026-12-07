@@ -870,10 +870,21 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
                 player_zone if combatant.side == CombatSide.PLAYER else enemy_zone
             )
     _persist(service, session, peer_id)
+    # If an enemy won initiative, run its turns right away. Otherwise the
+    # first player command would be rejected as "not your turn" and the
+    # combat would soft-lock with nobody able to advance it.
+    npc_messages = _run_npc_turns(session)
+    npc_messages += _drain_combat_messages(session.combat_state)
+    if npc_messages:
+        _persist(service, session, peer_id)
+    if not session.combat_state.is_active:
+        npc_messages.append(_finalize_if_needed(service, session, peer_id))
     weapon_line = "\n".join(f"• {x}" for x in _weapon_summary(session))
+    npc_block = ("\n" + "\n".join(npc_messages)) if npc_messages else ""
     return (
         "⚔️ БОЙ НАЧАЛСЯ!\n"
         + _initiative_text(session.combat_state, peer_id)
+        + npc_block
         + "\nОружие персонажей:\n"
         + weapon_line
         + "\n\nИгрок текущего хода объявляет действие: /бой атака ИМЯ_ПРОТИВНИКА"
@@ -2033,8 +2044,18 @@ def end_combat(peer_id: int, forced: bool = False) -> str:
 
 
 def combat_status(peer_id: int) -> str:
-    _, session, state = _combat_state(peer_id)
-    return _initiative_text(state, peer_id)
+    service, session, state = _combat_state(peer_id)
+    messages: list[str] = []
+    if state.is_active and get_current_combatant(state).side != CombatSide.PLAYER:
+        # A restored session can resume on an enemy turn (e.g. after a bot
+        # restart); asking for status must advance through it, not wedge.
+        messages = _run_npc_turns(session)
+        messages += _drain_combat_messages(state)
+        _persist(service, session, peer_id)
+        if not state.is_active:
+            messages.append(_finalize_if_needed(service, session, peer_id))
+    text = _initiative_text(state, peer_id)
+    return ("\n".join(messages) + "\n\n" + text).strip() if messages else text
 
 
 
@@ -2095,7 +2116,9 @@ def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
         end_message = _finalize_if_needed(service, session, peer_id)
         return "\n\n".join(x for x in [message, *npc_messages, *concentration_messages, *save_messages, end_message] if x)
     current = get_current_combatant(state)
-    if current.side == CombatSide.PLAYER:
+    if current.side == CombatSide.PLAYER and any(
+        c.condition_type == ConditionType.SHIELD_REACTION for c in current.conditions
+    ):
         remove_condition(current.conditions, ConditionType.SHIELD_REACTION)
     _persist(service, session, peer_id)
     if current.side == CombatSide.PLAYER:
