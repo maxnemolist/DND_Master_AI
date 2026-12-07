@@ -27,6 +27,8 @@ import httpx
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ai.client import AIClient, LLMParseError, get_ai_metrics
+from engine.combat import CombatState
+from engine.dice import roll as _roll_dice_expression
 from ai.provider_config import (
     PROVIDER_DEFAULTS,
     get_provider_api_key,
@@ -172,6 +174,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <button data-tab="campaigns">Кампании и NPC</button>
 <button data-tab="characters">Персонажи игроков</button>
 <button data-tab="adventures">Импорт приключения</button>
+<button data-tab="map">Карта мира</button>
+<button data-tab="player">Кабинет игрока</button>
+<button data-tab="gm">Бой и кости</button>
 </nav>
 
 <section id="tab-ai" class="panel active">
@@ -232,6 +237,38 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <div id="adventure-list" class="list" style="margin-top:12px"></div>
 <div id="adventure-preview" style="margin-top:16px"></div>
 <div id="adventure-status" class="notice">Поддерживаются текстовые PDF, DOCX, TXT и MD. Сканированные PDF без текстового слоя пока требуют OCR-обработки отдельно.</div>
+</section>
+<section id="tab-map" class="panel">
+<h2>Карта мира</h2>
+<div class="row"><select id="map-campaign" style="max-width:320px"></select><button class="btn" id="load-map">Показать карту</button></div>
+<div id="world-map" style="margin-top:12px"></div>
+<div id="map-detail" class="muted">Выбери кампанию и нажми «Показать карту». Клик по узлу — подробности локации.</div>
+<div id="map-status" class="notice">Карта строится по связям локаций кампании.</div>
+</section>
+
+<section id="tab-player" class="panel">
+<h2>Кабинет игрока</h2>
+<p class="muted">Лист, активные задания и журнал выбранного персонажа, цифровые броски костей.</p>
+<div class="row"><select id="player-character" style="max-width:320px"></select><button class="btn" id="load-player">Открыть кабинет</button></div>
+<div id="player-summary" style="margin-top:12px"></div>
+<div id="player-quests"></div>
+<div id="player-journal"></div>
+<hr><h3>Цифровые броски</h3>
+<div class="row"><button class="btn" onclick="rollCabinetDice('1d20','player-dice-result')">d20</button><button class="btn" onclick="rollCabinetDice('1d100','player-dice-result')">d100</button><button class="btn" onclick="rollCabinetDice('2d6','player-dice-result')">2d6</button><button class="btn" onclick="rollCabinetDice('1d8+3','player-dice-result')">1d8+3</button></div>
+<div id="player-dice-result" class="notice" style="margin-top:10px">Бросок ещё не сделан.</div>
+<div id="player-status" class="notice">Выбери персонажа.</div>
+</section>
+
+<section id="tab-gm" class="panel">
+<h2>Бой и кости (GM)</h2>
+<p class="muted">Просмотр сохранённого боя кампании (только чтение) и произвольные броски костей.</p>
+<div class="row"><select id="gm-campaign" style="max-width:320px"></select><button class="btn" id="load-gm-combat">Показать бой</button></div>
+<div id="gm-combat" style="margin-top:12px"></div>
+<pre id="gm-grid"></pre>
+<hr><h3>Бросок костей</h3>
+<div class="row"><input id="gm-dice-expr" value="2d6" style="max-width:200px" placeholder="2d6+3"><button class="btn" id="gm-roll-dice">Бросить</button></div>
+<div id="gm-dice-result" class="notice" style="margin-top:10px">Выражение в формате NdS±M.</div>
+<div id="gm-status" class="notice">Выбери кампанию.</div>
 </section>
 </main>
 <script>
@@ -774,6 +811,114 @@ async function loadBestiary(){
 }
 $('load-bestiary').onclick=loadBestiary;
 $('bestiary-search').addEventListener('keydown',e=>{if(e.key==='Enter')loadBestiary();});
+
+async function loadCampaignOptions(selectId){
+  try{const r=await api('/api/campaigns'); const s=$(selectId); if(!s)return; s.innerHTML='';
+  r.campaigns.forEach(c=>{const o=document.createElement('option');o.value=c.id;o.textContent=c.name;s.appendChild(o);});}catch(e){}
+}
+function layoutLocations(locs){
+  const byName=new Map(locs.map(l=>[l.name,l])); const layer=new Map(); const q=[];
+  if(locs.length){layer.set(locs[0].name,0);q.push(locs[0].name);}
+  while(q.length){const n=q.shift(); const l=byName.get(n); if(!l)continue;
+    (l.connections||[]).forEach(cn=>{if(byName.has(cn)&&!layer.has(cn)){layer.set(cn,(layer.get(n)||0)+1);q.push(cn);}});}
+  locs.forEach(l=>{if(!layer.has(l.name))layer.set(l.name,1);});
+  const byLayer={}; locs.forEach(l=>{const k=layer.get(l.name); (byLayer[k]=byLayer[k]||[]).push(l);});
+  const pos={};
+  Object.entries(byLayer).forEach(([k,arr])=>{const L=Number(k); const radius=L*130;
+    arr.forEach((l,i)=>{const a=(2*Math.PI*i)/Math.max(1,arr.length)+L; pos[l.name]=[400+radius*Math.cos(a),300+radius*Math.sin(a)];});});
+  if(locs.length)pos[locs[0].name]=[400,300];
+  return pos;
+}
+function showLocationDetail(l,d){
+  if(!l)return;
+  const npcs=(d.npcs||[]).filter(n=>n.location_name===l.name).map(n=>n.name);
+  $('map-detail').innerHTML='<h3>'+escapeHtml(l.name)+'</h3><p>'+escapeHtml(l.description||'—')+'</p>'
+    +'<p class="muted small">Связи: '+escapeHtml((l.connections||[]).join(', ')||'—')+'</p>'
+    +'<p class="muted small">NPC здесь: '+escapeHtml(npcs.join(', ')||'—')+'</p>';
+}
+function renderWorldMap(d){
+  const locs=d.locations||[]; const pos=layoutLocations(locs);
+  const byName=new Map(locs.map(l=>[l.name,l]));
+  let edges=''; const seen=new Set();
+  locs.forEach(l=>{(l.connections||[]).forEach(cn=>{
+    if(!byName.has(cn)||!pos[l.name]||!pos[cn])return;
+    const key=[l.name,cn].sort().join('|'); if(seen.has(key))return; seen.add(key);
+    edges+='<line x1="'+pos[l.name][0]+'" y1="'+pos[l.name][1]+'" x2="'+pos[cn][0]+'" y2="'+pos[cn][1]+'" stroke="#3a4658" stroke-width="2"/>';
+  });});
+  let nodes='';
+  locs.forEach(l=>{const xy=pos[l.name]; if(!xy)return; const isCurrent=l.name===d.current_location;
+    nodes+='<g data-loc="'+escapeHtml(l.name)+'" style="cursor:pointer"><circle cx="'+xy[0]+'" cy="'+xy[1]+'" r="16" fill="'+(isCurrent?'#87683c':'#202733')+'" stroke="#d9a85d" stroke-width="2"/><text x="'+xy[0]+'" y="'+(xy[1]+36)+'" fill="#edf1f7" font-size="12" text-anchor="middle">'+escapeHtml(l.name.slice(0,24))+'</text></g>';});
+  $('world-map').innerHTML=locs.length?'<svg viewBox="0 0 800 600" style="width:100%;background:#11161e;border:1px solid #303a49;border-radius:12px">'+edges+nodes+'</svg>':'<p class="muted">В кампании нет локаций.</p>';
+  document.querySelectorAll('#world-map g[data-loc]').forEach(g=>g.addEventListener('click',()=>showLocationDetail(byName.get(g.dataset.loc),d)));
+  status('map-status','Локаций: '+locs.length+' · Текущая: '+(d.current_location||'—'),'ok');
+  if(locs.length)showLocationDetail(byName.get(d.current_location)||locs[0],d);
+}
+async function loadWorldMap(){
+  const id=$('map-campaign').value; if(!id)return;
+  try{const d=await api('/api/campaigns/'+encodeURIComponent(id)); renderWorldMap(d);}
+  catch(e){status('map-status',e.message,'error');}
+}
+async function loadPlayerOptions(){
+  try{const r=await api('/api/characters'); const s=$('player-character'); if(!s)return; s.innerHTML='';
+  r.characters.forEach(c=>{const o=document.createElement('option');o.value=c.id;o.textContent=c.name+' · уровень '+(c.level||'?');s.appendChild(o);});}catch(e){}
+}
+async function loadPlayerCabinet(){
+  const id=$('player-character').value; if(!id)return;
+  try{
+    const r=await api('/api/player/cabinet?character_id='+encodeURIComponent(id)); const c=r.character;
+    $('player-summary').innerHTML='<h3>'+escapeHtml(c.name)+'</h3>'
+      +'<p>'+escapeHtml(c.race||'')+' · '+escapeHtml(c.char_class||'')+(c.subclass?' ('+escapeHtml(c.subclass)+')':'')+' · уровень '+(c.level||'?')+'</p>'
+      +'<p>ХП: <b>'+c.hp+'/'+c.max_hp+'</b>'+(c.temp_hp?' · Временные ХП: '+c.temp_hp:'')+' · КЗ: '+(c.ac??'—')+'</p>'
+      +'<p class="muted small">Опыт: '+(c.experience??'—')+' · Инициатива: '+(c.initiative||'—')+' · Скорость: '+(c.speed||'—')+'</p>';
+    const q=r.quests||[];
+    $('player-quests').innerHTML='<h4>Активные задания</h4>'+(q.length?q.map(x=>'<div>🧭 ['+x.id+'] '+escapeHtml(x.title)+(x.giver_name?' — от '+escapeHtml(x.giver_name):'')+'</div>').join(''):'<p class="muted">Нет активных заданий.</p>');
+    const j=r.journal||[];
+    $('player-journal').innerHTML='<h4>Журнал</h4>'+(j.length?j.map(x=>'<div><b>'+escapeHtml(x.category)+':</b> '+escapeHtml(x.fact)+'</div>').join(''):'<p class="muted">Журнал пуст.</p>');
+    status('player-status','Кабинет игрока загружен.','ok');
+  }catch(e){status('player-status',e.message,'error');}
+}
+async function rollCabinetDice(expr,outId){
+  const out=$(outId);
+  try{const r=await api('/api/dice/roll?expr='+encodeURIComponent(expr));
+    out.textContent=expr+': '+r.rolls.join(' + ')+(r.modifier?' ('+(r.modifier>0?'+':'')+r.modifier+')':'')+' = '+r.total;
+  }catch(e){out.textContent=e.message;}
+}
+async function loadGmCombat(){
+  const id=$('gm-campaign').value; if(!id)return;
+  try{
+    const r=await api('/api/campaigns/'+encodeURIComponent(id)+'/combat');
+    if(!r.combatants||!r.combatants.length){$('gm-combat').innerHTML='<p class="muted">Бой не идёт (или не сохранён).</p>';$('gm-grid').textContent='';status('gm-status','Боя нет.','ok');return;}
+    const rows=r.combatants.map(c=>'<div>'+escapeHtml(c.name)+' ('+escapeHtml(c.side)+') — ХП '+c.hp+'/'+c.max_hp+', КЗ '+c.ac+', инициатива '+c.initiative+(c.zone?' · зона '+escapeHtml(c.zone):'')+(c.grid_x!==null&&c.grid_x!==undefined?' · клетка ['+c.grid_x+','+c.grid_y+']':'')+(c.conditions&&c.conditions.length?' · '+escapeHtml(c.conditions.join(', ')):'')+'</div>').join('');
+    $('gm-combat').innerHTML='<p>Раунд '+r.round+' · Ход: <b>'+escapeHtml(r.current||'—')+'</b></p>'+rows;
+    const withGrid=r.combatants.filter(c=>c.grid_x!==null&&c.grid_x!==undefined);
+    if(withGrid.length){
+      const xs=withGrid.map(c=>c.grid_x), ys=withGrid.map(c=>c.grid_y);
+      const lines=[];
+      for(let y=Math.max(...ys);y>=Math.min(...ys);y--){
+        let row='';
+        for(let x=Math.min(...xs);x<=Math.max(...xs);x++){
+          const who=withGrid.find(c=>c.grid_x===x&&c.grid_y===y);
+          row+=who?(who.side==='Player'?'P. ':'E. '):'. ';
+        }
+        lines.push(row.trimEnd());
+      }
+      $('gm-grid').textContent='Сетка боя (P — игрок, E — враг):\n'+lines.join('\n');
+    }else{$('gm-grid').textContent='';}
+    status('gm-status','Бой загружен (просмотр сохранённого состояния).','ok');
+  }catch(e){status('gm-status',e.message,'error');}
+}
+async function rollGmDice(){
+  const expr=$('gm-dice-expr').value||'2d6';
+  try{const r=await api('/api/dice/roll?expr='+encodeURIComponent(expr));
+    $('gm-dice-result').textContent=expr+': '+r.rolls.join(' + ')+(r.modifier?' ('+(r.modifier>0?'+':'')+r.modifier+')':'')+' = '+r.total;
+  }catch(e){$('gm-dice-result').textContent=e.message;}
+}
+if($('load-map'))$('load-map').onclick=loadWorldMap;
+if($('load-player'))$('load-player').onclick=loadPlayerCabinet;
+if($('load-gm-combat'))$('load-gm-combat').onclick=loadGmCombat;
+if($('gm-roll-dice'))$('gm-roll-dice').onclick=rollGmDice;
+loadCampaignOptions('map-campaign');loadCampaignOptions('gm-campaign');loadPlayerOptions();
+
 loadConfig();loadCampaigns();loadCharacters();loadAdventures();
 </script>
 </body></html>"""
@@ -805,6 +950,84 @@ def _safe_json(raw: str | None, fallback: object) -> object:
 def _realmai_db_exists() -> bool:
     from db.database import DB_PATH
     return DB_PATH.exists()
+
+
+def roll_dice_expression(expression: str) -> dict[str, Any]:
+    """Roll a dice expression (e.g. ``2d6+3``) server-side for GM/player tools."""
+    expr = str(expression or "").strip()[:50]
+    if not expr:
+        raise ValueError("Укажи выражение кости, например 2d6+3.")
+    result = _roll_dice_expression(expr)
+    return {
+        "expression": result.expression,
+        "rolls": result.rolls,
+        "modifier": result.modifier,
+        "total": result.total,
+    }
+
+
+def campaign_combat_summary(campaign_id: str) -> dict[str, Any] | None:
+    """Read-only view of a saved combat (does not touch the live VK session)."""
+    if not _realmai_db_exists():
+        return None
+    factory = get_session_factory(get_engine())
+    with factory() as db:
+        campaign = db.get(CampaignRow, str(campaign_id))
+        if campaign is None:
+            return None
+        raw = campaign.combat_state_json
+    if not raw:
+        return {"active": False, "round": 0, "current": None, "combatants": []}
+    try:
+        state = CombatState.model_validate_json(raw)
+    except Exception:
+        return {"active": False, "error": "Повреждённый JSON боя.", "combatants": []}
+    current = None
+    if state.combatants and 0 <= state.current_turn_index < len(state.combatants):
+        current = state.combatants[state.current_turn_index].name
+    return {
+        "active": bool(state.is_active),
+        "round": int(state.round_number),
+        "current": current,
+        "combatants": [
+            {
+                "name": c.name,
+                "side": c.side.value,
+                "hp": c.character.hp,
+                "max_hp": c.character.max_hp,
+                "ac": c.character.ac,
+                "initiative": c.initiative,
+                "is_alive": bool(c.is_alive),
+                "zone": c.current_zone,
+                "grid_x": c.grid_x,
+                "grid_y": c.grid_y,
+                "conditions": [str(cond.condition_type.value) for cond in c.conditions],
+            }
+            for c in state.combatants
+        ],
+    }
+
+
+def player_cabinet(character_id: int) -> dict[str, Any] | None:
+    """Player-cabinet payload: sheet summary + active quests + journal."""
+    detail = get_player_character_detail(int(character_id))
+    if detail is None:
+        return None
+    from app.campaign_memory import (
+        current_campaign_id,
+        list_journal_entries,
+        list_quests,
+    )
+
+    quests: list[dict[str, Any]] = []
+    journal: list[dict[str, Any]] = []
+    vk_user_id = detail.get("vk_user_id")
+    if vk_user_id is not None:
+        campaign_id = current_campaign_id(int(vk_user_id))
+        if campaign_id:
+            quests = list_quests(campaign_id, status="active")
+        journal = list_journal_entries(int(vk_user_id), limit=20)
+    return {"character": detail, "quests": quests, "journal": journal}
 
 
 def list_campaigns() -> list[dict[str, Any]]:
@@ -3442,8 +3665,23 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self._json(200, {"bestiary": list_bestiary(query)})
             elif path == "/api/campaigns":
                 self._json(200, {"campaigns": list_campaigns()})
+            elif path == "/api/dice/roll":
+                expr = parse_qs(urlparse(self.path).query).get("expr", ["1d20"])[0]
+                self._json(200, roll_dice_expression(expr))
+            elif path == "/api/player/cabinet":
+                cid = _int_value(
+                    parse_qs(urlparse(self.path).query).get("character_id", [""])[0],
+                    "ID персонажа", 1, 2_147_483_647,
+                )
+                cabinet = player_cabinet(cid)
+                self._json(200 if cabinet else 404, cabinet or {"error": "Персонаж не найден."})
             elif path.startswith("/api/campaigns/"):
                 campaign_path = unquote(path[len("/api/campaigns/"):])
+                if campaign_path.endswith("/combat"):
+                    combat_id = campaign_path[: -len("/combat")].strip("/")
+                    summary = campaign_combat_summary(combat_id)
+                    self._json(200 if summary is not None else 404, summary or {"error": "Кампания не найдена."})
+                    return
                 if campaign_path.endswith("/bind"):
                     self._json(404, {"error": "Not found"})
                     return
