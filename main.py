@@ -1181,6 +1181,75 @@ def drain_turn_queue(user_id, peer_id) -> int:
     return flushed
 
 
+def handle_quest_command(user_id, peer_id, text):
+    from app.campaign_memory import (
+        add_journal_entry,
+        current_campaign_id,
+        get_quest,
+        list_quests,
+        set_quest_status,
+    )
+
+    parts = text.strip().split()
+    sub = parts[1].casefold() if len(parts) > 1 else "список"
+    campaign_id = current_campaign_id(peer_id)
+    if not campaign_id:
+        send_message(peer_id, "Нет активной кампании. Сначала создай или выбери кампанию: /кампания.")
+        return
+    if sub in {"список", "list", ""}:
+        quests = list_quests(campaign_id, status="active")
+        if not quests:
+            send_message(peer_id, "Активных заданий нет.")
+            return
+        lines = ["🧭 Активные задания:"]
+        for quest in quests:
+            reward = ""
+            if quest["reward_xp"] or quest["reward_gold"]:
+                reward = f" (награда: {quest['reward_xp']} XP, {quest['reward_gold']} зм)"
+            lines.append(
+                f"- [{quest['id']}] {quest['title']}"
+                + (f" — от {quest['giver_name']}" if quest["giver_name"] else "")
+                + reward
+            )
+        send_message(peer_id, "\n".join(lines))
+        return
+    if sub in {"выполнить", "готово", "complete", "провалить", "провал", "fail"}:
+        if len(parts) < 3 or not parts[2].isdigit():
+            send_message(peer_id, "Формат: /квест выполнить ID или /квест провал ID (ID — из списка /квест).")
+            return
+        quest_id = int(parts[2])
+        quest = get_quest(quest_id)
+        if quest is None or quest["campaign_id"] != campaign_id:
+            send_message(peer_id, "Задание с таким ID в этой кампании не найдено.")
+            return
+        completed = sub in {"выполнить", "готово", "complete"}
+        set_quest_status(quest_id, "completed" if completed else "failed")
+        notes = []
+        if completed:
+            active = characters.get_active_character(user_id, peer_id=peer_id)
+            if active and quest["reward_xp"] > 0:
+                ok, message = characters.adjust_experience(
+                    user_id, active["id"], quest["reward_xp"], peer_id=peer_id
+                )
+                notes.append(f"Опыт: {message}" if ok else f"Опыт не начислен: {message}")
+            if active and quest["reward_gold"] > 0:
+                from app import economy
+
+                ok, message = economy.adjust_balance(
+                    user_id, active["id"], quest["reward_gold"], peer_id=peer_id
+                )
+                notes.append(f"Золото: {message}" if ok else f"Золото не начислено: {message}")
+            try:
+                add_journal_entry(peer_id, "квест", f"Квест выполнен: {quest['title']}")
+            except Exception:
+                pass
+        verdict = "выполнено" if completed else "провалено"
+        suffix = ("\n" + "\n".join(notes)) if notes else ""
+        send_message(peer_id, f"Задание [{quest_id}] «{quest['title']}» — {verdict}.{suffix}")
+        return
+    send_message(peer_id, "Команды заданий: /квест — список, /квест выполнить ID, /квест провал ID.")
+
+
 def handle_fact_command(peer_id, text):
     parts = text.strip().split(maxsplit=2)
     if len(parts) == 1 or (len(parts) > 1 and parts[1].lower() == "список"):
@@ -1217,6 +1286,7 @@ def handle_help_command(user_id, peer_id, text):
         "/зелье [сумма] — выпить обычное зелье лечения (2d4+2)",
         "/факт список — журнал подтверждённых фактов мира",
         "/факт журнал [торговля|лут|слух|квест] — типизированные записи (покупки, добыча, слухи, квесты)",
+        "/квест — активные задания; /квест выполнить ID / /квест провал ID — закрыть задание с наградой",
         "",
         "КАМПАНИИ:",
         "/кампания — текущая кампания и список доступных",
@@ -3077,6 +3147,10 @@ def main():
 
                 if lower.startswith(("/факт", "!факт")):
                     handle_fact_command(peer_id, text)
+                    continue
+
+                if lower.startswith(("/квест", "!квест")):
+                    handle_quest_command(user_id, peer_id, text)
                     continue
 
                 if not lower.startswith(("/мастер", "!мастер")):

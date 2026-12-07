@@ -97,6 +97,25 @@ def _ensure_campaign_tables(db: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS ix_campaign_world_facts_campaign_id_id
         ON campaign_world_facts(campaign_id, id)
     """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS campaign_quests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            campaign_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            giver_name TEXT NOT NULL DEFAULT '',
+            objective TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            reward_xp INTEGER NOT NULL DEFAULT 0,
+            reward_gold INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(campaign_id, giver_name, title)
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS ix_campaign_quests_campaign_status
+        ON campaign_quests(campaign_id, status, id)
+    """)
     _ensure_memory_fts(db)
 
 
@@ -516,6 +535,119 @@ def format_journal_entries(
         lines.append(f"\n{current.capitalize()}:")
         lines.extend(f"- [{e['id']}] {e['fact']}" for e in group)
     return "\n".join(lines)
+
+
+QUEST_STATUSES = ("active", "completed", "failed")
+
+
+def create_quest(
+    campaign_id: str,
+    title: str,
+    giver_name: str = "",
+    objective: str = "",
+    reward_xp: int = 0,
+    reward_gold: int = 0,
+    db_path: str | None = None,
+) -> int:
+    """Create a quest (idempotent by campaign+giver+title); returns its id."""
+    cleaned_title = str(title or "").strip()[:300]
+    if not cleaned_title:
+        raise ValueError("У задания должно быть название.")
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        db.execute(
+            """
+            INSERT OR IGNORE INTO campaign_quests
+                (campaign_id, title, giver_name, objective, reward_xp, reward_gold)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(campaign_id),
+                cleaned_title,
+                str(giver_name or "").strip()[:100],
+                str(objective or cleaned_title).strip()[:500],
+                max(0, int(reward_xp)),
+                max(0, int(reward_gold)),
+            ),
+        )
+        row = db.execute(
+            "SELECT id FROM campaign_quests WHERE campaign_id = ? AND giver_name = ? AND title = ?",
+            (str(campaign_id), str(giver_name or "").strip()[:100], cleaned_title),
+        ).fetchone()
+    return int(row[0])
+
+
+def _quest_row_to_dict(row) -> dict:
+    return {
+        "id": int(row[0]),
+        "campaign_id": str(row[1]),
+        "title": str(row[2]),
+        "giver_name": str(row[3]),
+        "objective": str(row[4]),
+        "status": str(row[5]),
+        "reward_xp": int(row[6]),
+        "reward_gold": int(row[7]),
+        "created_at": str(row[8] or ""),
+        "updated_at": str(row[9] or ""),
+    }
+
+
+_QUEST_COLUMNS = (
+    "id, campaign_id, title, giver_name, objective, status, "
+    "reward_xp, reward_gold, created_at, updated_at"
+)
+
+
+def list_quests(
+    campaign_id: str,
+    status: str | None = None,
+    db_path: str | None = None,
+) -> list[dict]:
+    """Quests of a campaign, optionally filtered by status."""
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        if status:
+            rows = db.execute(
+                f"SELECT {_QUEST_COLUMNS} FROM campaign_quests "
+                "WHERE campaign_id = ? AND status = ? ORDER BY id",
+                (str(campaign_id), str(status)),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                f"SELECT {_QUEST_COLUMNS} FROM campaign_quests "
+                "WHERE campaign_id = ? ORDER BY id",
+                (str(campaign_id),),
+            ).fetchall()
+    return [_quest_row_to_dict(row) for row in rows]
+
+
+def get_quest(quest_id: int, db_path: str | None = None) -> dict | None:
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        row = db.execute(
+            f"SELECT {_QUEST_COLUMNS} FROM campaign_quests WHERE id = ?",
+            (int(quest_id),),
+        ).fetchone()
+    return _quest_row_to_dict(row) if row else None
+
+
+def set_quest_status(
+    quest_id: int, status: str, db_path: str | None = None
+) -> bool:
+    """Transition a quest to active/completed/failed."""
+    if status not in QUEST_STATUSES:
+        raise ValueError(f"Неизвестный статус задания: {status}. Допустимо: {', '.join(QUEST_STATUSES)}.")
+    path = db_path or _db_path()
+    with sqlite3.connect(path) as db:
+        _ensure_campaign_tables(db)
+        cursor = db.execute(
+            "UPDATE campaign_quests SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (status, int(quest_id)),
+        )
+        return cursor.rowcount > 0
 
 
 def delete_world_fact(peer_id: int, fact_id: int, db_path: str | None = None) -> bool:

@@ -192,7 +192,12 @@ def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
     sentence, that verbatim sentence is the quest entry (status:
     выдан) instead of the agent's paraphrase in ``revealed_info``.
     """
-    from app.campaign_memory import add_journal_entry, list_journal_entries
+    from app.campaign_memory import (
+        add_journal_entry,
+        create_quest,
+        current_campaign_id,
+        list_journal_entries,
+    )
 
     texts = [str(item).strip() for item in (reveals or []) if str(item).strip()]
     if texts and dialogue:
@@ -222,6 +227,21 @@ def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
         add_journal_entry(peer_id, category, entry, db_path)
         existing.add(entry)
         written += 1
+        if category == "квест":
+            # Dynamic quest tracking: same sentence becomes a quest record
+            # (GM can complete/fail it with /квест выполнить|провал ID).
+            try:
+                campaign_id = current_campaign_id(peer_id, db_path)
+                if campaign_id:
+                    create_quest(
+                        campaign_id,
+                        title=text,
+                        giver_name=npc_name,
+                        objective=text,
+                        db_path=db_path,
+                    )
+            except Exception:
+                logger.exception("Quest creation from NPC dialogue failed; journal entry kept")
     return written
 
 
