@@ -100,6 +100,44 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 .pill{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 8px;color:var(--muted);font-size:12px}
 @media(max-width:760px){.grid,.two{grid-template-columns:1fr}.abilities{grid-template-columns:repeat(2,minmax(0,1fr))}header{padding:18px}main{padding:0 12px 40px}.panel{padding:15px}}
 
+
+/* Character builder (Dice20-style wizard) */
+.builder-shell{display:grid;grid-template-columns:210px minmax(0,1fr) 250px;gap:14px;background:#1d2126;border:1px solid #343a42;border-radius:16px;padding:14px;margin-top:12px}
+.builder-nav{display:flex;flex-direction:column;gap:6px}
+.builder-nav-item{display:flex;align-items:center;gap:10px;text-align:left;background:#26292e;border:1px solid #363c44;border-radius:10px;color:#c7d0da;padding:10px 12px;cursor:pointer;font:inherit;font-size:13px}
+.builder-nav-item .bnum{width:24px;height:24px;flex:0 0 24px;border-radius:50%;background:#333a42;color:#aeb9c4;display:grid;place-items:center;font-size:12px;font-weight:700}
+.builder-nav-item.active{border-color:#f47d62;color:#fff;background:#2c2723}
+.builder-nav-item.active .bnum{background:#f47d62;color:#241d1a}
+.builder-nav-item.done .bnum{background:#73c69a;color:#10201a}
+.builder-main{min-width:0}
+.builder-summary{background:#26292e;border:1px solid #363c44;border-radius:14px;padding:14px;height:fit-content;position:sticky;top:10px}
+.builder-avatar{width:64px;height:64px;border-radius:50%;margin:2px auto 8px;display:grid;place-items:center;font-size:26px;font-weight:800;color:#ffe0c8;background:radial-gradient(circle at 35% 25%,#795b48,#342b2b 65%);border:2px solid #9a6d53}
+.builder-progress{height:6px;background:#333a42;border-radius:99px;overflow:hidden;margin:8px 0 14px}
+.builder-progress-fill{height:100%;background:#f47d62;transition:width .25s}
+.pick-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;max-height:300px;overflow:auto;padding:2px}
+.pick-card{text-align:left;background:#26292e;border:1px solid #3a4149;border-radius:10px;color:#e8eef4;padding:10px;cursor:pointer;font:inherit}
+.pick-card:hover{border-color:#5a6572}
+.pick-card.selected{border-color:#f47d62;background:#33261f;box-shadow:inset 0 0 0 1px #f47d62}
+.pick-card b{display:block;font-size:14px}
+.pick-card .sub{color:#8fa0b0;font-size:11px}
+.pick-card .chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.pick-card .chip{background:#333a42;border-radius:99px;padding:1px 7px;font-size:10px;color:#b9c6d2}
+.ability-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
+.ability-card{background:#26292e;border:1px solid #3a4149;border-radius:12px;padding:10px;text-align:center}
+.ability-card .aname{font-size:11px;letter-spacing:.08em;color:#8fa0b0;text-transform:uppercase}
+.ability-card input{width:64px;text-align:center;font-size:22px;font-weight:800;background:#1a1e23;border:1px solid #454e59;border-radius:8px;color:#fff;padding:4px}
+.ability-card .amod{display:inline-block;margin-top:6px;background:#333a42;border-radius:99px;padding:2px 12px;font-weight:700;color:#f0c9a8}
+.ability-card .stepper{display:flex;gap:6px;justify-content:center;margin-top:8px}
+.ability-card .stepper button{width:30px;height:28px;border-radius:8px;border:1px solid #454e59;background:#2e343c;color:#e8eef4;cursor:pointer;font-size:15px}
+.method-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.method-tab{background:#26292e;border:1px solid #3a4149;color:#c7d0da;border-radius:99px;padding:7px 14px;cursor:pointer;font:inherit;font-size:13px}
+.method-tab.active{background:#f47d62;border-color:#f47d62;color:#241d1a;font-weight:700}
+.skill-chip{display:inline-flex;align-items:center;gap:6px;background:#26292e;border:1px solid #3a4149;border-radius:99px;padding:7px 12px;cursor:pointer;font-size:13px;color:#dbe4ec}
+.skill-chip:has(input:checked){border-color:#f47d62;background:#33261f;color:#ffd9c9}
+.skill-chip input{accent-color:#f47d62;width:auto!important}
+.builder-step h4{margin:2px 0 10px}
+@media(max-width:1000px){.builder-shell{grid-template-columns:1fr}.builder-summary{position:static}.builder-nav{flex-direction:row;flex-wrap:wrap}}
+
 /* Dice20-inspired character sheet: original layout and styling */
 .char-browser{display:grid;grid-template-columns:230px minmax(0,1fr);gap:16px;align-items:start}
 .char-roster{position:sticky;top:14px;background:#141a20;border:1px solid #2a343e;border-radius:16px;padding:13px}
@@ -240,7 +278,11 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <h3>Конструктор персонажа</h3>
 <p class="muted small">Шаги как в Dice20 (раса → класс → предыстория → характеристики → навыки → снаряжение), каталоги рас и классов — движковые dnd.su. Уровень 1.</p>
 <div class="row"><button class="btn primary" id="open-builder">🧙 Создать персонажа</button><span class="muted small" id="builder-step-label"></span></div>
-<div id="builder" style="display:none;margin-top:12px">
+<div id="builder" class="builder-shell" style="display:none">
+ <aside class="builder-nav" id="b-nav"></aside>
+ <div class="builder-main">
+ <div class="row" style="justify-content:space-between;align-items:center"><h4 id="b-step-title" style="margin:0">Основное</h4><span class="muted small" id="b-progress-label"></span></div>
+ <div class="builder-progress"><div class="builder-progress-fill" id="b-progress-fill" style="width:14%"></div></div>
  <div class="field"><label>VK user_id владельца</label><input id="b-vk-user" type="number" placeholder="ID игрока в VK"></div>
  <div id="b-step-1" class="builder-step">
   <div class="grid"><div class="field"><label>Имя</label><input id="b-name" placeholder="Имя героя"></div><div class="field"><label>Мировоззрение</label><select id="b-alignment"></select></div></div>
@@ -249,19 +291,21 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
  </div>
  <div id="b-step-2" class="builder-step" style="display:none">
   <div class="field"><label>Поиск расы</label><input id="b-race-search" placeholder="эльф, гном, tiefling…"></div>
-  <div class="field"><label>Раса (каталог dnd.su)</label><select id="b-race" size="6"></select></div>
+  <div class="field"><label>Раса (каталог dnd.su)</label><div id="b-race-grid" class="pick-grid"></div></div>
   <div class="notice small" id="b-race-info"></div>
   <div class="field"><label>Расовые бонусы</label><select id="b-racial-mode"><option value="flexible">Гибкие +2/+1 (2024)</option><option value="flexible3">Гибкие +1/+1/+1 (2024)</option><option value="table">По таблице расы (2014)</option></select></div>
   <div class="row" id="b-racial-row"></div>
  </div>
  <div id="b-step-3" class="builder-step" style="display:none">
   <div class="field"><label>Поиск класса</label><input id="b-class-search" placeholder="воин, маг, warlock…"></div>
-  <div class="field"><label>Класс (каталог dnd.su)</label><select id="b-class" size="6"></select></div>
+  <div class="field"><label>Класс (каталог dnd.su)</label><div id="b-class-grid" class="pick-grid"></div></div>
   <div class="notice small" id="b-class-info"></div>
   <div class="field"><label>Подкласс (необязательно, свободный текст)</label><input id="b-subclass" list="b-subclass-list" placeholder="например, Чемпион"><datalist id="b-subclass-list"></datalist></div>
  </div>
  <div id="b-step-4" class="builder-step" style="display:none">
-  <div class="row"><div class="field"><label>Способ</label><select id="b-method"><option value="point_buy">Покупка очков (27)</option><option value="standard">Стандартный массив</option><option value="rolled">Броски 4к6 (отбросить низший)</option><option value="manual">Вручную</option></select></div><button class="btn" id="b-roll" type="button">🎲 Бросить характеристики</button><span class="muted small" id="b-cost"></span></div>
+  <select id="b-method" style="display:none"><option value="point_buy">Покупка очков (27)</option><option value="standard">Стандартный массив</option><option value="rolled">Броски 4к6 (отбросить низший)</option><option value="manual">Вручную</option></select>
+  <div class="method-tabs" id="b-method-tabs"><button type="button" class="method-tab active" data-method="point_buy">Покупка очков</button><button type="button" class="method-tab" data-method="standard">Стандартный массив</button><button type="button" class="method-tab" data-method="rolled">Броски 4к6</button><button type="button" class="method-tab" data-method="manual">Вручную</button></div>
+  <div class="row"><button class="btn" id="b-roll" type="button">🎲 Бросить характеристики</button><span class="muted small" id="b-cost"></span></div>
   <div class="abilities" id="b-abilities"></div>
   <p class="muted small">Расовые бонусы применятся автоматически на следующем шаге расчёта.</p>
  </div>
@@ -280,6 +324,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
   <button class="btn primary" id="b-create">Создать персонажа</button>
  </div>
  <div class="row" style="margin-top:12px"><button class="btn" id="b-prev">← Назад</button><button class="btn" id="b-next">Далее →</button></div>
+ </div>
+ <aside class="builder-summary" id="b-summary"></aside>
 </div>
 <div id="character-status" class="notice">Данные загружаются.</div>
 </section>
@@ -889,24 +935,78 @@ async function importAdventure(){
   loadCampaigns();
  }catch(e){status('adventure-status',e.message,'error');}
 }
-let builderCatalog=null,builderStep=1;
+let builderCatalog=null,builderStep=1,builderRaceId='',builderClassId='';
 const BUILDER_STEPS=['Основное','Раса','Класс','Характеристики','Навыки','Снаряжение и заклинания','Проверка'];
-function builderClass(){return builderCatalog.classes.find(c=>c.id===$('b-class').value);}
-function builderRace(){return builderCatalog.races.find(r=>r.id===$('b-race').value);}
+function builderClass(){return builderCatalog?builderCatalog.classes.find(c=>c.id===builderClassId):null;}
+function builderRace(){return builderCatalog?builderCatalog.races.find(r=>r.id===builderRaceId):null;}
 function fillBuilderSelect(sel,items,valueOf,textOf){
- sel.innerHTML=items.map((it,i)=>'<option value="'+escapeHtml(valueOf(it))+'">'+escapeHtml(textOf(it))+'</option>').join('');
+ sel.innerHTML=items.map(it=>'<option value="'+escapeHtml(valueOf(it))+'">'+escapeHtml(textOf(it))+'</option>').join('');
+}
+function renderBuilderNav(){
+ $('b-nav').innerHTML=BUILDER_STEPS.map((s,i)=>'<button type="button" class="builder-nav-item'+(i+1===builderStep?' active':'')+(i+1<builderStep?' done':'')+'" data-bstep="'+(i+1)+'"><span class="bnum">'+(i+1<builderStep?'✓':(i+1))+'</span>'+escapeHtml(s)+'</button>').join('');
+ $('b-nav').querySelectorAll('[data-bstep]').forEach(b=>b.onclick=()=>showBuilderStep(Number(b.dataset.bstep)));
+}
+function modText2(v){return (v>=0?'+':'−')+Math.abs(v);}
+function abilityMod(score){return Math.floor((Number(score||10)-10)/2);}
+function currentScores(withBonuses){
+ const scores={};builderCatalog.abilities.forEach(a=>{scores[a.code]=Number($('b-ab-'+a.code)?$('b-ab-'+a.code).value||10:10);});
+ if(withBonuses){
+  const spec=builderSpecBonuses();
+  Object.entries(spec).forEach(([k,v])=>{scores[k]=(scores[k]||10)+v;});
+ }
+ return scores;
+}
+function builderSpecBonuses(){
+ if(!builderCatalog)return {};
+ const mode=$('b-racial-mode').value;const bonuses={};
+ try{
+  if(mode==='flexible'){bonuses[$('b-rplus2').value]=2;bonuses[$('b-rplus1').value]=1;}
+  else if(mode==='flexible3'){bonuses[$('b-rplus1a').value]=1;bonuses[$('b-rplus1b').value]=1;bonuses[$('b-rplus1c').value]=1;}
+  else{const r=builderRace();if(r)Object.assign(bonuses,r.ability_bonuses_table||{});}
+ }catch(e){}
+ return bonuses;
+}
+function previewAc(scores){
+ const armor=builderCatalog.armors.find(a=>a.id===$('b-armor').value)||builderCatalog.armors[0];
+ const cls=builderClass();const dex=abilityMod(scores.DEX);
+ let ac;
+ if(armor.kind==='unarmored_barbarian')ac=10+dex+abilityMod(scores.CON);
+ else if(armor.kind==='unarmored_monk')ac=10+dex+abilityMod(scores.WIS);
+ else if(armor.kind==='none')ac=10+dex;
+ else if(armor.kind==='heavy')ac=armor.base;
+ else ac=armor.base+(armor.dex_max===null?dex:Math.max(0,Math.min(dex,armor.dex_max)));
+ if($('b-shield').checked)ac+=2;
+ return ac;
+}
+function updateBuilderSummary(){
+ if(!builderCatalog)return;
+ const race=builderRace(),cls=builderClass(),bg=builderCatalog.backgrounds.find(b=>b.id===$('b-background').value);
+ const scores=currentScores(true);
+ const hitDie=cls?Number(String(cls.hit_die).split('d')[1]||8):8;
+ const hp=Math.max(1,hitDie+abilityMod(scores.CON));
+ const name=($('b-name').value||'Без имени').trim();
+ const initial=(name[0]||'?').toUpperCase();
+ const abRow=builderCatalog.abilities.map(a=>'<div style="display:flex;justify-content:space-between"><span>'+escapeHtml(a.name)+'</span><b>'+scores[a.code]+' ('+modText2(abilityMod(scores[a.code]))+')</b></div>').join('');
+ $('b-summary').innerHTML='<div class="builder-avatar">'+escapeHtml(initial)+'</div>'
+  +'<div style="text-align:center;font-weight:800;font-size:17px">'+escapeHtml(name)+'</div>'
+  +'<div class="muted small" style="text-align:center;margin-bottom:10px">'+escapeHtml(race?race.name:'—')+' · '+escapeHtml(cls?cls.name:'—')+(bg?'<br>'+escapeHtml(bg.name):'')+'<br>уровень 1</div>'
+  +'<div class="row" style="justify-content:space-between;margin-bottom:10px"><span class="pill">❤️ '+hp+' HP</span><span class="pill">🛡️ '+previewAc(scores)+' КД</span><span class="pill">🏃 '+(race?race.speed:30)+'</span></div>'
+  +abRow;
 }
 function renderRacialRow(){
  const mode=$('b-racial-mode').value;const row=$('b-racial-row');
  const opts=sel=>builderCatalog.abilities.map(a=>'<option '+(a.code===sel?'selected':'')+' value="'+a.code+'">'+a.name+'</option>').join('');
- if(mode==='table'){row.innerHTML='<span class="muted small">Бонусы возьмутся из таблицы расы в движке (для рас без таблицы сервер попросит гибкие).</span>';return;}
- if(mode==='flexible'){row.innerHTML='<label>+2 <select id="b-rplus2">'+opts('STR')+'</select></label><label>+1 <select id="b-rplus1">'+opts('CON')+'</select></label>';}
- else{row.innerHTML='<label>+1 <select id="b-rplus1a">'+opts('STR')+'</select></label><label>+1 <select id="b-rplus1b">'+opts('DEX')+'</select></label><label>+1 <select id="b-rplus1c">'+opts('CON')+'</select></label>';}
+ if(mode==='table'){row.innerHTML='<span class="muted small">Бонусы возьмутся из таблицы расы в движке (для рас без таблицы сервер попросит гибкие).</span>';updateBuilderSummary();return;}
+ if(mode==='flexible'){row.innerHTML='<label class="row">+2 <select id="b-rplus2">'+opts('STR')+'</select></label><label class="row">+1 <select id="b-rplus1">'+opts('CON')+'</select></label>';}
+ else{row.innerHTML='<label class="row">+1 <select id="b-rplus1a">'+opts('STR')+'</select></label><label class="row">+1 <select id="b-rplus1b">'+opts('DEX')+'</select></label><label class="row">+1 <select id="b-rplus1c">'+opts('CON')+'</select></label>';}
+ row.querySelectorAll('select').forEach(s=>s.onchange=updateBuilderSummary);
+ updateBuilderSummary();
 }
 function updateBuilderRaceInfo(){
  const r=builderRace();if(!r)return;
  const bonus=Object.entries(r.ability_bonuses_table||{}).map(([k,v])=>k+' +'+v).join(', ')||'— (гибкие)';
  $('b-race-info').textContent=r.name+' · размер '+r.size+' · скорость '+r.speed+' · языки: '+r.languages.join(', ')+' · табличные бонусы: '+bonus+(r.features.length?' · черты: '+r.features.join(', '):'');
+ updateBuilderSummary();
 }
 function updateBuilderClassInfo(){
  const c=builderClass();if(!c)return;
@@ -914,34 +1014,47 @@ function updateBuilderClassInfo(){
  $('b-subclass-list').innerHTML=(c.subclasses||[]).map(s=>'<option value="'+escapeHtml(s)+'">').join('');
  $('b-spells-wrap').style.display=c.spellcasting_ability?'block':'none';
  $('b-expertise-wrap').style.display=c.name_en==='Rogue'?'block':'none';
- $('b-skills-info').textContent='Выбери навыков класса: '+c.skill_choice.choose+' (доступны: '+c.skill_choice.options.join(', ')+'). Навыки предыстории добавятся автоматически.';
+ updateSkillsCounter();
  const armor=$('b-armor');const curA=armor.value;
  const allowedGroups=new Set(['none','light']);if(c.armor.medium)allowedGroups.add('medium');if(c.armor.heavy)allowedGroups.add('heavy');if(c.name_en==='Barbarian')allowedGroups.add('barbarian');if(c.name_en==='Monk')allowedGroups.add('monk');
  armor.innerHTML=builderCatalog.armors.filter(a=>a.groups.some(g=>allowedGroups.has(g))||a.id==='none').map(a=>'<option value="'+a.id+'">'+escapeHtml(a.name)+'</option>').join('');
  if(armor.querySelector('option[value="'+curA+'"]'))armor.value=curA;
+ armor.onchange=updateBuilderSummary;
  $('b-shield').disabled=!c.armor.shield;
  const weapon=$('b-weapon');const curW=weapon.value;
  const martialOk=c.martial_weapons||c.name_en==='Rogue'||c.name_en==='Bard';
  weapon.innerHTML=builderCatalog.weapons.filter(w=>martialOk||!w.category.toLowerCase().includes('martial')).map(w=>'<option value="'+escapeHtml(w.id)+'">'+escapeHtml(w.name)+' ('+escapeHtml(w.damage)+', '+escapeHtml(w.damage_type)+')</option>').join('');
  if(weapon.querySelector('option[value="'+curW+'"]'))weapon.value=curW;
+ weapon.onchange=updateBuilderSummary;
+ updateBuilderSummary();
+}
+function updateSkillsCounter(){
+ const c=builderClass();if(!c)return;
+ const chosen=document.querySelectorAll('[data-bskill]:checked').length;
+ $('b-skills-info').textContent='Навыки класса: выбрано '+chosen+' из '+c.skill_choice.choose+' (доступны: '+c.skill_choice.options.join(', ')+'). Навыки предыстории добавятся автоматически.';
+}
+function updateAbilityCards(){
+ builderCatalog.abilities.forEach(a=>{
+  const input=$('b-ab-'+a.code);if(!input)return;
+  const badge=$('b-amod-'+a.code);if(badge)badge.textContent=modText2(abilityMod(input.value));
+ });
+ updateBuilderCost();updateBuilderSummary();
 }
 function updateBuilderCost(){
  if(!builderCatalog||$('b-method').value!=='point_buy'){$('b-cost').textContent='';return;}
  let cost=0;builderCatalog.abilities.forEach(a=>{const v=Number($('b-ab-'+a.code).value||8);cost+=Number(builderCatalog.point_buy_cost[String(v)]||0);});
- $('b-cost').textContent='Потрачено: '+cost+' / '+builderCatalog.point_buy_budget;
+ $('b-cost').textContent='Потрачено очков: '+cost+' / '+builderCatalog.point_buy_budget;
 }
 function builderSpec(){
- const mode=$('b-racial-mode').value;const bonuses={};
- if(mode==='flexible'){bonuses[$('b-rplus2').value]=2;bonuses[$('b-rplus1').value]=1;}
- else if(mode==='flexible3'){bonuses[$('b-rplus1a').value]=1;bonuses[$('b-rplus1b').value]=1;bonuses[$('b-rplus1c').value]=1;}
+ const mode=$('b-racial-mode').value;
  const scores={};builderCatalog.abilities.forEach(a=>{scores[a.code]=Number($('b-ab-'+a.code).value||10);});
  const checked=id=>Array.from(document.querySelectorAll(id+':checked')).map(x=>x.value);
  const list=id=>$(id).value.split(',').map(s=>s.trim()).filter(Boolean);
  return {
   name:$('b-name').value.trim(),alignment:$('b-alignment').value,background:$('b-background').value,biography:$('b-biography').value,
-  race:$('b-race').value,'class':$('b-class').value,subclass:$('b-subclass').value.trim(),
+  race:builderRaceId,'class':builderClassId,subclass:$('b-subclass').value.trim(),
   ability_method:$('b-method').value,ability_scores:scores,
-  racial_bonus_mode:mode==='table'?'table':'flexible',racial_bonuses:bonuses,
+  racial_bonus_mode:mode==='table'?'table':'flexible',racial_bonuses:builderSpecBonuses(),
   skills:checked('[data-bskill]'),expertise:checked('[data-bexpertise]'),
   armor:$('b-armor').value,shield:$('b-shield').checked,weapon:$('b-weapon').value,take_gold:$('b-gold').checked,
   cantrips:list('b-cantrips'),spells:list('b-spells')
@@ -951,41 +1064,66 @@ function showBuilderStep(n){
  builderStep=Math.max(1,Math.min(7,n));
  document.querySelectorAll('.builder-step').forEach(el=>el.style.display='none');
  $('b-step-'+builderStep).style.display='block';
- $('builder-step-label').textContent='Шаг '+builderStep+'/7: '+BUILDER_STEPS[builderStep-1];
+ $('b-step-title').textContent=BUILDER_STEPS[builderStep-1];
+ $('b-progress-label').textContent='Шаг '+builderStep+'/7';
+ $('b-progress-fill').style.width=Math.round(builderStep/7*100)+'%';
  $('b-prev').disabled=builderStep===1;$('b-next').style.display=builderStep===7?'none':'';
+ renderBuilderNav();
  if(builderStep===7)$('b-review').textContent=JSON.stringify(builderSpec(),null,2);
+ updateBuilderSummary();
+}
+function renderRaceCards(){
+ const q=$('b-race-search').value.trim().toLowerCase();
+ const items=builderCatalog.races.filter(r=>!q||(r.name+' '+r.name_en).toLowerCase().includes(q));
+ $('b-race-grid').innerHTML=items.map(r=>'<button type="button" class="pick-card'+(r.id===builderRaceId?' selected':'')+'" data-race="'+r.id+'"><b>'+escapeHtml(r.name)+'</b><span class="sub">'+escapeHtml(r.name_en)+'</span><span class="chips"><span class="chip">'+escapeHtml(r.size)+'</span><span class="chip">скорость '+r.speed+'</span></span></button>').join('')||'<div class="muted small">Ничего не найдено</div>';
+ $('b-race-grid').querySelectorAll('[data-race]').forEach(b=>b.onclick=()=>{builderRaceId=b.dataset.race;renderRaceCards();updateBuilderRaceInfo();});
+}
+function renderClassCards(){
+ const q=$('b-class-search').value.trim().toLowerCase();
+ const items=builderCatalog.classes.filter(c=>!q||(c.name+' '+c.name_en).toLowerCase().includes(q));
+ $('b-class-grid').innerHTML=items.map(c=>'<button type="button" class="pick-card'+(c.id===builderClassId?' selected':'')+'" data-class="'+c.id+'"><b>'+escapeHtml(c.name)+'</b><span class="sub">'+escapeHtml(c.name_en)+'</span><span class="chips"><span class="chip">'+c.hit_die+'</span><span class="chip">спас. '+c.saving_throws.join('/')+'</span></span></button>').join('')||'<div class="muted small">Ничего не найдено</div>';
+ $('b-class-grid').querySelectorAll('[data-class]').forEach(b=>b.onclick=()=>{builderClassId=b.dataset.class;renderClassCards();updateBuilderClassInfo();});
 }
 async function loadBuilderCatalog(){
  if(builderCatalog)return builderCatalog;
  builderCatalog=await api('/api/builder/catalog');
  fillBuilderSelect($('b-alignment'),builderCatalog.alignments,x=>x,x=>x);
  fillBuilderSelect($('b-background'),builderCatalog.backgrounds,b=>b.id,b=>b.name+' (навыки: '+b.skills_ru.join(', ')+')');
- const renderRaces=()=>{const q=$('b-race-search').value.trim().toLowerCase();const items=builderCatalog.races.filter(r=>!q||(r.name+' '+r.name_en).toLowerCase().includes(q));const cur=$('b-race').value;fillBuilderSelect($('b-race'),items,r=>r.id,r=>r.name+' ('+r.name_en+')');if($('b-race').querySelector('option[value="'+cur+'"]'))$('b-race').value=cur;updateBuilderRaceInfo();};
- const renderClasses=()=>{const q=$('b-class-search').value.trim().toLowerCase();const items=builderCatalog.classes.filter(c=>!q||(c.name+' '+c.name_en).toLowerCase().includes(q));const cur=$('b-class').value;fillBuilderSelect($('b-class'),items,c=>c.id,c=>c.name+' ('+c.name_en+')');if($('b-class').querySelector('option[value="'+cur+'"]'))$('b-class').value=cur;updateBuilderClassInfo();};
- renderRaces();renderClasses();
- $('b-race-search').oninput=renderRaces;$('b-class-search').oninput=renderClasses;
- $('b-race').onchange=updateBuilderRaceInfo;$('b-class').onchange=updateBuilderClassInfo;
+ $('b-background').onchange=updateBuilderSummary;
+ builderRaceId='HUMAN';builderClassId='FIGHTER';
+ $('b-race-search').oninput=renderRaceCards;$('b-class-search').oninput=renderClassCards;
+ renderRaceCards();renderClassCards();
  renderRacialRow();$('b-racial-mode').onchange=renderRacialRow;
  const defaults={STR:15,DEX:14,CON:13,INT:12,WIS:10,CHA:8};
- $('b-abilities').innerHTML=builderCatalog.abilities.map(a=>'<div class="stat"><b>'+escapeHtml(a.name)+' ('+a.code+')</b><input id="b-ab-'+a.code+'" type="number" min="3" max="20" value="'+defaults[a.code]+'"></div>').join('');
- builderCatalog.abilities.forEach(a=>{$('b-ab-'+a.code).oninput=updateBuilderCost;});
- $('b-skills').innerHTML=builderCatalog.skills.map(s=>'<label class="row"><input type="checkbox" data-bskill value="'+escapeHtml(s)+'" style="width:auto"> '+escapeHtml(s)+'</label>').join('');
- $('b-expertise').innerHTML=builderCatalog.skills.map(s=>'<label class="row"><input type="checkbox" data-bexpertise value="'+escapeHtml(s)+'" style="width:auto"> '+escapeHtml(s)+'</label>').join('');
- updateBuilderClassInfo();updateBuilderCost();
+ $('b-abilities').innerHTML=builderCatalog.abilities.map(a=>'<div class="ability-card"><div class="aname">'+escapeHtml(a.name)+' · '+a.code+'</div><input id="b-ab-'+a.code+'" type="number" min="3" max="20" value="'+defaults[a.code]+'"><div class="amod" id="b-amod-'+a.code+'">+0</div><div class="stepper"><button type="button" data-adj="-1" data-ab="'+a.code+'">−</button><button type="button" data-adj="1" data-ab="'+a.code+'">+</button></div></div>').join('');
+ builderCatalog.abilities.forEach(a=>{$('b-ab-'+a.code).oninput=updateAbilityCards;});
+ $('b-abilities').querySelectorAll('[data-adj]').forEach(btn=>btn.onclick=()=>{const inp=$('b-ab-'+btn.dataset.ab);inp.value=Math.max(3,Math.min(20,Number(inp.value||10)+Number(btn.dataset.adj)));updateAbilityCards();});
+ $('b-skills').innerHTML=builderCatalog.skills.map(s=>'<label class="skill-chip"><input type="checkbox" data-bskill value="'+escapeHtml(s)+'"> '+escapeHtml(s)+'</label>').join('');
+ $('b-expertise').innerHTML=builderCatalog.skills.map(s=>'<label class="skill-chip"><input type="checkbox" data-bexpertise value="'+escapeHtml(s)+'"> '+escapeHtml(s)+'</label>').join('');
+ $('b-skills').onchange=updateSkillsCounter;$('b-expertise').onchange=updateBuilderSummary;
+ $('b-shield').onchange=updateBuilderSummary;$('b-gold').onchange=updateBuilderSummary;
+ $('b-name').oninput=updateBuilderSummary;
+ document.querySelectorAll('#b-method-tabs .method-tab').forEach(tab=>tab.onclick=()=>{
+  document.querySelectorAll('#b-method-tabs .method-tab').forEach(t=>t.classList.remove('active'));
+  tab.classList.add('active');$('b-method').value=tab.dataset.method;updateBuilderCost();
+ });
+ updateBuilderRaceInfo();updateBuilderClassInfo();updateAbilityCards();
  return builderCatalog;
 }
 $('open-builder').onclick=async()=>{
- const box=$('builder');box.style.display=box.style.display==='none'?'block':'none';
- if(box.style.display==='block'){try{await loadBuilderCatalog();showBuilderStep(1);}catch(e){status('character-status',e.message,'error');}}
+ const box=$('builder');box.style.display=box.style.display==='none'?'grid':'none';
+ if(box.style.display==='grid'){try{await loadBuilderCatalog();showBuilderStep(1);}catch(e){status('character-status',e.message,'error');}}
 };
 $('b-prev').onclick=()=>showBuilderStep(builderStep-1);
 $('b-next').onclick=()=>showBuilderStep(builderStep+1);
 $('b-roll').onclick=()=>{
+ document.querySelectorAll('#b-method-tabs .method-tab').forEach(t=>t.classList.toggle('active',t.dataset.method==='rolled'));
+ $('b-method').value='rolled';
  builderCatalog.abilities.forEach(a=>{
   const dice=[0,0,0,0].map(()=>1+Math.floor(Math.random()*6)).sort((x,y)=>x-y);
   $('b-ab-'+a.code).value=dice[1]+dice[2]+dice[3];
  });
- updateBuilderCost();
+ updateAbilityCards();
 };
 $('b-create').onclick=async()=>{
  const vkUser=Number($('b-vk-user').value);
