@@ -1122,9 +1122,8 @@ def send_photo(peer_id, image_bytes, caption=""):
     vk_api("messages.send", **params)
 
 
-def _send_campaign_map(peer_id, caption=None):
-    """Render and send the campaign world map photo (best-effort)."""
-    from app.map_image import render_campaign_map
+def _campaign_locations(peer_id):
+    """Known campaign locations + current location name for map rendering."""
     from app.realm_service import get_service
 
     service = get_service()
@@ -1144,6 +1143,14 @@ def _send_campaign_map(peer_id, caption=None):
     current_name = (
         session.current_location.name if session.current_location is not None else None
     )
+    return locations, current_name
+
+
+def _send_campaign_map(peer_id, caption=None):
+    """Render and send the campaign world map photo (best-effort)."""
+    from app.map_image import render_campaign_map
+
+    locations, current_name = _campaign_locations(peer_id)
     image = render_campaign_map(locations, current_name)
     send_photo(peer_id, image, caption or "")
     return current_name
@@ -1157,8 +1164,17 @@ def handle_map_command(peer_id):
     except ValueError as error:
         send_message(peer_id, str(error))
     except Exception as error:
+        # Photo upload usually fails when the community token lacks the
+        # `photos` scope (VK error 15) — fall back to a text map so the
+        # command still answers instead of going silent.
         print(f"Ошибка отправки карты: {error}")
-        send_message(peer_id, "Не удалось построить карту кампании.")
+        try:
+            from app.map_image import render_campaign_map_text
+
+            locations, current_name = _campaign_locations(peer_id)
+            send_message(peer_id, render_campaign_map_text(locations, current_name))
+        except Exception:
+            send_message(peer_id, "Не удалось построить карту кампании.")
 
 
 def handle_illustration_command(peer_id):

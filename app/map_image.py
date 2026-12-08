@@ -36,6 +36,24 @@ def _node_parts(node: Any) -> tuple[str, list[str]]:
     return name, [str(c) for c in connections]
 
 
+def render_campaign_map_text(nodes: Iterable[Any], current_name: str | None = None) -> str:
+    """Text fallback for the map when VK photo upload is unavailable
+    (token without the ``photos`` scope): one line per known location."""
+    parsed: dict[str, list[str]] = {}
+    for node in nodes:
+        name, connections = _node_parts(node)
+        if name:
+            parsed[name] = connections
+    if not parsed:
+        raise ValueError("Нет известных локаций для карты.")
+    lines = ["🗺️ Карта кампании (фото недоступно: токен сообщества без scope photos — перевыпусти токен с правом photos в кабинете VK)."]
+    for name in parsed:
+        marker = " 📍 вы здесь" if current_name is not None and name == current_name else ""
+        exits = ", ".join(parsed[name]) or "—"
+        lines.append(f"• {name}{marker} — пути: {exits}")
+    return "\n".join(lines)
+
+
 def render_campaign_map(nodes: Iterable[Any], current_name: str | None = None) -> bytes:
     """Render known locations/connections to a PNG (raises ValueError if empty)."""
     parsed: dict[str, list[str]] = {}

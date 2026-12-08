@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import campaign_memory, characters, vk_combat
-from app.map_image import render_campaign_map
+from app.map_image import render_campaign_map, render_campaign_map_text
 from app.world_ticks import apply_disposition_shift, infer_disposition_shift, tick_world
 from engine.character import (
     Ability,
@@ -453,6 +453,18 @@ class MapRenderTests(unittest.TestCase):
         )
         self.assertTrue(image.startswith(b"\x89PNG"))
         self.assertGreater(len(image), 2000)
+
+    def test_campaign_map_text_fallback(self):
+        text = render_campaign_map_text(
+            [
+                {"name": "Воронец", "connections": ["Тракт"]},
+                {"name": "Тракт", "connections": ["Воронец"]},
+            ],
+            "Тракт",
+        )
+        self.assertIn("Воронец", text)
+        self.assertIn("вы здесь", text)
+        self.assertIn("scope photos", text)
 
 
 if __name__ == "__main__":
