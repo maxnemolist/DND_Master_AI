@@ -39,6 +39,7 @@ from engine.conditions import (
     imposes_disadvantage_on_attackers,
     is_concentrating,
     remove_condition,
+    speed_adjustment,
     tick_durations,
 )
 from engine.dice import RollOutcome, parse_dice, roll, roll_check
@@ -289,6 +290,9 @@ class CombatState(BaseModel):
     """Number of mechanical events already copied to the durable campaign journal."""
     pending_ready_actions: list[ReadyTriggerEvent] = Field(default_factory=list)
     """Ready triggers that fired and await execution by the frontend."""
+    reaction_offer: str | None = None
+    """Name of a PLAYER defender who may still react (e.g. Shield) after an
+    enemy miss; frontends surface a timed reaction window from this."""
 
     _finalized: bool = PrivateAttr(default=False)
     """Idempotence guard for :func:`bot.combat_end.finalize_combat`. Set to
@@ -342,6 +346,16 @@ class AttackResult(BaseModel):
     """Name of the bard whose Cutting Words applied, if any."""
     mastery_effect: str | None = None
     """Weapon Mastery property triggered by this attack, if any."""
+    bless_die: int = 0
+    """Signed Bless/Bane d4 applied to this attack roll (0 = none)."""
+    mastery_cleave_damage: int = 0
+    """Extra damage from a Cleave mastery follow-up attack."""
+    mastery_cleave_target: str | None = None
+    mastery_pushed: bool = False
+    """Push mastery moved the defender on the grid."""
+    reaction_damage: int = 0
+    """Damage dealt by the defender's Retaliation reaction, if any."""
+    reaction_by: str | None = None
 
 
 class SpellCastResult(BaseModel):
@@ -444,7 +458,7 @@ def start_combat(
     # pool: legendary actions are usable after other creatures' turns,
     # including before the boss's own first turn of round 1.
     for c in ordered:
-        c.action_budget.reset_for_new_turn(max(c.character.speed, 0))
+        c.action_budget.reset_for_new_turn(_effective_speed(c))
         c.action_budget.reaction_used_this_round = False
         if c.stat_block is not None and c.stat_block.tier == NPCTier.BOSS:
             c.legendary_points_remaining = c.stat_block.legendary_points_per_round
@@ -655,9 +669,7 @@ def advance_turn(state: CombatState) -> CombatState:
     #    refill legendary points if the incoming combatant is a boss
     #    (task 53 — 5e RAW: reset at the start of the boss's own turn).
     new_current = state.combatants[next_index]
-    new_current.action_budget.reset_for_new_turn(
-        int(max(new_current.character.speed, 0) * exhaustion_speed_multiplier(new_current.conditions))
-    )
+    new_current.action_budget.reset_for_new_turn(_effective_speed(new_current))
     # Reactions refresh at the start of this creature's next turn, not at
     # the start of the initiative round for every combatant.
     new_current.action_budget.reaction_used_this_round = False
@@ -1003,6 +1015,30 @@ def _apply_mastery_on_hit(
                 ),
             )
         return "Topple"
+    if mastery == "Push" and not _is_ranged(weapon):
+        # Push the defender 10 ft (2 grid cells) directly away on the grid.
+        if defender.grid_x is not None and defender.grid_y is not None:
+            ax = attacker.grid_x if attacker.grid_x is not None else defender.grid_x
+            ay = attacker.grid_y if attacker.grid_y is not None else defender.grid_y
+            dx = (defender.grid_x > ax) - (defender.grid_x < ax)
+            dy = (defender.grid_y > ay) - (defender.grid_y < ay)
+            if dx == 0 and dy == 0:
+                dx = 1
+            defender.grid_x += 2 * dx
+            defender.grid_y += 2 * dy
+        return "Push"
+    if mastery == "Slow":
+        apply_condition(
+            defender.conditions,
+            ActiveCondition(
+                condition_type=ConditionType.SLOWED,
+                source="Slow Mastery",
+                duration_rounds=1,
+                duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+                duration_owner=attacker.name,
+            ),
+        )
+        return "Slow"
     return None
 
 
@@ -1024,6 +1060,81 @@ def _apply_open_hand_technique(
         ),
     )
     return True
+
+
+def _apply_mastery_cleave(
+    state: "CombatState | None",
+    attacker: "Combatant",
+    defender: "Combatant",
+    weapon: Weapon,
+    location=None,
+    depth: int = 0,
+) -> tuple[int, str | None]:
+    """Cleave mastery: on a kill, immediately attack another creature in
+    reach (same zone when zones are set). Returns (damage, target name)."""
+    if state is None or depth > 0:
+        return 0, None
+    if defender.character.hp > 0 or _weapon_mastery_name(attacker, weapon) != "Cleave":
+        return 0, None
+    candidates = [
+        c for c in state.combatants
+        if c is not defender and c.side != attacker.side and c.is_alive
+        and c.character.hp > 0 and not c.fled
+        and (
+            attacker.current_zone is None
+            or c.current_zone is None
+            or c.current_zone == attacker.current_zone
+        )
+    ]
+    if not candidates:
+        return 0, None
+    second = candidates[0]
+    follow = resolve_attack(
+        attacker, second, weapon, state=state, location=location,
+        _reaction_depth=depth + 1,
+    )
+    return follow.damage, second.name
+
+
+def _apply_retaliation(
+    state: "CombatState | None",
+    attacker: "Combatant",
+    defender: "Combatant",
+    weapon: Weapon,
+    location=None,
+    depth: int = 0,
+) -> tuple[int, str | None]:
+    """Berserker Retaliation: a raging defender who took damage makes one
+    melee weapon attack against the attacker (reaction, once per round)."""
+    if state is None or depth > 0:
+        return 0, None
+    if not defender.raging or not defender.is_alive or defender.character.hp <= 0:
+        return 0, None
+    if not get_feature_effects(defender.character, "retaliation"):
+        return 0, None
+    if defender.action_budget.reaction_used_this_round:
+        return 0, None
+    if attacker.side == defender.side or not attacker.is_alive or attacker.character.hp <= 0:
+        return 0, None
+    defender_weapon = defender.inventory.equipped.get(EquipmentSlot.MAIN_HAND)
+    if not isinstance(defender_weapon, Weapon) or _is_ranged(defender_weapon):
+        return 0, None
+    defender.action_budget.reaction_used_this_round = True
+    follow = resolve_attack(
+        defender, attacker, defender_weapon, state=state, location=location,
+        _reaction_depth=depth + 1,
+    )
+    return follow.damage, defender.name
+
+
+def _apply_bless_bane(combatant: "Combatant") -> int:
+    """Signed d4 from Bless/Bane on an attack roll (bot-rolled)."""
+    delta = 0
+    if has_condition(combatant.conditions, ConditionType.BLESSED):
+        delta += roll("1d4").total
+    if has_condition(combatant.conditions, ConditionType.BANED):
+        delta -= roll("1d4").total
+    return delta
 
 
 def _apply_mighty_impel(state, attacker, defender) -> bool:
@@ -1150,7 +1261,42 @@ def zone_cover_ac_bonus(
 
 
 def _shield_ac_bonus(defender: "Combatant") -> int:
-    return 5 if has_condition(defender.conditions, ConditionType.SHIELD_REACTION) else 0
+    bonus = 0
+    if has_condition(defender.conditions, ConditionType.SHIELD_REACTION):
+        bonus = max(bonus, 5)
+    if has_condition(defender.conditions, ConditionType.SHIELDED):
+        bonus = max(bonus, 2)
+    return bonus
+
+
+def _effective_speed(combatant: "Combatant") -> int:
+    """Turn movement pool: base speed × exhaustion, then ±10 conditions."""
+    base = int(max(combatant.character.speed, 0) * exhaustion_speed_multiplier(combatant.conditions))
+    return max(0, base + speed_adjustment(combatant.conditions))
+
+
+def _shield_reaction_available(defender: "Combatant") -> bool:
+    """True when the defender knows Shield, has a slot, and reaction is free."""
+    caster = defender.spellcaster
+    if caster is None:
+        return False
+    if not any(str(name).casefold() == "shield" for name in (caster.spells_known or [])):
+        return False
+    if defender.action_budget.reaction_used_this_round:
+        return False
+    return any(
+        level >= 1 and count > 0
+        for level, count in caster.spell_slots_remaining.items()
+    )
+
+
+def _offer_reaction(state: "CombatState | None", attacker: "Combatant", defender: "Combatant") -> None:
+    """Record a timed-reaction opportunity after an enemy miss (frontends
+    such as the VK adapter open a window from ``state.reaction_offer``)."""
+    if state is None:
+        return
+    if attacker.side == CombatSide.ENEMY and defender.side == CombatSide.PLAYER and _shield_reaction_available(defender):
+        state.reaction_offer = defender.name
 
 
 def _consume_shield_reaction(attacker: "Combatant", defender: "Combatant") -> None:
@@ -1448,6 +1594,10 @@ def class_resource_max(character: Character, key: str) -> int:
         return 2 if int(character.level) >= 17 else 1
     if key == "channel_divinity" and get_feature_effects(character, "sacred_weapon"):
         return int(character.proficiency_bonus)
+    if key == "intimidating_presence" and get_feature_effects(character, "intimidating_presence"):
+        return 1
+    if key == "wholeness_of_body" and get_feature_effects(character, "wholeness_of_body"):
+        return 1
     return 0
 
 
@@ -1526,6 +1676,7 @@ def resolve_attack(
     disadvantage: bool = False,
     state: "CombatState | None" = None,
     location=None,
+    _reaction_depth: int = 0,
 ) -> AttackResult:
     """Resolve a full weapon attack. Mutates defender HP in place. Returns AttackResult.
 
@@ -1610,6 +1761,10 @@ def resolve_attack(
         state, attacker, defender, attack_total_value, raw_roll
     )
 
+    # Bless / Bane: ±1d4 on the attack roll.
+    bless_die = _apply_bless_bane(attacker)
+    attack_total_value += bless_die
+
     if raw_roll >= _crit_threshold(attacker):
         critical = True
         outcome = RollOutcome.CRITICAL_SUCCESS
@@ -1689,11 +1844,23 @@ def resolve_attack(
         _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
 
     mastery_effect: str | None = None
+    mastery_cleave_damage = 0
+    mastery_cleave_target: str | None = None
+    reaction_damage = 0
+    reaction_by: str | None = None
     if hit:
         mastery_effect = _apply_mastery_on_hit(attacker, defender, weapon)
         _apply_open_hand_technique(attacker, defender, weapon)
+        mastery_cleave_damage, mastery_cleave_target = _apply_mastery_cleave(
+            state, attacker, defender, weapon, location, _reaction_depth
+        )
+        if defender.character.hp < defender_hp_before:
+            reaction_damage, reaction_by = _apply_retaliation(
+                state, attacker, defender, weapon, location, _reaction_depth
+            )
     elif raw_roll != 1:
         damage += apply_weapon_mastery_graze(attacker, defender, weapon, state)
+        _offer_reaction(state, attacker, defender)
 
     impel_pushed = bool(hit and _apply_mighty_impel(state, attacker, defender))
 
@@ -1725,6 +1892,12 @@ def resolve_attack(
         cutting_words_die=cutting_words_die,
         cutting_words_by=cutting_words_by,
         mastery_effect=mastery_effect,
+        bless_die=bless_die,
+        mastery_cleave_damage=mastery_cleave_damage,
+        mastery_cleave_target=mastery_cleave_target,
+        mastery_pushed=mastery_effect == "Push",
+        reaction_damage=reaction_damage,
+        reaction_by=reaction_by,
     )
 
 
@@ -1787,6 +1960,7 @@ def resolve_attack_with_rolls(
     bardic_roll_total: int | None = None,
     include_colossus_slayer: bool = False,
     count_attack: bool = True,
+    via_nick: bool = False,
 ) -> AttackResult:
     """Resolve a weapon attack from physical dice results supplied by a player.
 
@@ -1867,6 +2041,8 @@ def resolve_attack_with_rolls(
     attack_total, cutting_words_die, cutting_words_by = _apply_cutting_words(
         state, attacker, defender, attack_total, raw_roll
     )
+    bless_die = _apply_bless_bane(attacker)
+    attack_total += bless_die
     target_ac = defender.character.ac + zone_cover_ac_bonus(
         defender, ranged=_is_ranged(weapon), location=location
     ) + shield_bonus
@@ -1949,7 +2125,8 @@ def resolve_attack_with_rolls(
         damage = max(
             0,
             damage_roll_total
-            + compute_damage_modifier(attacker, weapon)
+            # Nick mastery: the bonus-action attack adds no ability modifier.
+            + (0 if via_nick else compute_damage_modifier(attacker, weapon))
             + rage_damage
             + custom_bonus,
         )
@@ -1972,9 +2149,22 @@ def resolve_attack_with_rolls(
             _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
 
     mastery_effect: str | None = None
+    mastery_cleave_damage = 0
+    mastery_cleave_target: str | None = None
+    reaction_damage = 0
+    reaction_by: str | None = None
     if hit and damage_roll_total is not None:
         mastery_effect = _apply_mastery_on_hit(attacker, defender, weapon)
         _apply_open_hand_technique(attacker, defender, weapon)
+        mastery_cleave_damage, mastery_cleave_target = _apply_mastery_cleave(
+            state, attacker, defender, weapon, location, 0
+        )
+        if defender.character.hp < defender_hp_before:
+            reaction_damage, reaction_by = _apply_retaliation(
+                state, attacker, defender, weapon, location, 0
+            )
+    elif not hit and raw_roll != 1:
+        _offer_reaction(state, attacker, defender)
 
     # Mighty Impel only when damage actually lands (damage_roll_total given);
     # preview resolutions must not shove the defender before the damage roll.
@@ -2009,6 +2199,12 @@ def resolve_attack_with_rolls(
         cutting_words_die=cutting_words_die,
         cutting_words_by=cutting_words_by,
         mastery_effect=mastery_effect,
+        bless_die=bless_die,
+        mastery_cleave_damage=mastery_cleave_damage,
+        mastery_cleave_target=mastery_cleave_target,
+        mastery_pushed=mastery_effect == "Push",
+        reaction_damage=reaction_damage,
+        reaction_by=reaction_by,
     )
 
 
@@ -2154,6 +2350,84 @@ def use_fast_hands(combatant: "Combatant") -> bool:
         raise ValueError(f"{combatant.name} has no Fast Hands")
     consume_bonus_action(combatant)
     return True
+
+
+def use_intimidating_presence(barbarian: "Combatant", target: "Combatant") -> bool:
+    """Intimidating Presence (action, once per long rest): Wisdom save or
+    Frightened for 1 minute. Returns True when the target is frightened."""
+    if not get_feature_effects(barbarian.character, "intimidating_presence"):
+        raise ValueError(f"{barbarian.name} has no Intimidating Presence")
+    if class_resource_remaining(barbarian, "intimidating_presence") <= 0:
+        raise ValueError(f"{barbarian.name} has no Intimidating Presence uses remaining")
+    consume_action(barbarian)
+    _spend_class_resource(barbarian, "intimidating_presence")
+    cha_mod = compute_modifier(barbarian.character.ability_scores.get(Ability.CHA))
+    dc = 8 + int(barbarian.character.proficiency_bonus) + cha_mod
+    wis_mod = compute_modifier(target.character.ability_scores.get(Ability.WIS))
+    if Ability.WIS in target.character.saving_throw_proficiencies:
+        wis_mod += int(target.character.proficiency_bonus)
+    expr = f"1d20+{wis_mod}" if wis_mod >= 0 else f"1d20{wis_mod}"
+    if roll_check(expr, dc).total >= dc:
+        return False
+    apply_condition(
+        target.conditions,
+        ActiveCondition(
+            condition_type=ConditionType.FRIGHTENED,
+            source="Intimidating Presence",
+            duration_rounds=10,
+            duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+            duration_owner=barbarian.name,
+        ),
+    )
+    return True
+
+
+def use_wholeness_of_body(monk: "Combatant") -> int:
+    """Wholeness of Body (bonus action, once per long rest): regain HP equal
+    to three times your monk level. Returns HP actually restored."""
+    if not get_feature_effects(monk.character, "wholeness_of_body"):
+        raise ValueError(f"{monk.name} has no Wholeness of Body")
+    if class_resource_remaining(monk, "wholeness_of_body") <= 0:
+        raise ValueError(f"{monk.name} has no Wholeness of Body uses remaining")
+    consume_bonus_action(monk)
+    _spend_class_resource(monk, "wholeness_of_body")
+    before = monk.character.hp
+    apply_healing(monk, 3 * int(monk.character.level))
+    return monk.character.hp - before
+
+
+def use_experimental_elixir(artificer: "Combatant", target: "Combatant") -> str:
+    """Experimental Elixir (bonus action): roll the elixir type.
+
+    1-2: healing (2d6 + INT), 3-4: temporary HP (2d6 + INT),
+    5-6: swiftness (+10 ft speed until the artificer's next turn).
+    Returns the elixir kind label.
+    """
+    if not get_feature_effects(artificer.character, "experimental_elixir"):
+        raise ValueError(f"{artificer.name} has no Experimental Elixir")
+    consume_bonus_action(artificer)
+    int_mod = compute_modifier(artificer.character.ability_scores.get(Ability.INT))
+    roll_total = roll("1d6").total
+    if roll_total <= 2:
+        apply_healing(target, max(0, roll("2d6").total + int_mod))
+        return "healing"
+    if roll_total <= 4:
+        granted = max(0, roll("2d6").total + int_mod)
+        target.character.temporary_hp = max(
+            int(target.character.temporary_hp or 0), granted
+        )
+        return "temporary_hp"
+    apply_condition(
+        target.conditions,
+        ActiveCondition(
+            condition_type=ConditionType.SPEED_BOOSTED,
+            source="Experimental Elixir",
+            duration_rounds=1,
+            duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+            duration_owner=artificer.name,
+        ),
+    )
+    return "swiftness"
 
 
 def lay_on_hands_remaining(paladin: "Combatant") -> int:
@@ -2383,6 +2657,31 @@ def resolve_spell(
             target=target.name,
         )
 
+    # Temporary-HP self spells (Armor of Agathys / False Life): the slot is
+    # already spent; grant temp HP equal to the rolled/formula amount.
+    if spell.name == "Armor of Agathys":
+        caster.character.temporary_hp = max(
+            int(caster.character.temporary_hp or 0), 5 * int(actual_slot or spell.level)
+        )
+        return SpellCastResult(
+            caster=caster.name,
+            spell_name=spell.name,
+            slot_used=actual_slot,
+            target=caster.name,
+        )
+    if spell.name == "False Life":
+        dice_count = int(actual_slot or spell.level)
+        caster.character.temporary_hp = max(
+            int(caster.character.temporary_hp or 0),
+            roll(f"{dice_count}d4+4").total,
+        )
+        return SpellCastResult(
+            caster=caster.name,
+            spell_name=spell.name,
+            slot_used=actual_slot,
+            target=caster.name,
+        )
+
     damage = 0
     healing = 0
     condition_name: str | None = None
@@ -2468,6 +2767,12 @@ def resolve_spell(
                 if second_save.total < save_total:
                     save_total = second_save.total
                     save_outcome = second_save.outcome
+            # Bless / Bane: ±1d4 on saving throws.
+            bless_delta = _apply_bless_bane(target)
+            if bless_delta:
+                save_total += bless_delta
+                if save_total >= dc:
+                    save_outcome = RollOutcome.SUCCESS
             insp_expr = bardic_inspiration_die_expr(target.conditions)
             if insp_expr is not None and save_total < dc:
                 save_total += roll(insp_expr).total
@@ -2521,13 +2826,23 @@ def resolve_spell(
         heal_target = target if target is not None else caster
         apply_healing(heal_target, healing)
 
-    # Mindless Rage: a raging Berserker is immune to Charmed/Frightened.
-    _mindless_immune = (
-        spell.condition_applied in ("Charmed", "Frightened")
-        and target is not None
-        and target.raging
-        and bool(get_feature_effects(target.character, "mindless_rage"))
-    )
+    # Condition immunities: Mindless Rage (raging Berserker), Nature's Ward
+    # (Land Druid) — both immune to Charmed/Frightened; Aura of Devotion —
+    # allies of a Devotion Paladin are immune to Charmed.
+    _mindless_immune = False
+    if spell.condition_applied in ("Charmed", "Frightened") and target is not None:
+        if target.raging and get_feature_effects(target.character, "mindless_rage"):
+            _mindless_immune = True
+        elif get_feature_effects(target.character, "nature_ward"):
+            _mindless_immune = True
+    if spell.condition_applied == "Charmed" and target is not None and state is not None:
+        if any(
+            ally is not target
+            and ally.side == target.side
+            and get_feature_effects(ally.character, "aura_of_devotion")
+            for ally in state.combatants
+        ):
+            _mindless_immune = True
 
     # Condition (only applied if target failed save)
     if (
@@ -3078,6 +3393,8 @@ def resolve_npc_attack(
     if damage > 0:
         damage = calculate_effective_damage(defender.character, damage, npc_attack.damage_type, defender.stat_block, raging=defender.raging)
         apply_damage(defender, damage, state=state, critical=critical)
+    if not hit and raw_roll != 1:
+        _offer_reaction(state, attacker, defender)
 
     _queue_ready_triggers(state, "attack", attacker, defender)
     return AttackResult(

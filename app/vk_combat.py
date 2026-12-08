@@ -12,6 +12,7 @@ import logging
 import random
 import re
 import sqlite3
+import time
 from collections import deque
 from typing import Any
 
@@ -63,8 +64,11 @@ from engine.combat import (
     activate_sacred_weapon,
     apply_weapon_mastery_graze,
     declare_cutting_words,
+    use_experimental_elixir,
     use_fast_hands,
+    use_intimidating_presence,
     use_natural_recovery,
+    use_wholeness_of_body,
     class_resource_remaining,
     grant_bardic_inspiration,
     lay_on_hands_remaining,
@@ -305,6 +309,19 @@ def init_combat_storage() -> None:
             )
             """
         )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reaction_windows (
+                peer_id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                combatant_name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                deadline_ts REAL NOT NULL,
+                campaign_id TEXT NOT NULL,
+                combat_id TEXT NOT NULL
+            )
+            """
+        )
 
 
 def _set_pending(
@@ -369,6 +386,7 @@ def _pending_matches(peer_id: int, pending, session, state) -> bool:
 def clear_pending_for_peer(peer_id: int) -> None:
     """Invalidate a pending physical roll when a VK peer changes campaigns."""
     _clear_pending(peer_id)
+    clear_reaction_window(peer_id)
 
 
 def _clear_pending(peer_id: int) -> None:
@@ -380,6 +398,105 @@ def _clear_pending(peer_id: int) -> None:
         ).fetchone()
         if exists:
             db.execute(f"DELETE FROM {_PENDING_TABLE} WHERE peer_id=?", (int(peer_id),))
+
+
+REACTION_WINDOW_SECONDS = 60
+"""How long a player may answer a reaction offer after an enemy miss."""
+
+
+def open_reaction_window(
+    peer_id: int,
+    user_id: int,
+    combatant_name: str,
+    *,
+    campaign_id: str,
+    combat_id: str,
+    kind: str = "shield",
+    seconds: int = REACTION_WINDOW_SECONDS,
+) -> float:
+    """Open a timed reaction window for one player; returns the deadline."""
+    init_combat_storage()
+    deadline = time.time() + max(1, int(seconds))
+    with _db() as db:
+        db.execute(
+            """
+            INSERT INTO reaction_windows
+                (peer_id, user_id, combatant_name, kind, deadline_ts, campaign_id, combat_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(peer_id) DO UPDATE SET
+                user_id=excluded.user_id,
+                combatant_name=excluded.combatant_name,
+                kind=excluded.kind,
+                deadline_ts=excluded.deadline_ts,
+                campaign_id=excluded.campaign_id,
+                combat_id=excluded.combat_id
+            """,
+            (int(peer_id), int(user_id), combatant_name, kind, deadline,
+             str(campaign_id), str(combat_id)),
+        )
+    return deadline
+
+
+def _reaction_window_row(peer_id: int) -> dict[str, Any] | None:
+    init_combat_storage()
+    with _db() as db:
+        row = db.execute(
+            "SELECT user_id, combatant_name, kind, deadline_ts, campaign_id, combat_id "
+            "FROM reaction_windows WHERE peer_id=?",
+            (int(peer_id),),
+        ).fetchone()
+    if row is None:
+        return None
+    return {
+        "user_id": int(row[0]),
+        "combatant_name": str(row[1]),
+        "kind": str(row[2]),
+        "deadline_ts": float(row[3]),
+        "campaign_id": str(row[4]),
+        "combat_id": str(row[5]),
+    }
+
+
+def get_reaction_window(peer_id: int, *, consume_expired: bool = True) -> dict[str, Any] | None:
+    """The peer's reaction window if still open; expired rows are cleared
+    and reported as an expired marker when ``consume_expired`` is False."""
+    window = _reaction_window_row(peer_id)
+    if window is None:
+        return None
+    if time.time() > window["deadline_ts"]:
+        if consume_expired:
+            clear_reaction_window(peer_id)
+            return None
+        return {**window, "expired": True}
+    return {**window, "expired": False}
+
+
+def clear_reaction_window(peer_id: int) -> None:
+    init_combat_storage()
+    with _db() as db:
+        db.execute("DELETE FROM reaction_windows WHERE peer_id=?", (int(peer_id),))
+
+
+def _open_reaction_from_state(peer_id: int, session, state) -> str:
+    """Turn an engine ``reaction_offer`` into a timed VK window + note."""
+    offer_name = getattr(state, "reaction_offer", None)
+    state.reaction_offer = None
+    if not offer_name or not state.is_active:
+        return ""
+    defender = next(
+        (c for c in state.combatants if c.name == offer_name), None
+    )
+    if defender is None or defender.vk_user_id is None:
+        return ""
+    open_reaction_window(
+        peer_id, int(defender.vk_user_id), defender.name,
+        campaign_id=str(session.campaign.id), combat_id=str(state.combat_id),
+    )
+    return (
+        f"⚡ Реакция: {defender.name} может применить Shield "
+        f"в течение {REACTION_WINDOW_SECONDS} секунд — кнопка «🛡️ Shield» "
+        "на клавиатуре или /бой щит. Иначе реакция пропадёт."
+    )
 
 
 def _number(value: Any, label: str, minimum: int, maximum: int) -> int:
@@ -1273,6 +1390,9 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
     # combat would soft-lock with nobody able to advance it.
     npc_messages = _run_npc_turns(session)
     npc_messages += _drain_combat_messages(session.combat_state)
+    reaction_note = _open_reaction_from_state(peer_id, session, session.combat_state)
+    if reaction_note:
+        npc_messages.append(reaction_note)
     if npc_messages:
         _persist(service, session, peer_id)
     if not session.combat_state.is_active:
@@ -2172,6 +2292,7 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
         attacker, defender, weapon, rolls, state=state,
         location=getattr(session, "current_location", None),
         count_attack=False,
+        via_nick=bool(payload.get("via_nick")),
     )
     if not result.hit:
         bardic_expr = bardic_inspiration_die_expr(attacker.conditions)
@@ -2190,8 +2311,10 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
                     "брось её и отправь /бросок урон 4 — или заверши ход /бой пропустить."
                 )
         graze_damage = apply_weapon_mastery_graze(attacker, defender, weapon, state)
-        consume_action(attacker)
-        _count_weapon_attack(attacker)
+        via_nick = bool(payload.get("via_nick"))
+        if not via_nick:
+            consume_action(attacker)
+            _count_weapon_attack(attacker)
         record_combat_event(
             state,
             f"{attacker.name} промахнулся по {defender.name} ({result.attack_total} против КЗ {result.ac}).",
@@ -2204,10 +2327,14 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
             f"\n✂️ Cutting Words ({result.cutting_words_by}): −{result.cutting_words_die} к броску."
             if getattr(result, "cutting_words_die", 0) else ""
         )
-        return _finish_or_extra_attack(
-            peer_id, service, session, attacker,
+        miss_text = (
             f"❌ Промах! {result.attack_roll} + {result.attack_total - result.attack_roll} "
-            f"= {result.attack_total} против КЗ {result.ac}.{graze_note}{cutting_note}",
+            f"= {result.attack_total} против КЗ {result.ac}.{graze_note}{cutting_note}"
+        )
+        if via_nick:
+            return _finish_player_turn(peer_id, service, session, miss_text)
+        return _finish_or_extra_attack(
+            peer_id, service, session, attacker, miss_text,
         )
 
     return _damage_pending_after_hit(
@@ -2291,6 +2418,7 @@ def process_bardic_roll(peer_id: int, user_id: int, total: int) -> str:
         location=getattr(session, "current_location", None),
         bardic_roll_total=int(total),
         count_attack=False,
+        via_nick=bool(payload.get("via_nick")),
     )
     if not result.hit:
         graze_damage = apply_weapon_mastery_graze(attacker, defender, weapon, state)
@@ -2573,8 +2701,10 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         location=getattr(session, "current_location", None),
         include_sneak_attack=bool(payload.get("include_sneak_attack")),
         include_colossus_slayer=bool(payload.get("include_colossus_slayer")),
+        via_nick=bool(payload.get("via_nick")),
     )
-    consume_action(attacker)
+    if not payload.get("via_nick"):
+        consume_action(attacker)
     notes = ""
     if result.sneak_attack_applied:
         notes += " (Sneak Attack)"
@@ -2588,18 +2718,27 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         notes += f" (раскалывание по {result.cleave_target}: {result.cleave_damage})"
     if result.impel_pushed:
         notes += " (толчок великана)"
+    if getattr(result, "mastery_cleave_damage", 0) and result.mastery_cleave_target:
+        notes += f" (Cleave по {result.mastery_cleave_target}: {result.mastery_cleave_damage})"
+    if getattr(result, "reaction_damage", 0) and result.reaction_by:
+        notes += f" (Retaliation от {result.reaction_by}: {result.reaction_damage})"
     record_combat_event(
         state,
         f"{attacker.name} нанёс {defender.name} {result.damage} {_damage_type_ru(result.damage_type)} урона{notes}.",
     )
     _clear_pending(peer_id)
+    hit_text = (
+        f"⚔️ {attacker.name} наносит {defender.name} {result.damage} "
+        f"{_damage_type_ru(result.damage_type)} урона{notes}. Осталось ХП: {defender.character.hp}/{defender.character.max_hp}."
+    )
+    if payload.get("via_nick"):
+        return _finish_player_turn(peer_id, service, session, hit_text)
     return _finish_or_extra_attack(
         peer_id,
         service,
         session,
         attacker,
-        f"⚔️ {attacker.name} наносит {defender.name} {result.damage} "
-        f"{_damage_type_ru(result.damage_type)} урона{notes}. Осталось ХП: {defender.character.hp}/{defender.character.max_hp}.",
+        hit_text,
     )
 
 
@@ -2939,8 +3078,40 @@ def process_contested_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
 
 def shield_reaction(peer_id: int, user_id: int) -> str:
     service, session, state = _combat_state(peer_id)
-    actor = _require_current_player(peer_id, user_id, state)
+    # Timed reaction window (after an enemy miss) lets the *defender* react
+    # out of turn; without a window, Shield keeps the declare-ahead flow.
+    window = get_reaction_window(peer_id, consume_expired=False)
+    using_window = False
+    if window is not None and window["user_id"] == int(user_id):
+        if window.get("expired"):
+            clear_reaction_window(peer_id)
+            raise ValueError(
+                "Окно реакции Shield истекло — враг уже пошёл дальше. "
+                "Shield можно объявить заранее в свой ход: /бой щит."
+            )
+        if (
+            window["campaign_id"] != str(session.campaign.id)
+            or window["combat_id"] != str(state.combat_id)
+        ):
+            clear_reaction_window(peer_id)
+            raise ValueError("Окно реакции относится к другому бою. Начни действие заново.")
+        actor = next(
+            (
+                c for c in state.combatants
+                if c.vk_user_id == int(user_id)
+                and c.name == window["combatant_name"]
+            ),
+            None,
+        )
+        if actor is None:
+            clear_reaction_window(peer_id)
+            raise ValueError("Персонаж окна реакции не найден в бою.")
+        using_window = True
+    else:
+        actor = _require_current_player(peer_id, user_id, state)
     _require_action_capable(actor)
+    if actor.action_budget.reaction_used_this_round:
+        raise ValueError("Реакция уже использована в этом раунде.")
     spellcaster = getattr(actor, "spellcaster", None)
     if spellcaster is None or not any(
         str(name).casefold() == "shield" for name in (spellcaster.spells_known or [])
@@ -2956,16 +3127,32 @@ def shield_reaction(peer_id: int, user_id: int) -> str:
     if slot_level is None:
         raise ValueError("Нет свободной ячейки 1+ уровня для Shield.")
     spellcaster.spell_slots_remaining[slot_level] -= 1
+    actor.action_budget.reaction_used_this_round = True
     apply_condition(
         actor.conditions,
         ActiveCondition(condition_type=ConditionType.SHIELD_REACTION, source="shield"),
     )
+    if using_window:
+        clear_reaction_window(peer_id)
     record_combat_event(state, f"{actor.name} держит реакцию Shield.")
     _persist(service, session, peer_id)
     return (
         f"🛡️ {actor.name} держит реакцию Shield (+5 к КЗ до следующей атаки по нему; "
         f"потрачена ячейка {slot_level} уровня). Ход продолжается — заверши его /бой пропустить."
     )
+
+
+def skip_reaction(peer_id: int, user_id: int) -> str:
+    """Decline the open timed reaction window (button «Без реакции»)."""
+    window = get_reaction_window(peer_id, consume_expired=False)
+    if window is None:
+        raise ValueError("Нет активного окна реакции.")
+    if window["user_id"] != int(user_id):
+        raise ValueError("Окно реакции принадлежит другому игроку.")
+    clear_reaction_window(peer_id)
+    if window.get("expired"):
+        return "Окно реакции уже истекло."
+    return f"{window['combatant_name']} пропускает реакцию Shield."
 
 
 def counterspell_reaction(peer_id: int, user_id: int) -> str:
@@ -3126,6 +3313,114 @@ def fast_hands_turn(peer_id: int, user_id: int) -> str:
     return (
         f"👐 {actor.name} проворно освобождается от захвата (Fast Hands, "
         "бонусное действие).\nБрось один d20 и отправь результат: /бросок атака 15"
+    )
+
+
+def intimidating_presence_turn(peer_id: int, user_id: int, target_name: str) -> str:
+    """Action: Intimidating Presence (Berserker 14). Ends the turn."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    target = _find_combatant(state, target_name)
+    if target is None or target.side == actor.side:
+        raise ValueError(f"Враг «{target_name}» не найден в бою.")
+    frightened = use_intimidating_presence(actor, target)
+    record_combat_event(state, f"{actor.name} демонстрирует присутствие против {target.name}.")
+    message = (
+        f"😨 {actor.name} вселяет ужас в {target.name}: цель испугана!"
+        if frightened else
+        f"😤 {actor.name} пытается запугать {target.name}, но без эффекта."
+    )
+    return _finish_player_turn(peer_id, service, session, message)
+
+
+def wholeness_of_body_turn(peer_id: int, user_id: int) -> str:
+    """Bonus action: Wholeness of Body (Open Hand Monk 6). Turn continues."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    healed = use_wholeness_of_body(actor)
+    record_combat_event(state, f"{actor.name} восстанавливает силы (Wholeness of Body).")
+    _persist(service, session, peer_id)
+    return (
+        f"🧘 {actor.name} восстанавливает {healed} ХП (Wholeness of Body). "
+        "Ход продолжается."
+    )
+
+
+def experimental_elixir_turn(peer_id: int, user_id: int, target_name: str | None) -> str:
+    """Bonus action: Experimental Elixir (Alchemist). Turn continues."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if target_name:
+        target = _find_combatant(state, target_name)
+        if target is None or target.side != actor.side:
+            raise ValueError(f"Союзник «{target_name}» не найден в бою.")
+    else:
+        target = actor
+    kind = use_experimental_elixir(actor, target)
+    labels = {
+        "healing": "лечебный эликсир",
+        "temporary_hp": "эликсир временных ХП",
+        "swiftness": "эликсир быстроты (+10 футов)",
+    }
+    record_combat_event(state, f"{actor.name} создаёт {labels.get(kind, kind)} для {target.name}.")
+    _persist(service, session, peer_id)
+    return f"🧪 {actor.name}: {labels.get(kind, kind)} для {target.name}. Ход продолжается."
+
+
+def prepare_nick_attack(peer_id: int, user_id: int, target_name: str) -> str:
+    """Nick mastery: bonus-action attack with a light weapon (no ability
+    modifier added to damage by the engine)."""
+    _, session, state = _combat_state(peer_id)
+    attacker = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(attacker)
+    pending = _get_pending(peer_id)
+    if pending is not None and not _pending_matches(peer_id, pending, session, state):
+        pending = None
+    if pending is not None and pending[0] == int(user_id):
+        raise ValueError("Сначала заверши ожидаемый бросок: /бросок атака или /бросок урон.")
+    if attacker.action_budget.bonus_action_used:
+        raise ValueError("Бонусное действие уже потрачено в этом ходу.")
+    weapon = attacker.inventory.equipped.get(EquipmentSlot.MAIN_HAND)
+    if not isinstance(weapon, Weapon):
+        raise ValueError("Подходящее оружие не экипировано.")
+    if getattr(weapon, "mastery", None) != "Nick" or WeaponProperty.LIGHT not in weapon.properties:
+        raise ValueError(
+            "Nick работает только с лёгким оружием со свойством Nick "
+            "(кинжал, короткий меч…): экипируй его в основную руку."
+        )
+    target = next(
+        (
+            item for item in state.combatants
+            if item.name.casefold() == target_name.casefold()
+            and item.side == CombatSide.ENEMY and item.is_alive
+        ),
+        None,
+    )
+    if target is None:
+        raise ValueError(f"Живой противник «{target_name}» не найден в этом бою.")
+    consume_bonus_action(attacker)
+    _set_pending(
+        peer_id, user_id, "attack",
+        {
+            "attacker": attacker.name,
+            "target": target.name,
+            "weapon": weapon.name,
+            "needs_two_rolls": attack_requires_two_d20(
+                attacker, target, weapon=weapon,
+                location=getattr(session, "current_location", None),
+            ),
+            "via_nick": True,
+        },
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
+    )
+    return (
+        f"{attacker.name} атакует {target.name} оружием {weapon.name} "
+        "(Nick, бонусное действие; модификатор характеристики к урону не добавится).\n"
+        "Брось один d20 и отправь результат: /бросок атака 15"
     )
 
 
@@ -3290,6 +3585,7 @@ def end_combat(peer_id: int, forced: bool = False) -> str:
     summary = finalize_combat(session, state.end_reason)
     _journal_combat_loot(peer_id, summary)
     _clear_pending(peer_id)
+    clear_reaction_window(peer_id)
     _persist(service, session, peer_id)
     return (
         "🏁 Бой завершён.\n"
@@ -3453,6 +3749,9 @@ def _finish_player_turn(peer_id: int, service, session, message: str) -> str:
         c.condition_type == ConditionType.COUNTERSPELL_READY for c in current.conditions
     ):
         remove_condition(current.conditions, ConditionType.COUNTERSPELL_READY)
+    reaction_note = _open_reaction_from_state(peer_id, session, state)
+    if reaction_note:
+        npc_messages.append(reaction_note)
     _persist(service, session, peer_id)
     if current.side == CombatSide.PLAYER:
         turn_text = (

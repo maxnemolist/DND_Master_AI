@@ -65,6 +65,12 @@ class ConditionType(StrEnum):
     FROSTBITTEN = "Frostbitten"
     ENFEEBLED = "Enfeebled"
     SAPPED = "Sapped"
+    BLESSED = "Blessed"
+    BANED = "Baned"
+    MOCKED = "Mocked"
+    SHIELDED = "Shielded"
+    SLOWED = "Slowed"
+    SPEED_BOOSTED = "Speed Boosted"
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +116,7 @@ CONDITIONS_IMPOSING_ATTACK_DISADVANTAGE: frozenset[ConditionType] = frozenset({
     ConditionType.PRONE,
     ConditionType.RESTRAINED,
     ConditionType.FROSTBITTEN,
+    ConditionType.MOCKED,
 })
 
 CONDITIONS_PREVENTING_MOVEMENT: frozenset[ConditionType] = frozenset({
@@ -255,6 +262,16 @@ def has_disadvantage_on_ability_checks(conditions: list[ActiveCondition]) -> boo
 def has_disadvantage_on_saving_throws(conditions: list[ActiveCondition]) -> bool:
     """Exhaustion level 3+: disadvantage on saving throws."""
     return exhaustion_level(conditions) >= 3
+
+
+def speed_adjustment(conditions: list[ActiveCondition]) -> int:
+    """Flat speed adjustment from Slow mastery (−10) and Longstrider (+10)."""
+    delta = 0
+    if has_condition(conditions, ConditionType.SLOWED):
+        delta -= 10
+    if has_condition(conditions, ConditionType.SPEED_BOOSTED):
+        delta += 10
+    return delta
 
 
 def exhaustion_speed_multiplier(conditions: list[ActiveCondition]) -> float:

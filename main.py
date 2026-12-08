@@ -864,6 +864,7 @@ MENU_BUTTONS = (
     ("🧭 Осмотреться", "/мастер осмотрись"),
     ("❔ Помощь", "/помощь"),
     ("🗑 Удалить персонажа", "/персонаж удалить"),
+    ("🗺️ Карта", "/мастер карта"),
 )
 
 
@@ -960,6 +961,26 @@ def make_navigation_keyboard(kind=None, context=None, peer_id=None):
             )
         ])
 
+    # Timed reaction window: contextual Shield / skip buttons while open.
+    if peer_id is not None:
+        try:
+            window = vk_combat.get_reaction_window(peer_id)
+        except Exception:
+            window = None
+        if window is not None:
+            buttons.append([
+                _text_button(
+                    "🛡️ Shield",
+                    {"action": "menu", "command": "/бой щит"},
+                    "positive",
+                ),
+                _text_button(
+                    "⏭️ Без реакции",
+                    {"action": "menu", "command": "/бой пропуск-реакции"},
+                    "negative",
+                ),
+            ])
+
     # one_time=False keeps the same menu visible after a button press.
     return {"one_time": False, "buttons": buttons}
 
@@ -1001,7 +1022,7 @@ def digital_roll_kind_from_message(message):
 _MENU_COMMAND_BY_LABEL = {label: command for label, command in MENU_BUTTONS}
 _MENU_ALLOWED_COMMANDS = {
     command for _, command in MENU_BUTTONS
-} | {"/бой защита", "/бой пропустить", "/бой заклинания"}
+} | {"/бой защита", "/бой пропустить", "/бой заклинания", "/бой щит", "/бой пропуск-реакции"}
 
 
 def menu_command_from_message(message, peer_id=None):
@@ -1071,6 +1092,101 @@ def send_message(peer_id, message, keyboard=None):
         if index == len(chunks) - 1:
             params["keyboard"] = json.dumps(active_keyboard, ensure_ascii=False)
         vk_api("messages.send", **params)
+
+def send_photo(peer_id, image_bytes, caption=""):
+    """Upload a PNG to the chat as a photo attachment and send it."""
+    upload_server = vk_api("photos.getMessagesUploadServer", peer_id=peer_id)
+    upload_url = upload_server["upload_url"]
+    uploaded = requests.post(
+        upload_url,
+        files={"photo": ("image.png", image_bytes, "image/png")},
+        timeout=30,
+    )
+    uploaded.raise_for_status()
+    parsed = uploaded.json()
+    saved = vk_api(
+        "photos.saveMessagesPhoto",
+        photo=parsed["photo"],
+        server=parsed["server"],
+        hash=parsed["hash"],
+        peer_id=peer_id,
+    )
+    item = saved[0]
+    params = {
+        "peer_id": peer_id,
+        "random_id": random.randint(1, 2**31 - 1),
+        "attachment": f"photo{item['owner_id']}_{item['id']}",
+    }
+    if caption:
+        params["message"] = caption[:4000]
+    vk_api("messages.send", **params)
+
+
+def _send_campaign_map(peer_id, caption=None):
+    """Render and send the campaign world map photo (best-effort)."""
+    from app.map_image import render_campaign_map
+    from app.realm_service import get_service
+
+    service = get_service()
+    session = service._load_or_create_session(peer_id)
+    locations = list(getattr(session, "locations", {}) or {}.values()) \
+        if isinstance(getattr(session, "locations", None), dict) else []
+    if not locations:
+        try:
+            from db.repositories.location_repo import LocationRepository
+
+            with service.db_factory() as db:
+                locations = LocationRepository(db).list_by_campaign(
+                    str(session.campaign.id)
+                )
+        except Exception:
+            locations = []
+    current_name = (
+        session.current_location.name if session.current_location is not None else None
+    )
+    image = render_campaign_map(locations, current_name)
+    send_photo(peer_id, image, caption or "")
+    return current_name
+
+
+def handle_map_command(peer_id):
+    try:
+        current = _send_campaign_map(peer_id)
+        if current is None:
+            send_message(peer_id, "Карта пока пуста: сначала начни приключение (/мастер осмотрись).")
+    except ValueError as error:
+        send_message(peer_id, str(error))
+    except Exception as error:
+        print(f"Ошибка отправки карты: {error}")
+        send_message(peer_id, "Не удалось построить карту кампании.")
+
+
+def handle_illustration_command(peer_id):
+    """Send a generated illustration of the current scene as a VK photo."""
+    try:
+        from app.illustrations import generate_illustration, render_local_png
+        from app.realm_service import get_service
+
+        service = get_service()
+        session = service._load_or_create_session(peer_id)
+        location = session.current_location
+        if location is None:
+            send_message(peer_id, "Сначала начни приключение: /мастер осмотрись.")
+            return
+        subject = f"{location.name}. {location.description}"
+        result = generate_illustration(subject, kind="scene")
+        path = str(result.get("path") or "")
+        if path.endswith(".png"):
+            with open(path, "rb") as handle:
+                image = handle.read()
+        else:
+            image = render_local_png(subject)
+        provider_note = "сгенерировано" if result.get("provider") == "ai" else "локальная стилизация"
+        send_photo(peer_id, image, f"🎨 {location.name} ({provider_note})")
+    except Exception as error:
+        print(f"Ошибка иллюстрации: {error}")
+        send_message(peer_id, "Не удалось создать иллюстрацию сцены.")
+
 
 def save_history(peer_id, role, content):
     from app.campaign_memory import save_message
@@ -1400,6 +1516,11 @@ def handle_help_command(user_id, peer_id, text):
         "/бой священное-оружие — паладин Клятвы преданности: Sacred Weapon, +ХАР к атакам (бонусное действие)",
         "/бой восстановление ЯЧЕЙКА — друид Круга земли: Natural Recovery после короткого отдыха (ячейка 1-5)",
         "/бой проворство — вор: Fast Hands, вырваться из захвата бонусным действием",
+        "/бой щит — в окне реакции после промаха врага можно применить Shield по кнопке в течение 60 секунд",
+        "/бой вторая-атака ИМЯ — Nick: бонусная атака лёгким оружием без модификатора к урону",
+        "/бой присутствие ИМЯ — берсеркер: Intimidating Presence (действие, спасбросок МДР)",
+        "/бой тело — монах Открытой ладони: Wholeness of Body, лечение бонусным действием",
+        "/бой эликсир [ИМЯ] — алхимик: Experimental Elixir бонусным действием (тип — броском d6)",
         "/бой пропустить — завершить свой ход",
         "/бой завершить — попросить бота завершить бой досрочно",
         "",
@@ -2124,6 +2245,45 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"проворство", "fast_hands"}:
         try:
             send_message(peer_id, vk_combat.fast_hands_turn(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"пропуск-реакции", "skip_reaction"}:
+        try:
+            send_message(peer_id, vk_combat.skip_reaction(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"присутствие", "intimidating_presence"}:
+        if not argument:
+            send_message(peer_id, "Формат: /бой присутствие ИМЯ_ВРАГА.")
+            return
+        try:
+            send_message(peer_id, vk_combat.intimidating_presence_turn(peer_id, user_id, argument))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"тело", "wholeness"}:
+        try:
+            send_message(peer_id, vk_combat.wholeness_of_body_turn(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"эликсир", "elixir"}:
+        try:
+            send_message(
+                peer_id,
+                vk_combat.experimental_elixir_turn(peer_id, user_id, argument or None),
+            )
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"вторая-атака", "nick"}:
+        if not argument:
+            send_message(peer_id, "Формат: /бой вторая-атака ИМЯ_ПРОТИВНИКА (Nick: лёгкое оружие, бонусное действие).")
+            return
+        try:
+            send_message(peer_id, vk_combat.prepare_nick_attack(peer_id, user_id, argument))
         except Exception as error:
             send_message(peer_id, str(error))
         return
@@ -3496,6 +3656,14 @@ def main():
                         send_message(peer_id, "Очередь ходов пуста.")
                     continue
 
+                if player_message.casefold() in {"карта", "map"}:
+                    handle_map_command(peer_id)
+                    continue
+
+                if player_message.casefold() in {"иллюстрация", "illustration"}:
+                    handle_illustration_command(peer_id)
+                    continue
+
                 if player_message.casefold() in {"откат", "undo", "назад"}:
                     from app.realm_service import get_service
 
@@ -3626,6 +3794,15 @@ def main():
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer, keyboard=keyboard)
                     turn_queue.complete_turn(turn_id)
+                    # New location reached: attach the world map photo.
+                    try:
+                        from app.realm_service import get_service as _svc
+
+                        changed_to = _svc().pop_location_change(peer_id)
+                        if changed_to:
+                            _send_campaign_map(peer_id, f"🗺️ {changed_to}")
+                    except Exception as map_error:
+                        print(f"Не удалось отправить карту после перемещения: {map_error}")
                 except Exception as error:
                     print(f"Ошибка AI API: {error}")
                     queued = []

@@ -613,8 +613,8 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
             effects=[MechanicalEffect(effect_type="mindless_rage", value=1)],
             level_requirement=6,
         ),
-        _subclass_feature("Retaliation", "Barbarian", 10, "subclass_flavor"),
-        _subclass_feature("Intimidating Presence", "Barbarian", 14, "subclass_flavor"),
+        _subclass_feature("Retaliation", "Barbarian", 10, "retaliation"),
+        _subclass_feature("Intimidating Presence", "Barbarian", 14, "intimidating_presence"),
     ],
     # Bigby's Path of the Giant: registered as flavor features (no dedicated
     # mechanics yet, like the other non-PHB flavor subclasses).
@@ -645,7 +645,7 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
             effects=[MechanicalEffect(effect_type="natural_recovery", value=1)],
             level_requirement=3,
         ),
-        _subclass_feature("Nature's Ward", "Druid", 10, "subclass_flavor"),
+        _subclass_feature("Nature's Ward", "Druid", 10, "nature_ward"),
     ],
     (CharacterClass.MONK, "open_hand"): [
         Feature(
@@ -656,7 +656,7 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
             effects=[MechanicalEffect(effect_type="open_hand_technique", value=1)],
             level_requirement=3,
         ),
-        _subclass_feature("Wholeness of Body", "Monk", 6, "subclass_flavor"),
+        _subclass_feature("Wholeness of Body", "Monk", 6, "wholeness_of_body"),
     ],
     (CharacterClass.PALADIN, "devotion"): [
         Feature(
@@ -667,7 +667,7 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
             effects=[MechanicalEffect(effect_type="sacred_weapon", value=1)],
             level_requirement=3,
         ),
-        _subclass_feature("Aura of Devotion", "Paladin", 7, "subclass_flavor"),
+        _subclass_feature("Aura of Devotion", "Paladin", 7, "aura_of_devotion"),
         _subclass_feature("Holy Nimbus", "Paladin", 20, "subclass_flavor"),
     ],
     (CharacterClass.ROGUE, "thief"): [
@@ -726,7 +726,7 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
             effects=[MechanicalEffect(effect_type="alchemical_savant", value=1)],
             level_requirement=3,
         ),
-        _subclass_feature("Experimental Elixir", "Artificer", 3, "subclass_flavor"),
+        _subclass_feature("Experimental Elixir", "Artificer", 3, "experimental_elixir"),
     ],
 }
 

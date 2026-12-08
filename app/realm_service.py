@@ -678,6 +678,11 @@ class RealmVKService:
             self._sessions.pop(int(peer_id), None)
             vk_combat.clear_pending_for_peer(int(peer_id))
 
+    def pop_location_change(self, peer_id: int) -> str | None:
+        """Return (and clear) the peer's latest location change, if any."""
+        changes = getattr(self, "_location_changes", None) or {}
+        return changes.pop(int(peer_id), None)
+
     def create_manual_snapshot(self, peer_id: int, user_id: int, label: str = "") -> str:
         """`/мастер снимок`: checkpoint the current campaign state."""
         from app import snapshots
@@ -1239,6 +1244,15 @@ class RealmVKService:
                 ):
                     from bot.scene_hydration import hydrate_scene
                     hydrate_scene(session, db_factory=self.db_factory)
+                if (
+                    session.current_location is not None
+                    and previous_location_name
+                    and session.current_location.name != previous_location_name
+                ):
+                    changes = getattr(self, "_location_changes", None)
+                    if changes is None:
+                        changes = self._location_changes = {}
+                    changes[int(peer_id)] = session.current_location.name
                 # Journal what the NPC actually revealed (rumors/quests)
                 # into the VK fact journal; without this, dialogue hooks
                 # exist only as chat text and /факт журнал stays empty.
@@ -1257,6 +1271,21 @@ class RealmVKService:
                         "NPC dialogue journalling failed peer=%s", peer_id,
                         exc_info=True,
                     )
+                # Background world tick: disposition inference from the
+                # shown reply, NPC goal rolls, faction clock progress.
+                try:
+                    from app.world_ticks import tick_world
+
+                    tick_world(
+                        session=session,
+                        peer_id=int(peer_id),
+                        user_id=int(user_id),
+                        npc_name=result.npc_name,
+                        dialogue=str(getattr(result, "npc_dialogue", "") or ""),
+                        db_factory=self.db_factory,
+                    )
+                except Exception:
+                    logger.warning("Background world tick failed peer=%s", peer_id, exc_info=True)
                 action_type = getattr(result.interpreted_action.action_type, "value", str(result.interpreted_action.action_type))
                 asks_about_scene = bool(re.search(
                     r"вижу|видно|вокруг|обстанов|где я|что передо мной|что рядом|осмотр|look|surroundings|around me",

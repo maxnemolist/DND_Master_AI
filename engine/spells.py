@@ -669,6 +669,35 @@ SPELL_CATALOG: dict[str, Spell] = {
         requires_attack_roll=True, higher_level_dice="1d8",
         description="Lightning through touch (melee spell attack).",
     ),
+    "Sacred Flame": Spell(
+        name="Sacred Flame", level=0, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S"], damage_dice="1d8", damage_type=DamageType.RADIANT,
+        saving_throw=Ability.DEX, higher_level_dice="1d8",
+        description="Radiant flame (Dexterity save).",
+    ),
+    "Vicious Mockery": Spell(
+        name="Vicious Mockery", level=0, school=SpellSchool.ENCHANTMENT,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V"], damage_dice="1d4", damage_type=DamageType.PSYCHIC,
+        saving_throw=Ability.WIS, higher_level_dice="1d4",
+        condition_applied="Mocked", duration_rounds=1,
+        description="Mocking words (Wisdom save); on a failed save the target's next attack roll has disadvantage until the end of its next turn.",
+    ),
+    "Thunderclap": Spell(
+        name="Thunderclap", level=0, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.SELF,
+        components=["V"], damage_dice="1d6", damage_type=DamageType.THUNDER,
+        saving_throw=Ability.CON, higher_level_dice="1d6", area_radius_ft=5,
+        description="Thunderous noise around you (Constitution save). Area effect.",
+    ),
+    "Ray of Frost": Spell(
+        name="Ray of Frost", level=0, school=SpellSchool.EVOCATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S"], damage_dice="1d8", damage_type=DamageType.COLD,
+        requires_attack_roll=True, higher_level_dice="1d8",
+        description="Freezing ray (melee/ranged spell attack). The target's speed reduction rider is not modeled.",
+    ),
     # --- Level 1 (added) ---
     "Ray of Sickness": Spell(
         name="Ray of Sickness", level=1, school=SpellSchool.NECROMANCY,
@@ -698,6 +727,47 @@ SPELL_CATALOG: dict[str, Spell] = {
         components=["V", "S"], damage_dice="4d6", damage_type=DamageType.RADIANT,
         requires_attack_roll=True, condition_applied="Helped", higher_level_dice="1d6",
         description="Radiant bolt (spell attack); next attack against the target has advantage.",
+    ),
+    "Bless": Spell(
+        name="Bless", level=1, school=SpellSchool.ENCHANTMENT,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
+        components=["V", "S", "M"], material_component="sprinkling of holy water",
+        condition_applied="Blessed", concentration=True, duration_rounds=10,
+        description="Blessed target adds 1d4 to attack rolls and saving throws (concentration, 1 minute).",
+    ),
+    "Bane": Spell(
+        name="Bane", level=1, school=SpellSchool.ENCHANTMENT,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_30,
+        components=["V", "S", "M"], material_component="a drop of bitter liquid",
+        saving_throw=Ability.CHA, condition_applied="Baned",
+        concentration=True, duration_rounds=10,
+        description="Baned target subtracts 1d4 from attack rolls and saving throws (Charisma save, concentration, 1 minute).",
+    ),
+    "Shield of Faith": Spell(
+        name="Shield of Faith", level=1, school=SpellSchool.ABJURATION,
+        casting_time=CastingTime.BONUS_ACTION, spell_range=SpellRange.FEET_60,
+        components=["V", "S", "M"], material_component="small parchment with sacred text",
+        condition_applied="Shielded", concentration=True, duration_rounds=10,
+        description="A shield of light grants +2 to Armor Class (concentration, 1 minute).",
+    ),
+    "Longstrider": Spell(
+        name="Longstrider", level=1, school=SpellSchool.TRANSMUTATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.TOUCH,
+        components=["V", "S", "M"], material_component="pinch of dirt",
+        condition_applied="Speed Boosted", duration_rounds=60,
+        description="Target's speed increases by 10 feet (1 hour).",
+    ),
+    "Armor of Agathys": Spell(
+        name="Armor of Agathys", level=2, school=SpellSchool.ABJURATION,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.SELF,
+        components=["V", "S", "M"], material_component="piece of frostfire-warped metal",
+        description="Frostfire armor grants 5 temporary HP per slot level (retaliation damage on being hit is not modeled).",
+    ),
+    "False Life": Spell(
+        name="False Life", level=2, school=SpellSchool.NECROMANCY,
+        casting_time=CastingTime.ACTION, spell_range=SpellRange.SELF,
+        components=["V", "S", "M"], material_component="small amount of alcohol or strong spirits",
+        description="Bolstered illusion grants 1d4+4 temporary HP (per slot level).",
     ),
     # --- Level 2 (added) ---
     "Blindness/Deafness": Spell(

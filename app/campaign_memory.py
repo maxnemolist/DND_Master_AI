@@ -191,6 +191,7 @@ def search_campaign_memory(
         return []
     match_expr = " OR ".join(f'"{token}"' for token in tokens)
     path = db_path or _db_path()
+    wanted = max(1, int(limit))
     try:
         with sqlite3.connect(path) as db:
             _ensure_campaign_tables(db)
@@ -202,13 +203,27 @@ def search_campaign_memory(
                 ORDER BY rank
                 LIMIT ?
                 """,
-                (match_expr, str(campaign_id), max(1, int(limit))),
+                (match_expr, str(campaign_id), wanted * 4),
             ).fetchall()
     except sqlite3.Error:
         return []
+    # Importance prioritisation: verified facts outrank raw chat, and
+    # quest/task facts outrank other facts (stable within each group, so
+    # FTS relevance order is preserved otherwise).
+    facts = [row for row in rows if str(row[1]) == "fact"]
+    messages = [row for row in rows if str(row[1]) != "fact"]
+    quest_facts = [
+        row for row in facts
+        if "квест" in str(row[0]).casefold() or "задан" in str(row[0]).casefold()
+    ]
+    other_facts = [
+        row for row in facts
+        if "квест" not in str(row[0]).casefold() and "задан" not in str(row[0]).casefold()
+    ]
+    ordered = quest_facts + other_facts + messages
     return [
         {"text": str(text)[:300], "source": str(source), "source_id": int(source_id)}
-        for text, source, source_id in rows
+        for text, source, source_id in ordered[:wanted]
     ]
 
 
