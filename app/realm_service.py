@@ -295,6 +295,91 @@ def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
     return written
 
 
+def _meeting_npc_from_text(session, player_message: str):
+    """NPC explicitly met/invited in the player's line, or None.
+
+    «Мы встретились с Эддой у стены», «иду на встречу с капитаном»,
+    «приглашаю Эдду на свидание» — the player is staging a meeting,
+    often at a different location than the NPC's registered one.
+    Matching is by first-name stem over the whole campaign registry.
+    """
+    text = str(player_message or "")
+    if not text.strip() or session is None:
+        return None
+    from ai.interpreter import (
+        _INVITE_NAME_RE,
+        _MEETING_NAME_RE,
+        _meeting_stems_match,
+        _ru_word_stem,
+    )
+
+    npcs = list(getattr(session, "npcs", {}).values()) if isinstance(
+        getattr(session, "npcs", None), dict
+    ) else list(getattr(session, "npcs", {}) or [])
+    alive = [npc for npc in npcs if getattr(npc, "is_alive", True)]
+    lowered = text.casefold().replace("ё", "е")
+    match = _MEETING_NAME_RE.search(lowered) or _INVITE_NAME_RE.search(lowered)
+    if match:
+        captured = match.group(1).strip()
+        captured_stems = {
+            _ru_word_stem(w) for w in captured.split() if len(w.strip()) > 1
+        }
+        for npc in alive:
+            name_stems = {
+                _ru_word_stem(w)
+                for w in str(getattr(npc, "name", "")).split()
+                if len(w.strip()) > 1
+            }
+            if _meeting_stems_match(captured_stems, name_stems):
+                return npc
+        return None
+    if re.search(r"\bна\s+встреч\w*\b", lowered):
+        # «Эдда, я пришёл на встречу» — name precedes the meeting verb.
+        text_stems = {
+            _ru_word_stem(w)
+            for w in re.findall(r"[a-zа-яё]+", lowered)
+            if len(w.strip()) > 1
+        }
+        for npc in alive:
+            name_stems = {
+                _ru_word_stem(w)
+                for w in str(getattr(npc, "name", "")).split()
+                if len(w.strip()) > 1
+            }
+            if _meeting_stems_match(text_stems, name_stems):
+                return npc
+        return None
+    if re.search(r"\bдавай\s+встретимся\b", lowered):
+        current = getattr(session, "current_location", None)
+        current_name = getattr(current, "name", None)
+        present = {
+            str(name).casefold()
+            for name in (getattr(current, "npcs_present", None) or [])
+        }
+        candidates = [
+            npc for npc in alive
+            if getattr(npc, "dialogue_history", None)
+            and (
+                getattr(npc, "location_name", None) == current_name
+                or str(getattr(npc, "name", "")).casefold() in present
+            )
+        ]
+        if len(candidates) == 1:
+            return candidates[0]
+    return None
+
+
+def _stage_meeting_npc(session, npc) -> None:
+    """Place the met NPC in the current scene (she came to the meeting)."""
+    location = getattr(session, "current_location", None)
+    if location is None or npc is None:
+        return
+    npc.location_name = location.name
+    present = list(getattr(location, "npcs_present", []) or [])
+    if npc.name not in present:
+        location.npcs_present = [*present, npc.name]
+
+
 _WALK_TO_TALK_RE = re.compile(
     r"\b(?:иду|подхожу|подойду|направляюсь)\b[^.]{0,60}\b(?:"
     r"поговорить|спросить|сказать|узнать|расспросить|побеседовать|обратиться)\b",
@@ -1416,14 +1501,33 @@ class RealmVKService:
             if _orientation and session.current_location is not None:
                 return self._describe_current_scene(session.current_location)
 
-            # Pure movement declarations resolve through the whole graph
-            # ("я иду к замку" from Травница routes via Воронец) without
-            # spending an interpreter call that may still come back empty.
-            move_answer = self._try_deterministic_move(
-                session, actor_name, player_message,
-            )
-            if move_answer is not None:
-                return move_answer
+            # Explicit meetings («мы встретились с Эддой у стены и пошли
+            # к причалу») are dialogue turns anchored at a place: move
+            # first if a destination is implied, stage the NPC into the
+            # scene, then let the pipeline run the conversation (with a
+            # possible romance check) instead of returning a bare move
+            # text that drops Edda from her own rendezvous.
+            meeting_npc = _meeting_npc_from_text(session, player_message)
+            if meeting_npc is not None:
+                try:
+                    self._try_deterministic_move(
+                        session, actor_name, player_message,
+                    )
+                except Exception:
+                    logger.debug("Meeting move attempt failed", exc_info=True)
+                _stage_meeting_npc(session, meeting_npc)
+                player_message = (
+                    f"Спрашиваю {meeting_npc.name} напрямую: {player_message}"
+                )
+            else:
+                # Pure movement declarations resolve through the whole graph
+                # ("я иду к замку" from Травница routes via Воронец) without
+                # spending an interpreter call that may still come back empty.
+                move_answer = self._try_deterministic_move(
+                    session, actor_name, player_message,
+                )
+                if move_answer is not None:
+                    return move_answer
 
             pickup_answer = _handle_vk_scene_pickup(
                 session,

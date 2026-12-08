@@ -103,6 +103,24 @@ class Interpreter:
         # and skipping the LLM avoids the empty-reasoning failures that
         # used to turn simple "я иду к старосте" moves into generic
         # "I did not understand" fallbacks.
+        # Explicit meetings/invitations naming a visible NPC are TALK
+        # turns even when the sentence also mentions walking somewhere
+        # («мы встретились с Эддой и пошли на обход») — classifying
+        # them MOVE dropped the dialogue entirely in playtests.
+        meeting_target = _recover_meeting_talk(player_text, scene_context)
+        if meeting_target is not None:
+            logger.info(
+                "INTERPRET deterministic meeting talk %r → %r (no model call)",
+                player_text[:100], meeting_target,
+            )
+            return InterpretedAction(
+                action_type=ActionType.TALK,
+                actor_name=actor_name,
+                target_name=meeting_target,
+                raw_input=player_text,
+                confidence=0.9,
+            )
+
         recovered_move = _recover_declared_russian_move(player_text, scene_context)
         if recovered_move is not None:
             logger.info(
@@ -452,6 +470,84 @@ _RU_MOVE_PHRASE_RE = re.compile(
     r"\s*(?:обратно\s+)?(?:к|в|на|во|ко)?\s*(.+)$",
     re.IGNORECASE,
 )
+
+
+_MEETING_NAME_RE = re.compile(
+    r"\b(?:мы\s+)?(?:встретил\w*|встречаем\w*|встретимся|встретим\w*|"
+    r"иду\s+на\s+встречу|иду\s+встречать|давай\s+встретимся|"
+    r"приш\w+\s+на\s+встречу|на\s+встрече)\s+с\s+"
+    r"([а-яёa-z][а-яёa-z\- ]{0,30}?)(?=\s+(?:у|на|в|и|потом|чтобы|после)\b|[.!?,;]|$)",
+    re.IGNORECASE,
+)
+_INVITE_NAME_RE = re.compile(
+    r"\bприглашаю\s+([а-яёa-z][а-яёa-z\- ]{0,30}?)\s+"
+    r"(?:на\s+свидание|на\s+прогулку|на\s+обход|купаться|искупаться|"
+    r"танцевать|поужинать|прогуляться)",
+    re.IGNORECASE,
+)
+
+
+def _recover_meeting_talk(
+    player_text: str, scene_context: SceneContext,
+) -> str | None:
+    """Canonical visible NPC for an explicit meeting/invitation line.
+
+    «Мы встретились с Эддой у стены», «иду на встречу с капитаном»,
+    «приглашаю Эдду на свидание» are TALK turns, not movement: without
+    this the interpreter often classified them MOVE (losing the
+    dialogue) or low-confidence IMPROVISE («не понял намерение»).
+    """
+    text = (player_text or "").strip()
+    visible = list(getattr(scene_context, "visible_npcs", []) or [])
+    if not text or not visible:
+        return None
+    lowered = text.casefold().replace("ё", "е")
+    captured: str | None = None
+    match = _MEETING_NAME_RE.search(lowered) or _INVITE_NAME_RE.search(lowered)
+    if match:
+        captured = match.group(1).strip()
+    elif re.search(r"\bдавай\s+встретимся\b", lowered) and len(visible) == 1:
+        return visible[0]
+    elif re.search(r"\bна\s+встреч\w*\b", lowered):
+        # «Эдда, я пришёл на встречу» — the name precedes the meeting verb.
+        text_words = re.findall(r"[a-zа-яё]+", lowered)
+        for npc_name in visible:
+            name_stems = {
+                _ru_word_stem(w) for w in npc_name.split() if len(w.strip()) > 1
+            }
+            text_stems = {_ru_word_stem(w) for w in text_words if len(w.strip()) > 1}
+            if _meeting_stems_match(text_stems, name_stems):
+                return npc_name
+        return None
+    if not captured:
+        return None
+    captured_stems = {
+        _ru_word_stem(w) for w in captured.split() if len(w.strip()) > 1
+    }
+    for npc_name in visible:
+        name_stems = {
+            _ru_word_stem(w) for w in npc_name.split() if len(w.strip()) > 1
+        }
+        if _meeting_stems_match(captured_stems, name_stems):
+            return npc_name
+        folded = npc_name.casefold().replace("ё", "е")
+        if folded in captured or captured in folded:
+            return npc_name
+    return None
+
+
+def _meeting_stems_match(captured_stems: set[str], name_stems: set[str]) -> bool:
+    """Stem equality or a ≥3-char prefix (Эддой/Эдда → эддо/эдд)."""
+    for captured_stem in captured_stems:
+        for name_stem in name_stems:
+            if captured_stem == name_stem:
+                return True
+            if len(captured_stem) >= 3 and len(name_stem) >= 3 and (
+                captured_stem.startswith(name_stem)
+                or name_stem.startswith(captured_stem)
+            ):
+                return True
+    return False
 
 
 def _is_recall_question(player_text: str) -> bool:

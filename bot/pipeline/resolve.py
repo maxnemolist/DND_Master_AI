@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -59,6 +60,20 @@ TRIVIAL_RESOLVE_HP_THRESHOLD = 10
 
 TRIVIAL_RESOLVE_AC_THRESHOLD = 12
 """NPCs with ``ac`` above this value are *not* trivially defeatable."""
+
+# Romantic/flirtatious overtures in TALK turns roll Persuasion before
+# the NPC agent answers: without a mechanical gate the agent either
+# deflects every advance with the same excuse or accepts with no
+# stakes. «Встретимся сегодня»/«ты свободна сегодня ночью» count as
+# romantic proposals in context (a bare declared meeting does not).
+_ROMANCE_RE = re.compile(
+    r"\b(?:соблазн\w*|флирт\w*|романт\w*|поцелу\w*|очаров\w*|кокетни\w*|"
+    r"заигрыва\w*|свидани\w*|уединимся|уединиться|искупаемся|купаться\s+вместе|"
+    r"потанцуем|обними\s+меня|свободна\s+сегодня|свободен\s+сегодня|"
+    r"встретимся\s+сегодня|приглашаю[^.!?]{0,60}(?:свидание|прогулку|обход|"
+    r"купа|танц|ужин|вечер)|flirt\w*|s[eé]duire|drague\w*|romance|kiss)\b",
+    re.IGNORECASE,
+)
 
 DEFENSIVE_CONDITIONS: frozenset[ConditionType] = frozenset({
     ConditionType.INVISIBLE,
@@ -733,6 +748,67 @@ def resolve_talk(
     except Exception:
         agent_context = ""
 
+    # Romantic overtures roll Persuasion (contested by the NPC) BEFORE
+    # the agent answers, and the verdict steers the reply: success
+    # accepts warmly on the NPC's terms, a near miss softens/defers,
+    # failure deflects politely in character. The summary carries
+    # «total vs DC» so the VK formatter shows the roll.
+    romance_check = None
+    romance_verdict = ""
+    romance_delta = 0
+    romance_facts = ""
+    if _ROMANCE_RE.search(action.raw_input or ""):
+        character = _find_actor_character(action.actor_name, session)
+        if character is not None:
+            dc = compute_skill_check_dc(
+                text=action.raw_input or "",
+                skill=Skill.PERSUASION,
+                target_npc=npc,
+            )
+            modifier = compute_skill_modifier(character, Skill.PERSUASION)
+            expression = f"1d20+{modifier}" if modifier >= 0 else f"1d20{modifier}"
+            romance_check = roll_check(expression, dc=dc)
+            side.pending_dice_embeds.append(
+                ("skill_check", romance_check, action.actor_name, Skill.PERSUASION),
+            )
+            margin = int(getattr(romance_check, "margin", romance_check.total - dc))
+            if romance_check.total >= dc:
+                romance_verdict = "SUCCESS"
+                romance_delta = 1
+                steer = (
+                    "respond warmly and openly to the overture: accept the "
+                    "proposed meeting/activity on your character's own terms "
+                    "(time, place, discretion), in character"
+                )
+            elif margin >= -3:
+                romance_verdict = "NEAR_MISS"
+                steer = (
+                    "smile at the attention but defer gracefully (duty, time, "
+                    "circumstances): do not accept this turn, leave the door "
+                    "open and name what would have to change"
+                )
+            else:
+                romance_verdict = "FAILURE"
+                if margin <= -10:
+                    romance_delta = -1
+                steer = (
+                    "deflect politely in character without cruelty or mockery; "
+                    "do not accept this turn and do not lecture the player"
+                )
+            romance_facts = (
+                f"Romantic overture check: Persuasion total={romance_check.total} "
+                f"vs DC={dc} outcome={romance_verdict}."
+            )
+            agent_context += (
+                "\n\n## Romantic overture check (mechanical outcome)\n"
+                f"Persuasion total={romance_check.total} vs DC={dc} → {romance_verdict}. "
+                f"Your reply must reflect this outcome: {steer}."
+            )
+            logger.info(
+                "ROMANCE check actor=%s npc=%s total=%d dc=%d verdict=%s",
+                action.actor_name, npc.name, romance_check.total, dc, romance_verdict,
+            )
+
     try:
         response = agent.respond(
             npc=npc,
@@ -758,6 +834,18 @@ def resolve_talk(
             idx = order.index(npc.disposition) + response.disposition_change
             idx = max(0, min(len(order) - 1, idx))
             npc.disposition = order[idx]
+        except ValueError:
+            pass
+
+    if romance_check is not None and romance_delta:
+        order = [
+            NPCDisposition.HOSTILE, NPCDisposition.UNFRIENDLY,
+            NPCDisposition.NEUTRAL, NPCDisposition.FRIENDLY,
+            NPCDisposition.ALLIED,
+        ]
+        try:
+            idx = order.index(npc.disposition) + romance_delta
+            npc.disposition = order[max(0, min(len(order) - 1, idx))]
         except ValueError:
             pass
 
@@ -796,8 +884,17 @@ def resolve_talk(
         facts_lines.append(
             f"Disposition shift: {response.disposition_change:+d}",
         )
+    if romance_facts:
+        facts_lines.append(romance_facts)
 
-    summary = f"{action.actor_name} speaks with {npc.name}."
+    if romance_check is not None:
+        summary = (
+            f"{action.actor_name} tries to charm {npc.name} — "
+            f"Persuasion {romance_check.total} vs DC {romance_check.dc} "
+            f"→ {romance_verdict}"
+        )
+    else:
+        summary = f"{action.actor_name} speaks with {npc.name}."
 
     return MechanicsOutcome(
         summary=summary,
