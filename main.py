@@ -1301,6 +1301,7 @@ def drain_turn_queue(user_id, peer_id) -> int:
             turn_queue.record_failure(entry["id"], str(error))
             break
         turn_queue.complete_turn(entry["id"])
+        _record_answered_turn(peer_id, user_id, entry["text"])
         if not answer:
             answer = "Мастер задумался. Попробуйте ещё раз."
         active = characters.get_active_character(user_id, peer_id=peer_id)
@@ -3332,6 +3333,35 @@ _PAYMENT_INTENT_RE = re.compile(
 )
 
 
+_RECENT_ANSWERED_TURNS: dict[tuple[int, int, str], float] = {}
+_RECENT_TURN_WINDOW_SECONDS = 180
+
+
+def _record_answered_turn(peer_id, user_id, text, now=None):
+    """Remember a completed turn so an immediate identical re-send (player
+    re-pressed send while the slow model was working) is not replayed."""
+    import time as _time
+
+    from app.turn_queue import normalize_turn_text
+
+    key = (int(peer_id), int(user_id), normalize_turn_text(text))
+    if key[2]:
+        _RECENT_ANSWERED_TURNS[key] = _time.time() if now is None else float(now)
+
+
+def _is_recent_duplicate_turn(peer_id, user_id, text, now=None) -> bool:
+    import time as _time
+
+    from app.turn_queue import normalize_turn_text
+
+    key = (int(peer_id), int(user_id), normalize_turn_text(text))
+    answered_at = _RECENT_ANSWERED_TURNS.get(key)
+    if answered_at is None:
+        return False
+    current = _time.time() if now is None else float(now)
+    return current - answered_at <= _RECENT_TURN_WINDOW_SECONDS
+
+
 def is_payment_intent(player_message):
     """Only intercept explicit purchases/sales or transfers of currency."""
     text = (player_message or "").casefold().replace("ё", "е")
@@ -3709,11 +3739,31 @@ def main():
                     continue
 
                 if is_payment_intent(player_message):
+                    # Never move gold from free text — but do not dead-end:
+                    # make sure trade offers exist and show them right away.
                     answer = (
-                        "Покупка пока не проведена. Я не списываю золото только по описанию действия: "
-                        "сначала бот-мастер должен подтвердить цену и оформить предложение торговца. "
-                        "После этого покупку можно завершить командой /торговля купить ID."
+                        "Покупка пока не проведена: золото списывается только "
+                        "через оформленное предложение (так нельзя купить «на словах»)."
                     )
+                    try:
+                        from app import economy as _economy
+
+                        _active = characters.get_active_character(user_id, peer_id=peer_id)
+                        if _active is not None:
+                            _offers = _economy.ensure_default_offers(
+                                user_id, int(_active["id"]), peer_id=peer_id,
+                            )
+                            if _offers:
+                                _lines = "\n".join(
+                                    f"#{o['id']} — {o['item_name']} у {o['npc_name']}: {o['price_gp']} зм."
+                                    for o in _offers
+                                )
+                                answer += (
+                                    "\nАктуальные предложения (купить: /торговля купить ID):\n"
+                                    + _lines
+                                )
+                    except Exception as offer_error:
+                        print(f"ensure_default_offers в payment-intent: {offer_error}")
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer)
                     continue
@@ -3788,6 +3838,21 @@ def main():
                     # outage never loses the player's move.
                     from app import turn_queue
 
+                    if turn_queue.find_duplicate_turn(peer_id, user_id, player_message) is not None:
+                        send_message(
+                            peer_id,
+                            "⏳ Этот ход уже выполняется — дубликат не отправляю. "
+                            "Дождись ответа мастера выше.",
+                        )
+                        continue
+                    if _is_recent_duplicate_turn(peer_id, user_id, player_message):
+                        send_message(
+                            peer_id,
+                            "Этот ход я только что разыграл — ответ выше. "
+                            "Если нужно другое действие, напиши иначе.",
+                        )
+                        continue
+
                     turn_id = turn_queue.enqueue_turn(peer_id, user_id, player_message)
                     oldest = turn_queue.oldest_turn(peer_id, user_id)
                     if oldest is None or oldest["id"] != turn_id:
@@ -3810,6 +3875,7 @@ def main():
                     save_history(peer_id, "assistant", answer)
                     send_message(peer_id, answer, keyboard=keyboard)
                     turn_queue.complete_turn(turn_id)
+                    _record_answered_turn(peer_id, user_id, player_message)
                     # New location reached: attach the world map photo.
                     try:
                         from app.realm_service import get_service as _svc

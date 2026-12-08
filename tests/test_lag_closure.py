@@ -467,5 +467,73 @@ class MapRenderTests(unittest.TestCase):
         self.assertIn("scope photos", text)
 
 
+class DuplicateTurnTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self.temp.name) / "campaign.db")
+        self.patch = patch("app.characters.DB_PATH", self.db_path)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.temp.cleanup()
+
+    def test_queued_duplicate_detected_despite_case_and_punctuation(self):
+        from app import turn_queue
+
+        turn_queue.enqueue_turn(2000000002, 42, "я срезаю кинжалом канат с мачты и кладу к себе в рюкзак")
+        found = turn_queue.find_duplicate_turn(
+            2000000002, 42, "Я срезаю кинжалом канат с мачты и кладу к себе в рюкзак!"
+        )
+        self.assertIsNotNone(found)
+        self.assertIsNone(
+            turn_queue.find_duplicate_turn(2000000002, 42, "я иду к старосте")
+        )
+
+    def test_recent_answered_duplicate_window(self):
+        import main as main_module
+
+        main_module._RECENT_ANSWERED_TURNS.clear()
+        self.addCleanup(main_module._RECENT_ANSWERED_TURNS.clear)
+        main_module._record_answered_turn(1, 42, "осмотрись", now=1000.0)
+        self.assertTrue(main_module._is_recent_duplicate_turn(1, 42, "Осмотрись!", now=1100.0))
+        self.assertFalse(main_module._is_recent_duplicate_turn(1, 42, "осмотрись", now=2000.0))
+        self.assertFalse(main_module._is_recent_duplicate_turn(1, 43, "осмотрись", now=1100.0))
+
+
+class DeterministicMoveTests(unittest.TestCase):
+    def test_simple_move_bypasses_model(self):
+        from ai.interpreter import Interpreter
+        from engine.validators import ActionType
+
+        class ExplodingClient:
+            def chat_json(self, *args, **kwargs):  # pragma: no cover
+                raise AssertionError("model must not be called for a clear move")
+
+        from ai.scene_context import SceneContext
+
+        scene = SceneContext(
+            location_name="Воронец",
+            location_description="город",
+            visible_exits=["Староста", "Рынок Воронца", "Пристань", "Травница"],
+        )
+        interpreter = Interpreter(ExplodingClient())
+        action = interpreter.interpret("я иду к старосте", "Мефисто", scene)
+        self.assertEqual(action.action_type, ActionType.MOVE)
+        self.assertEqual(action.target_name, "Староста")
+        action2 = interpreter.interpret("я иду к травнице Эдде", "Мефисто", scene)
+        self.assertEqual(action2.target_name, "Травница")
+        # Воронец is not a direct exit from Корабль — deterministic recovery
+        # must not teleport; it falls through to the model (which explodes).
+        with self.assertRaises(AssertionError):
+            interpreter.interpret(
+                "мы идем обратно в деревню Воронец", "Мефисто",
+                SceneContext(
+                    location_name="Корабль", location_description="палуба",
+                    visible_exits=["Пристань"],
+                ),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

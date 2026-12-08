@@ -95,6 +95,27 @@ def clear_turns_for_peer(peer_id: int, user_id: int | None = None) -> int:
         return int(cursor.rowcount or 0)
 
 
+def normalize_turn_text(text: str) -> str:
+    """Canonical form for duplicate detection (case/space/punctuation)."""
+    cleaned = " ".join(str(text or "").casefold().split()).strip(" .!?…")
+    return cleaned
+
+
+def find_duplicate_turn(peer_id: int, user_id: int, text: str) -> dict | None:
+    """Return a still-queued turn with the same normalized text, if any.
+
+    Players re-send the same action while a slow model is still working;
+    without this, both copies eventually replay and the bot answers twice.
+    """
+    wanted = normalize_turn_text(text)
+    if not wanted:
+        return None
+    for entry in list_turns(peer_id, user_id):
+        if normalize_turn_text(entry["text"]) == wanted:
+            return entry
+    return None
+
+
 def complete_turn(turn_id: int) -> bool:
     with sqlite3.connect(_db_path()) as db:
         _ensure(db)

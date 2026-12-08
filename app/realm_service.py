@@ -1169,6 +1169,19 @@ class RealmVKService:
                     from bot.scene_hydration import hydrate_scene
                     hydrate_scene(session, db_factory=self.db_factory)
 
+            # Deterministic orientation questions are answered from the
+            # scene itself — routing them through the interpreter used to
+            # produce NPC-dialogue non-answers ("где я нахожусь" → капитан
+            # отвечает вместо описания места).
+            _orientation = re.fullmatch(
+                r"(?:где\s+я(?:\s+нахожусь)?|что\s+вокруг(?:\s+меня)?|"
+                r"осмотрись(?:\s+вокруг)?|осмотреться|я\s+хочу\s+осмотреться|"
+                r"опиши\s+(?:подробно\s+)?(?:место|обстановку|окружение))[\s.!?]*",
+                " ".join(str(player_message or "").casefold().split()),
+            )
+            if _orientation and session.current_location is not None:
+                return self._describe_current_scene(session.current_location)
+
             pickup_answer = _handle_vk_scene_pickup(
                 session,
                 user_id=user_id,

@@ -58,8 +58,11 @@ class Interpreter:
 
     MODEL = os.getenv("REALM_INTERPRETER_MODEL") or os.getenv("OLLAMA_MODEL") or OllamaClient.DEFAULT_MODEL
 
-    NUM_PREDICT = 2048
-    """Budget for low-effort Aion reasoning plus one structured action JSON."""
+    NUM_PREDICT = 4096
+    """Budget for reasoning plus one structured action JSON. Reasoning
+    models (stealth/*) burn the whole 2048 budget on thinking and come
+    back empty (done=length), forcing slow retries; 4096 lets the JSON
+    itself through on the first call in most live turns."""
 
     def __init__(self, client: OllamaClient) -> None:
         self._client = client
@@ -95,6 +98,25 @@ class Interpreter:
                 IMPROVISE basse confidence soumis à confirmation du joueur.
             OllamaUnavailableError: When the Ollama server is unreachable.
         """
+        # Deterministic Russian move declarations never reach the model:
+        # a clear movement verb + exactly one visible exit is unambiguous,
+        # and skipping the LLM avoids the empty-reasoning failures that
+        # used to turn simple "я иду к старосте" moves into generic
+        # "I did not understand" fallbacks.
+        recovered_move = _recover_declared_russian_move(player_text, scene_context)
+        if recovered_move is not None:
+            logger.info(
+                "INTERPRET deterministic move %r → %r (no model call)",
+                player_text[:100], recovered_move,
+            )
+            return InterpretedAction(
+                action_type=ActionType.MOVE,
+                actor_name=actor_name,
+                target_name=recovered_move,
+                raw_input=player_text,
+                confidence=0.9,
+            )
+
         user_content = self._build_user_message(
             player_text, actor_name, scene_context,
         )
@@ -341,6 +363,65 @@ class Interpreter:
         return "\n".join(lines)
 
 
+_RU_WORD_ENDINGS = (
+    "ого", "его", "ому", "ему", "ыми", "ими", "ым", "ом", "ах", "ях", "ам", "ям",
+    "ую", "юю", "ец", "ок", "а", "я", "у", "ю", "е", "и", "о", "й", "ь",
+)
+
+
+def _ru_word_stem(word: str) -> str:
+    """Crude Russian stem: strip one common case ending (len >= 3 kept)."""
+    cleaned = word.casefold().strip(".,!?…:;«»\"'")
+    for suffix in _RU_WORD_ENDINGS:
+        if len(cleaned) > len(suffix) + 2 and cleaned.endswith(suffix):
+            return cleaned[: -len(suffix)]
+    return cleaned
+
+
+def _ru_phrase_exit_matches(phrase: str, exits: list[str]) -> list[str]:
+    """Match a destination phrase against exits by Russian word stems.
+
+    "я иду к старосте" → exit "Староста"; "иду к травнице Эдде" → "Травница".
+    The generic matcher compares whole phrases, which fails on Russian
+    case inflections (старосте ≠ староста), so match word-by-word stems.
+    """
+    import difflib
+
+    phrase_stems = {_ru_word_stem(w) for w in (phrase or "").split() if len(w.strip()) > 1}
+    filler = {"туда", "обратно", "домой", "деревню", "город", "село", "место"}
+    phrase_stems -= filler
+    if not phrase_stems:
+        return []
+    matched: list[str] = []
+    for exit_name in exits:
+        exit_stems = {_ru_word_stem(w) for w in exit_name.split() if len(w.strip()) > 1}
+        hit = False
+        for stem in phrase_stems:
+            for exit_stem in exit_stems:
+                if stem == exit_stem:
+                    hit = True
+                    break
+                if (
+                    len(stem) >= 4 and len(exit_stem) >= 4
+                    and difflib.SequenceMatcher(None, stem, exit_stem).ratio() >= 0.8
+                ):
+                    hit = True
+                    break
+            if hit:
+                break
+        if hit:
+            matched.append(exit_name)
+    return matched
+
+
+_RU_MOVE_PHRASE_RE = re.compile(
+    r"\b(?:иду|идем|идём|пойду|направляюсь|направляемся|двигаюсь|двигаемся|"
+    r"перехожу|переходим|возвращаюсь|возвращаемся|следую|иду\s+обратно|идем\s+обратно)\b"
+    r"\s*(?:обратно\s+)?(?:к|в|на|во|ко)?\s*(.+)$",
+    re.IGNORECASE,
+)
+
+
 def _recover_declared_russian_move(
     player_text: str, scene_context: SceneContext,
 ) -> str | None:
@@ -353,6 +434,12 @@ def _recover_declared_russian_move(
     exits = list(getattr(scene_context, "visible_exits", []) or [])
     if not text or not exits or not _RUSSIAN_MOVE_INTENT_RE.search(text):
         return None
+
+    phrase_match = _RU_MOVE_PHRASE_RE.search(text)
+    if phrase_match is not None:
+        phrase_matches = _ru_phrase_exit_matches(phrase_match.group(1), exits)
+        if len(phrase_matches) == 1:
+            return phrase_matches[0]
 
     from ai.entity_resolver import _match_candidates_v2
 
