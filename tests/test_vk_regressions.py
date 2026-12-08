@@ -837,12 +837,22 @@ class SkillCheckTests(unittest.TestCase):
             )
         )
 
-    def test_dm_roll_request_without_dc_is_not_saved(self):
-        self.assertIsNone(
-            detect_pending_check_from_answer(
-                "Брось Восприятие d20.",
-                {"id": 42},
-            )
+    def test_dm_roll_request_without_dc_defaults_to_dc15(self):
+        # Live regression: the narrator asked "Брось проверку Убеждения
+        # (Харизма), " and cut off without a DC; the check must still be
+        # issued (default DC 15) instead of being silently dropped.
+        result = detect_pending_check_from_answer(
+            "Брось Восприятие d20.",
+            {"id": 42},
+        )
+        self.assertEqual(
+            result,
+            (
+                "восприятие",
+                15,
+                42,
+                "Проверка, назначенная мастером",
+            ),
         )
 
     def test_dm_required_check_without_explicit_dice_word_is_saved(self):

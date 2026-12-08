@@ -535,5 +535,69 @@ class DeterministicMoveTests(unittest.TestCase):
             )
 
 
+class PersuasionCheckIssuanceTests(unittest.TestCase):
+    def test_seduction_attempt_infers_persuasion(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("Красота, прямо как ты, Эдда (пытаюсь соблазнить)")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.skill_key, "убеждение")
+        self.assertIsNone(infer_skill_check("я не пытаюсь соблазнить Эдду"))
+
+    def test_narrator_roll_request_without_dc_still_issues_check(self):
+        import main as main_module
+
+        answer = (
+            "Эдда: «Ох, Мефисто, обход стен — это служба, а не купание». "
+            "Брось проверку Убеждения (Харизма), "
+        )
+        detected = main_module.detect_pending_check_from_answer(answer, {"id": 7})
+        self.assertIsNotNone(detected)
+        skill_key, dc, character_id, _reason = detected
+        self.assertEqual(skill_key, "убеждение")
+        self.assertEqual(dc, 15)
+        self.assertEqual(character_id, 7)
+
+
+class DeterministicCastleMoveTests(unittest.TestCase):
+    GRAPH = {
+        "Травница": ["Воронец", "Рынок Воронца"],
+        "Рынок Воронца": ["Воронец", "Травница"],
+        "Воронец": ["Травница", "Рынок Воронца", "Старый замок", "Староста"],
+        "Староста": ["Воронец"],
+        "Старый замок": ["Воронец"],
+    }
+
+    def test_castle_path_from_travnica_and_market(self):
+        from app.realm_service import resolve_deterministic_move
+
+        self.assertEqual(
+            resolve_deterministic_move(
+                "я иду к замку", locations=self.GRAPH, npc_locations={},
+                current_name="Травница",
+            ),
+            ["Травница", "Воронец", "Старый замок"],
+        )
+        self.assertEqual(
+            resolve_deterministic_move(
+                "я иду в старый замок", locations=self.GRAPH, npc_locations={},
+                current_name="Рынок Воронца",
+            ),
+            ["Рынок Воронца", "Воронец", "Старый замок"],
+        )
+
+    def test_combined_and_statement_phrases_fall_through(self):
+        from app.realm_service import resolve_deterministic_move
+
+        self.assertIsNone(resolve_deterministic_move(
+            "я иду к травнице чтобы купить лечебные травы",
+            locations=self.GRAPH, npc_locations={}, current_name="Воронец",
+        ))
+        self.assertIsNone(resolve_deterministic_move(
+            "я в старом замке",
+            locations=self.GRAPH, npc_locations={}, current_name="Воронец",
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()

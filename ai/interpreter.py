@@ -401,6 +401,11 @@ def _ru_phrase_exit_matches(phrase: str, exits: list[str]) -> list[str]:
                 if stem == exit_stem:
                     hit = True
                     break
+                if len(stem) >= 3 and len(exit_stem) >= 3 and (
+                    exit_stem.startswith(stem) or stem.startswith(exit_stem)
+                ):
+                    hit = True
+                    break
                 if (
                     len(stem) >= 4 and len(exit_stem) >= 4
                     and difflib.SequenceMatcher(None, stem, exit_stem).ratio() >= 0.8

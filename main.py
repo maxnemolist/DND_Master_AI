@@ -531,8 +531,13 @@ def detect_pending_check_from_answer(answer, active_character):
         re.IGNORECASE,
     )
     if not dc_match:
-        return None
-    dc = int(dc_match.group(1))
+        # The narrator often asks for a roll without printing a DC (seen
+        # live: "Брось проверку Убеждения (Харизма), " cut off mid-sentence).
+        # Default to the standard DC 15 instead of silently dropping the
+        # check the player was just told to make.
+        dc = 15
+    else:
+        dc = int(dc_match.group(1))
     if not 1 <= dc <= 30:
         return None
 

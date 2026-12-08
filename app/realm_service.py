@@ -583,6 +583,86 @@ _COMBAT_RE = re.compile(
 )
 
 
+def _find_move_path(
+    graph: dict[str, list[str]], start: str, goal: str,
+) -> list[str] | None:
+    """Shortest path (BFS, undirected edges) between two location names."""
+    if start == goal:
+        return [start]
+    adjacency: dict[str, set[str]] = {}
+    for source, targets in graph.items():
+        adjacency.setdefault(source, set())
+        for target in targets:
+            if target in graph and target != source:
+                adjacency[source].add(target)
+                adjacency.setdefault(target, set()).add(source)
+    if start not in adjacency or goal not in adjacency:
+        return None
+    from collections import deque
+
+    previous: dict[str, str | None] = {start: None}
+    queue = deque([start])
+    while queue:
+        current = queue.popleft()
+        for neighbour in sorted(adjacency.get(current, ())):
+            if neighbour in previous:
+                continue
+            previous[neighbour] = current
+            if neighbour == goal:
+                path = [goal]
+                node = goal
+                while previous[node] is not None:
+                    node = previous[node]  # type: ignore[assignment]
+                    path.append(node)  # type: ignore[arg-type]
+                return list(reversed(path))
+            queue.append(neighbour)
+    return None
+
+
+def resolve_deterministic_move(
+    text: str,
+    *,
+    locations: dict[str, list[str]],
+    npc_locations: dict[str, str],
+    current_name: str,
+) -> list[str] | None:
+    """Resolve a pure Russian movement declaration to a location path.
+
+    Matches destination by Russian word stems against *all* known campaign
+    locations (not only direct exits), then BFS-routes through the graph:
+    "я иду к замку" from Травница → [Травница, Воронец, Старый замок].
+    Returns None for combined actions ("иду… чтобы купить…"), questions,
+    statements without a movement verb, or when no route exists — those
+    fall through to the normal pipeline.
+    """
+    from ai.interpreter import _RU_MOVE_PHRASE_RE, _ru_phrase_exit_matches
+
+    raw = str(text or "")
+    if not raw.strip() or "?" in raw:
+        return None
+    match = _RU_MOVE_PHRASE_RE.search(raw)
+    if match is None:
+        return None
+    phrase = match.group(1)
+    lowered = phrase.casefold()
+    if "чтобы" in lowered or "," in phrase:
+        return None
+    goal: str | None = None
+    loc_matches = _ru_phrase_exit_matches(phrase, list(locations))
+    if len(loc_matches) == 1:
+        goal = loc_matches[0]
+    if goal is None:
+        npc_matches = _ru_phrase_exit_matches(phrase, list(npc_locations))
+        if len(npc_matches) == 1:
+            goal = npc_locations[npc_matches[0]]
+    if goal is None or goal == current_name:
+        return None
+    path = _find_move_path(locations, current_name, goal)
+    if path is None or len(path) < 2 or len(path) > 7:
+        return None
+    return path
+
+
 class RealmVKService:
     """Persistent RealmAI session manager keyed by VK peer_id."""
 
@@ -901,6 +981,89 @@ class RealmVKService:
             )
             return None
 
+    def _try_deterministic_move(self, session, actor_name: str, player_message: str) -> str | None:
+        """Execute a pure movement declaration hop-by-hop without the LLM.
+
+        Returns the arrival text when the destination resolves through the
+        campaign graph, or None to let the pipeline handle the turn.
+        """
+        if session.current_location is None:
+            return None
+        try:
+            with self.db_factory() as db:
+                locations = LocationRepository(db).list_by_campaign(
+                    str(session.campaign.id)
+                )
+                npcs = NPCRepository(db).list_by_campaign(str(session.campaign.id))
+        except Exception:
+            logger.debug("Deterministic move: location load failed", exc_info=True)
+            return None
+        graph = {
+            loc.name: list(dict.fromkeys(
+                list(loc.connections or [])
+                + list(getattr(loc, "unlocked_exits", []) or [])
+            ))
+            for loc in locations
+        }
+        npc_locations = {
+            npc.name: npc.location_name
+            for npc in npcs if getattr(npc, "location_name", None)
+        }
+        path = resolve_deterministic_move(
+            player_message,
+            locations=graph,
+            npc_locations=npc_locations,
+            current_name=session.current_location.name,
+        )
+        if path is None:
+            return None
+
+        async def _hop():
+            from bot.world_navigation import LocationChangeError, change_location
+
+            reached = path[0]
+            blocked_at: str | None = None
+            for dest_name in path[1:]:
+                try:
+                    dest = await change_location(
+                        session, dest_name, db_factory=self.db_factory,
+                    )
+                except LocationChangeError:
+                    blocked_at = dest_name
+                    break
+                reached = dest.name
+            return reached, blocked_at
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(_hop(), self._async_loop)
+            reached, blocked_at = future.result(timeout=180)
+        except Exception:
+            logger.warning("Deterministic move failed path=%s", path, exc_info=True)
+            return None
+        try:
+            from bot.scene_hydration import hydrate_scene
+
+            hydrate_scene(session, db_factory=self.db_factory)
+        except Exception:
+            logger.debug("Hydrate after deterministic move failed", exc_info=True)
+        if reached == path[0]:
+            return (
+                f"{actor_name} пытается идти к {path[-1]}, но первый переход "
+                f"к «{path[1]}» не удаётся."
+            )
+        route = path[1:path.index(reached) + 1] if reached in path else [reached]
+        text = (
+            f"{actor_name} идёт: {' → '.join(route)}. "
+            f"Теперь ты в месте «{reached}»."
+        )
+        if blocked_at is not None:
+            text += f" Дальше путь преграждён ({blocked_at})."
+        elif reached == path[-1] and session.current_location is not None:
+            description = (session.current_location.description or "").strip()
+            if description:
+                text += f" {description}"
+        return text
+
     @staticmethod
     def _describe_current_scene(location: Location) -> str:
         """Answer 'what do I see?' from persisted canon, without LLM paraphrase."""
@@ -1181,6 +1344,15 @@ class RealmVKService:
             )
             if _orientation and session.current_location is not None:
                 return self._describe_current_scene(session.current_location)
+
+            # Pure movement declarations resolve through the whole graph
+            # ("я иду к замку" from Травница routes via Воронец) without
+            # spending an interpreter call that may still come back empty.
+            move_answer = self._try_deterministic_move(
+                session, actor_name, player_message,
+            )
+            if move_answer is not None:
+                return move_answer
 
             pickup_answer = _handle_vk_scene_pickup(
                 session,
