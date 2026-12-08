@@ -645,7 +645,7 @@ SPELL_CATALOG: dict[str, Spell] = {
         casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
         components=["V", "S"], damage_dice="1d8", damage_type=DamageType.NECROTIC,
         saving_throw=Ability.WIS, higher_level_dice="1d8",
-        description="Necrotic tolling (Wisdom save); damaged targets take an extra die (not yet modeled).",
+        description="Necrotic tolling (Wisdom save); a target that has already taken damage takes an extra die.",
     ),
     "Poison Spray": Spell(
         name="Poison Spray", level=0, school=SpellSchool.CONJURATION,
@@ -659,7 +659,8 @@ SPELL_CATALOG: dict[str, Spell] = {
         casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
         components=["V", "S"], damage_dice="1d6", damage_type=DamageType.COLD,
         saving_throw=Ability.CON, higher_level_dice="1d6",
-        description="Biting cold (Constitution save); next attack disadvantage not yet modeled.",
+        condition_applied="Frostbitten", duration_rounds=1,
+        description="Biting cold (Constitution save); on a failed save the target's next attack roll has disadvantage until the end of its next turn.",
     ),
     "Shocking Grasp": Spell(
         name="Shocking Grasp", level=0, school=SpellSchool.EVOCATION,
@@ -711,7 +712,8 @@ SPELL_CATALOG: dict[str, Spell] = {
         casting_time=CastingTime.ACTION, spell_range=SpellRange.FEET_60,
         components=["V", "S"], damage_dice="2d6", damage_type=DamageType.NECROTIC,
         requires_attack_roll=True, concentration=True, duration_rounds=60,
-        description="Shadows weaken the target (spell attack; Strength halving not yet modeled).",
+        condition_applied="Enfeebled",
+        description="Shadows weaken the target (spell attack, concentration): the target's Strength-based damage is halved and Strength saves have disadvantage.",
     ),
     "Suggestion": Spell(
         name="Suggestion", level=2, school=SpellSchool.ENCHANTMENT,

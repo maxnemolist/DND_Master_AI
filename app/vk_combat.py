@@ -23,6 +23,7 @@ from engine.character import (
     CharacterClass,
     Race,
     Size,
+    compute_modifier,
     compute_proficiency_bonus,
     RACIAL_SIZE,
     RACIAL_SPEED,
@@ -59,6 +60,11 @@ from engine.combat import (
     resolve_attack,
     resolve_attack_with_rolls,
     activate_rage,
+    activate_sacred_weapon,
+    apply_weapon_mastery_graze,
+    declare_cutting_words,
+    use_fast_hands,
+    use_natural_recovery,
     class_resource_remaining,
     grant_bardic_inspiration,
     lay_on_hands_remaining,
@@ -1799,6 +1805,9 @@ def _area_spell_targets(state, caster, primary_target, spell) -> list:
     for combatant in state.combatants:
         if combatant is caster and spell.spell_range == SpellRange.SELF:
             continue
+        # Sculpt Spells (Evoker): the caster shapes the area around themself.
+        if combatant is caster and has_feature(caster.character, "Sculpt Spells"):
+            continue
         if not combatant.is_alive and not (healing and combatant.character.hp == 0):
             continue
         if zone is not None:
@@ -2180,6 +2189,7 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
                     f"Но Bardic Inspiration ({bardic_expr}) может переломить атаку: "
                     "брось её и отправь /бросок урон 4 — или заверши ход /бой пропустить."
                 )
+        graze_damage = apply_weapon_mastery_graze(attacker, defender, weapon, state)
         consume_action(attacker)
         _count_weapon_attack(attacker)
         record_combat_event(
@@ -2187,10 +2197,17 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
             f"{attacker.name} промахнулся по {defender.name} ({result.attack_total} против КЗ {result.ac}).",
         )
         _clear_pending(peer_id)
+        graze_note = (
+            f"\nGraze: цель всё же получает {graze_damage} урона." if graze_damage else ""
+        )
+        cutting_note = (
+            f"\n✂️ Cutting Words ({result.cutting_words_by}): −{result.cutting_words_die} к броску."
+            if getattr(result, "cutting_words_die", 0) else ""
+        )
         return _finish_or_extra_attack(
             peer_id, service, session, attacker,
             f"❌ Промах! {result.attack_roll} + {result.attack_total - result.attack_roll} "
-            f"= {result.attack_total} против КЗ {result.ac}.",
+            f"= {result.attack_total} против КЗ {result.ac}.{graze_note}{cutting_note}",
         )
 
     return _damage_pending_after_hit(
@@ -2276,6 +2293,7 @@ def process_bardic_roll(peer_id: int, user_id: int, total: int) -> str:
         count_attack=False,
     )
     if not result.hit:
+        graze_damage = apply_weapon_mastery_graze(attacker, defender, weapon, state)
         consume_action(attacker)
         _count_weapon_attack(attacker)
         record_combat_event(
@@ -2284,9 +2302,12 @@ def process_bardic_roll(peer_id: int, user_id: int, total: int) -> str:
             f"({result.attack_total} против КЗ {result.ac}).",
         )
         _clear_pending(peer_id)
+        graze_note = (
+            f"\nGraze: цель всё же получает {graze_damage} урона." if graze_damage else ""
+        )
         return _finish_or_extra_attack(
             peer_id, service, session, attacker,
-            f"❌ Промах! С Bardic Inspiration {result.attack_total} против КЗ {result.ac}.",
+            f"❌ Промах! С Bardic Inspiration {result.attack_total} против КЗ {result.ac}.{graze_note}",
         )
     return _damage_pending_after_hit(
         peer_id, user_id, session, state, payload, attacker, defender, weapon, result, rolls
@@ -2405,13 +2426,23 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
             f"Результат {total} невозможен для {payload['damage_expr']} "
             f"(допустимо {minimum}–{maximum})."
         )
+    raw_total = int(total)
+    # Empowered Evocation adds the Intelligence modifier to evoker damage.
+    if spell.school == SpellSchool.EVOCATION and has_feature(
+        caster.character, "Empowered Evocation"
+    ):
+        raw_total = max(
+            0,
+            raw_total
+            + compute_modifier(caster.character.ability_scores.get(Ability.INT)),
+        )
     effective_damage = calculate_effective_damage(
-        target.character, int(total), spell.damage_type, target.stat_block,
+        target.character, raw_total, spell.damage_type, target.stat_block,
         raging=target.raging,
     )
     apply_damage(
         target,
-        int(total),
+        raw_total,
         state,
         critical=bool(payload.get("critical")),
         damage_type=spell.damage_type,
@@ -2420,7 +2451,7 @@ def process_spell_damage_roll(peer_id: int, user_id: int, total: int) -> str:
     record_combat_event(
         state,
         f"{caster.name} наносит {target.name} {effective_damage} {damage_type} "
-        f"урона заклинанием «{spell.name}» (до защит: {int(total)}).",
+        f"урона заклинанием «{spell.name}» (до защит: {raw_total}).",
     )
     _clear_pending(peer_id)
     return _finish_player_turn(
@@ -2867,7 +2898,11 @@ def process_contested_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
     else:
         total = rolls[0] + _athletics_bonus(actor.character)
         defence = _contested_defence(target.character)
-    consume_action(actor)
+    if payload.get("via_fast_hands"):
+        # Fast Hands already spent the bonus action when the attempt began.
+        pass
+    else:
+        consume_action(actor)
     _clear_pending(peer_id)
     if total > defence:
         if kind == "grapple":
@@ -3003,6 +3038,94 @@ def bardic_inspiration_turn(peer_id: int, user_id: int, target_name: str) -> str
     return (
         f"🎵 {actor.name} вдохновляет {target.name}: кость {die_expr} "
         "на следующую проверку, атаку или спасбросок. Ход продолжается."
+    )
+
+
+def cutting_words_reaction(peer_id: int, user_id: int) -> str:
+    """Declare Cutting Words (Lore Bard reaction) until the next turn."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    die_expr = declare_cutting_words(actor)
+    record_combat_event(state, f"{actor.name} держит реакцию Cutting Words ({die_expr}).")
+    _persist(service, session, peer_id)
+    return (
+        f"✂️ {actor.name} держит реакцию Cutting Words (кость {die_expr}, "
+        "потрачено одно использование Bardic Inspiration): следующая атака "
+        "врага по союзникам будет уменьшена на эту кость. Ход продолжается — "
+        "заверши его /бой пропустить."
+    )
+
+
+def sacred_weapon_turn(peer_id: int, user_id: int) -> str:
+    """Bonus action: Sacred Weapon (Devotion Paladin). Turn continues."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    bonus = activate_sacred_weapon(actor)
+    record_combat_event(state, f"{actor.name} освящает оружие (+{bonus} к атакам).")
+    _persist(service, session, peer_id)
+    return (
+        f"✨ {actor.name} освящает оружие: +{bonus} к броскам атаки "
+        "на 1 минуту. Ход продолжается."
+    )
+
+
+def natural_recovery_turn(peer_id: int, user_id: int, slot_level: int) -> str:
+    """Short-rest Natural Recovery (Circle of the Land Druid)."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    regained = use_natural_recovery(actor, slot_level)
+    record_combat_event(state, f"{actor.name} восстанавливает ячейку {regained} уровня (Natural Recovery).")
+    _persist(service, session, peer_id)
+    return (
+        f"🌿 {actor.name} восстанавливает ячейку заклинаний {regained} уровня "
+        "(Natural Recovery). Ход продолжается."
+    )
+
+
+def fast_hands_turn(peer_id: int, user_id: int) -> str:
+    """Fast Hands (Thief): bonus-action escape from grapple in battle."""
+    service, session, state = _combat_state(peer_id)
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if not has_feature(actor.character, "Fast Hands"):
+        raise ValueError("Fast Hands доступно только ворам (Thief).")
+    if _get_pending(peer_id):
+        raise ValueError("Сначала заверши ожидаемый бросок: отправь результат через /бросок атака N.")
+    grappled = next(
+        (c for c in actor.conditions if c.condition_type == ConditionType.GRAPPLED),
+        None,
+    )
+    if grappled is None:
+        raise ValueError(
+            "Fast Hands в бою: бонусным действием вырваться из захвата. "
+            "Вне боя отмычки и ловкость рук работают через /мастер."
+        )
+    grappler_name = str(grappled.source or "").split(":", 1)[-1].strip() or "противник"
+    grappler = next(
+        (c for c in state.combatants if c.name.casefold() == grappler_name.casefold()),
+        None,
+    )
+    dc_bonus = _athletics_bonus(grappler.character) if grappler is not None else 10
+    use_fast_hands(actor)
+    _set_pending(
+        peer_id, user_id, "escape",
+        {
+            "attacker": actor.name,
+            "target": grappler.name if grappler is not None else grappler_name,
+            "kind": "escape",
+            "dc_bonus": dc_bonus,
+            "via_fast_hands": True,
+        },
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
+    )
+    _persist(service, session, peer_id)
+    return (
+        f"👐 {actor.name} проворно освобождается от захвата (Fast Hands, "
+        "бонусное действие).\nБрось один d20 и отправь результат: /бросок атака 15"
     )
 
 

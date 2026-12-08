@@ -283,7 +283,54 @@ async def resolve_mechanics(
         )
 
     if at == ActionType.INTERACT:
-        from world.interactions import interact_with_object
+        from world.interactions import (
+            DOOR_BYPASS_DC,
+            classify_door_bypass,
+            get_interactables,
+            interact_with_object,
+            resolve_door_bypass,
+        )
+        bypass_method = classify_door_bypass(action.raw_input or "")
+        if bypass_method and action.target_name:
+            door_state = next(
+                (
+                    value for name, value in get_interactables(location).items()
+                    if value.kind == "door"
+                    and name.casefold() == action.target_name.casefold()
+                ),
+                None,
+            )
+            character = _find_actor_character(action.actor_name, session)
+            if door_state is not None and character is not None:
+                skill = (
+                    Skill.SLEIGHT_OF_HAND
+                    if bypass_method == "lockpick"
+                    else Skill.ATHLETICS
+                )
+                dc = DOOR_BYPASS_DC[bypass_method]
+                modifier = compute_skill_modifier(character, skill)
+                expression = f"1d20+{modifier}" if modifier >= 0 else f"1d20{modifier}"
+                check = roll_check(expression, dc=dc)
+                side.pending_dice_embeds.append(
+                    ("skill_check", check, action.actor_name, skill),
+                )
+                bypass_result = resolve_door_bypass(
+                    location,
+                    target_name=action.target_name,
+                    method=bypass_method,
+                    success=check.total >= check.dc,
+                    actor_name=action.actor_name,
+                )
+                facts = (
+                    f"{bypass_result.outcome_facts} "
+                    f"Door bypass check: method={bypass_method} skill={skill.value} "
+                    f"total={check.total} DC={check.dc} outcome={check.outcome.value}."
+                ).strip()
+                return MechanicsOutcome(
+                    summary=f"{bypass_result.summary} ({skill.value} {check.total} vs DC {check.dc})",
+                    player_intent=intent,
+                    outcome_facts=facts,
+                )
         interaction = interact_with_object(
             location,
             target_name=action.target_name,

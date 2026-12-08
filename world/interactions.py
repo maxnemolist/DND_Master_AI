@@ -57,9 +57,22 @@ _MECHANISM_ACTIVATE_RE = re.compile(
     r"press\w*|turn\w*|activate\w*|flip\w*)\b",
     re.IGNORECASE,
 )
+_LOCKPICK_RE = re.compile(
+    r"\b(?:отмычк\w*|вскрыва\w*|вскры\w*|взламыва\w*|взлома\w*|"
+    r"подбира\w*\s+ключ\w*|lockpick\w*|pick\w*\s+(?:the\s+)?lock\w*)\b",
+    re.IGNORECASE,
+)
+_FORCE_DOOR_RE = re.compile(
+    r"\b(?:выбива\w*|выбит\w*|лома\w*|слома\w*|взламыва\w*\s+силой|"
+    r"взлома\w*\s+силой|снош\w*\s+двер\w*|break\w*\s+(?:the\s+)?door|force\w*\s+(?:the\s+)?door)\b",
+    re.IGNORECASE,
+)
+DOOR_BYPASS_DC = {"lockpick": 15, "force": 15}
+"""Skill-check DCs for opening a locked door without its key."""
+
 _NEGATED_INTERACTION_RE = re.compile(
     r"\bне\s+(?:(?:пытаюсь|буду|стану)\s+)?"
-    r"(?:откры\w*|распах\w*|закры\w*|захлоп\w*|отпер\w*|"
+    r"(?:откры\w*|распах\w*|закры\w*|захлоп\w*|отпер\w*|взлам\w*|выбива\w*|лома\w*|"
     r"разблокир\w*|дерга\w*|дёрга\w*|тян\w*|потян\w*|"
     r"нажима\w*|надавлива\w*|поворачива\w*|крут\w*|"
     r"обыскива\w*|осматрива\w*|обезвред\w*|обезвреж\w*|разбира\w*|трога\w*|"
@@ -292,6 +305,96 @@ def resolve_search(
     )
 
 
+def classify_door_bypass(raw_input: str) -> str | None:
+    """Classify a lockpicking / forcing attempt: ``"lockpick"``, ``"force"`` or None."""
+    raw = raw_input or ""
+    if _NEGATED_INTERACTION_RE.search(raw):
+        return None
+    if _FORCE_DOOR_RE.search(raw) and not _LOCKPICK_RE.search(raw):
+        return "force"
+    if _LOCKPICK_RE.search(raw):
+        return "force" if re.search(r"силой|force", raw, re.IGNORECASE) and not re.search(
+            r"отмычк|lockpick|pick", raw, re.IGNORECASE
+        ) else "lockpick"
+    if _FORCE_DOOR_RE.search(raw):
+        return "force"
+    return None
+
+
+def resolve_door_bypass(
+    location: Location | None,
+    *,
+    target_name: str,
+    method: str,
+    success: bool,
+    actor_name: str = "Персонаж",
+) -> InteractionResult:
+    """Deterministic outcome of a lockpicking / forcing check on a door.
+
+    The dice check itself lives in the pipeline/VK layer (Sleight of Hand
+    for lockpicking, Athletics for forcing, ``DOOR_BYPASS_DC``); this
+    function only applies its mechanical result. Lockpicking unlocks the
+    door quietly (it stays closed); forcing also swings it open and is
+    loud either way — nearby creatures are alerted by the noise.
+    """
+    if method not in DOOR_BYPASS_DC:
+        return InteractionResult(
+            summary=f"{actor_name} не может так открыть дверь «{target_name}».",
+        )
+    state = next(
+        (
+            value for name, value in get_interactables(location).items()
+            if value.kind == "door" and name.casefold() == (target_name or "").casefold()
+        ),
+        None,
+    )
+    if state is None:
+        return InteractionResult(
+            summary=f"{actor_name} не находит дверь «{target_name}», которую можно было бы вскрыть.",
+        )
+    flags = location.state_flags  # type: ignore[union-attr]
+    if method == "lockpick" and not state.locked:
+        return InteractionResult(
+            summary=f"Дверь «{state.name}» не заперта — отмычка не нужна.",
+        )
+    if success:
+        flags[_flag_key("door", state.name, "locked")] = False
+        if method == "lockpick":
+            return InteractionResult(
+                summary=f"{actor_name} тихо отпирает дверь «{state.name}» отмычкой (дверь остаётся закрытой).",
+                outcome_facts=f"Door {state.name} is unlocked by lockpicking and stays closed.",
+            )
+        flags[_flag_key("door", state.name, "open")] = True
+        unlocked = _unlock_linked_exits(location, state)  # type: ignore[arg-type]
+        extra = (
+            " Открыт проход: " + ", ".join(unlocked) + "."
+            if unlocked else ""
+        )
+        return InteractionResult(
+            summary=(
+                f"{actor_name} с грохотом выбивает дверь «{state.name}»!{extra} "
+                "Шум наверняка слышен поблизости."
+            ),
+            outcome_facts=(
+                f"Door {state.name} is forced open. Noise: a loud crash alerts anyone nearby."
+                + (f" Unlocked routes: {', '.join(unlocked)}." if unlocked else "")
+            ),
+        )
+    if method == "lockpick":
+        return InteractionResult(
+            summary=f"{actor_name} возится с замком двери «{state.name}», но отмычка не поддаётся. Дверь остаётся запертой.",
+        )
+    return InteractionResult(
+        summary=(
+            f"{actor_name} наваливается на дверь «{state.name}», но она не поддаётся. "
+            "Грохот и стук наверняка слышны поблизости."
+        ),
+        outcome_facts=(
+            f"Door {state.name} resisted being forced. Noise: banging alerts anyone nearby."
+        ),
+    )
+
+
 def get_exit_blocker(location: Location | None, exit_name: str) -> str | None:
     """Return why a known exit is blocked, or None when it is traversable."""
     if location is None:
@@ -484,7 +587,7 @@ def interact_with_object(
                     " Нужен подходящий ключ: " + ", ".join(state.key_items) + "."
                     if state.key_items
                     else " Подходящий ключ или другой механизм отпирания не указан."
-                )
+                ) + " Либо можно попробовать вскрыть замок отмычкой или выбить дверь силой (потребуется проверка)."
                 return InteractionResult(
                     summary=f"Дверь «{state.name}» заперта.{required}",
                 )

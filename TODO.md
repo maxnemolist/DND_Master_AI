@@ -97,6 +97,14 @@
 
 - [x] **Строгий конструктор по PHB**: отдельная вкладка панели, каталоги Книги игрока — 9 рас с фиксированными бонусами (полуэльф: ХАРИЗМА+2 и два +1 по выбору), 12 классов PHB, 13 фонов с владением инструментом, оружейная таблица PHB (35 видов), характеристики только покупка очков/стандартный массив/броски. Тот же Dice20-мастер (фабрика `createWizard`: префиксы `b-`/`c5-`), `GET /api/builder/catalog?ruleset=5e`, создание с `ruleset=5e` в `character_builder.build_character_data`.
 
+## Игровые дыры (2026-12-08, выполнено)
+
+- [x] Механики подклассов вместо flavor: Frenzy + Mindless Rage (Berserker), Cutting Words (Lore), Fast Hands (Thief), Sculpt/Potent/Empowered/Overpowering (Evoker), Natural Recovery (Land), Sacred Weapon (Devotion), Open Hand Technique (Monk), Alchemical Savant (Alchemist). Остальные черты подклассов (Retaliation, Peerless Skill, Use Magic Device и др.) — пока flavor-записи.
+- [x] Вскрытие дверей без ключа: отмычка (Ловкость рук, DC 15, тихо) и взлом силой (Атлетика, DC 15, шум) в `world/interactions.resolve_door_bypass`, пайплайн INTERACT и VK-проверки.
+- [x] Райдеры заклинаний: Toll the Dead (кость по раненой цели), Frostbite (помеха следующей атаке), Ray of Enfeeblement (половина силового урона + помеха спасброскам СИЛ).
+- [x] Конструктор персонажа: стартовый уровень 1–20 с ASI и обязательным подклассом на 3+; заклинания по таблице слотов уровня. Мультикласс — вне этого этапа.
+- [ ] Weapon Mastery: механизированы Vex/Topple/Graze/Sap для каталожного оружия; Nick (бонусная атака без модификатора), Cleave, Push и Slow ещё записаны полем, но без эффекта. Выбор ниш мастерства в билдере/листе не сделан.
+
 ## P1 — ближайшее
 
 - [x] **Фазовый выход global active fallback.** В campaign-контексте legacy-выбор (`active_characters`) больше не используется: без явного `/персонаж выбрать` в кампании активного героя нет; вне кампании legacy-выбор остаётся рабочим fallback. Покрыто тестом в `test_campaign_character_state.py`.

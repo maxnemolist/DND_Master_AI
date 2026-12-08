@@ -23,6 +23,10 @@ from engine.conditions import (
     auto_fails_str_dex_saves,
     bardic_inspiration_die_expr,
     consume_bardic_inspiration,
+    consume_cutting_words,
+    cutting_words_die_expr,
+    is_enfeebled,
+    sacred_weapon_bonus,
     check_concentration_save,
     consume_surprise_if_present,
     exhaustion_level,
@@ -52,6 +56,7 @@ from world.combat_zone import ZoneTag
 from world.npc import NPC
 from engine.spells import (
     Spell,
+    SpellSchool,
     SpellcasterState,
     cast_spell,
     compute_spell_dc,
@@ -126,6 +131,8 @@ class ActionBudget(BaseModel):
     """Sneak Attack is once per turn; reset at the rogue's turn start."""
     colossus_slayer_used: bool = False
     """Colossus Slayer is once per turn; reset at the ranger's turn start."""
+    open_hand_technique_used: bool = False
+    """Open Hand Technique is once per turn; reset at the monk's turn start."""
 
     def reset_for_new_turn(self, base_speed_feet: int) -> None:
         """Refill Move/Action/Bonus pools. Reaction persists across turns."""
@@ -136,6 +143,7 @@ class ActionBudget(BaseModel):
         self.weapon_swapped_this_turn = False
         self.sneak_attack_used = False
         self.colossus_slayer_used = False
+        self.open_hand_technique_used = False
 
 
 class PhaseTransitionEvent(BaseModel):
@@ -328,6 +336,12 @@ class AttackResult(BaseModel):
     cleave_target: str | None = None
     impel_pushed: bool = False
     """Mighty Impel shoved the defender (grid fights only)."""
+    cutting_words_die: int = 0
+    """Cutting Words die subtracted from this attack roll (0 = not used)."""
+    cutting_words_by: str | None = None
+    """Name of the bard whose Cutting Words applied, if any."""
+    mastery_effect: str | None = None
+    """Weapon Mastery property triggered by this attack, if any."""
 
 
 class SpellCastResult(BaseModel):
@@ -815,8 +829,15 @@ def extra_attacks_allowed(character: Character) -> int:
 
 
 def attacks_remaining(combatant: "Combatant") -> int:
-    """Weapon attacks left this turn (1 base + Extra Attack features)."""
+    """Weapon attacks left this turn (1 base + Extra Attack features).
+
+    Berserker Frenzy adds one melee weapon attack while raging.
+    """
     allowed = 1 + extra_attacks_allowed(combatant.character)
+    if getattr(combatant, "raging", False) and get_feature_effects(
+        combatant.character, "frenzy"
+    ):
+        allowed += 1
     return max(0, allowed - int(getattr(combatant, "attacks_this_turn", 0) or 0))
 
 
@@ -829,6 +850,180 @@ def _custom_bonus_damage(character: Character) -> int:
         except (TypeError, ValueError):
             pass
     return total
+
+
+_WEAPON_MASTERY_CLASSES = frozenset({
+    "FIGHTER", "BARBARIAN", "RANGER", "PALADIN", "MONK",
+})
+
+
+def _weapon_mastery_name(combatant: "Combatant", weapon: Weapon) -> str | None:
+    """Mastery property of ``weapon`` if this attacker may use Weapon Mastery."""
+    mastery = getattr(weapon, "mastery", None)
+    if not mastery:
+        return None
+    character = combatant.character
+    if has_feature(character, "Weapon Mastery"):
+        return mastery
+    if str(getattr(character.char_class, "name", "")).upper() in _WEAPON_MASTERY_CLASSES:
+        return mastery
+    return None
+
+
+def _is_str_based_weapon(attacker: "Combatant", weapon: Weapon) -> bool:
+    """True when the weapon damage uses Strength (not ranged, not DEX finesse)."""
+    if _is_ranged(weapon):
+        return False
+    if WeaponProperty.FINESSE in weapon.properties:
+        scores = attacker.character.ability_scores
+        return compute_modifier(scores.get(Ability.STR)) >= compute_modifier(
+            scores.get(Ability.DEX)
+        )
+    return True
+
+
+def _apply_sapped_damage(attacker: "Combatant", damage: int) -> int:
+    """Sap mastery: a sapped creature's damage is reduced by 10."""
+    if has_condition(attacker.conditions, ConditionType.SAPPED):
+        return max(0, damage - 10)
+    return damage
+
+
+def _halve_enfeebled_damage(attacker: "Combatant", weapon: Weapon, damage: int) -> int:
+    """Ray of Enfeeblement: Strength-based damage is halved."""
+    if damage > 0 and is_enfeebled(attacker.conditions) and _is_str_based_weapon(attacker, weapon):
+        return damage // 2
+    return damage
+
+
+def _apply_cutting_words(
+    state: "CombatState | None",
+    attacker: "Combatant",
+    defender: "Combatant",
+    attack_total: int,
+    raw_roll: int,
+) -> tuple[int, int, str | None]:
+    """Lore Bard Cutting Words reaction against an attack roll.
+
+    A ready bard on the defender's side subtracts their Bardic die. A
+    natural 1 already misses, so the reaction is not spent on it.
+    """
+    if raw_roll == 1:
+        return attack_total, 0, None
+    candidates: list[Combatant] = []
+    if state is not None:
+        candidates = [
+            c for c in state.combatants
+            if c is not attacker and c.side == defender.side
+        ]
+    if defender not in candidates:
+        candidates.insert(0, defender)
+    for bard in candidates:
+        expr = cutting_words_die_expr(bard.conditions)
+        if expr is None:
+            continue
+        die = roll(expr).total
+        consume_cutting_words(bard.conditions)
+        return attack_total - die, die, bard.name
+    return attack_total, 0, None
+
+
+def apply_weapon_mastery_graze(
+    attacker: "Combatant",
+    defender: "Combatant",
+    weapon: Weapon,
+    state: "CombatState | None" = None,
+) -> int:
+    """Graze mastery: a missed melee attack still deals proficiency-bonus damage.
+
+    Returns the HP actually lost by the defender (0 if not applicable).
+    """
+    if _is_ranged(weapon) or _weapon_mastery_name(attacker, weapon) != "Graze":
+        return 0
+    raw = int(attacker.character.proficiency_bonus)
+    effective = calculate_effective_damage(
+        defender.character, raw, weapon.damage_type, defender.stat_block,
+        raging=defender.raging,
+    )
+    if effective <= 0:
+        return 0
+    before = defender.character.hp
+    apply_damage(defender, effective, state=state)
+    return before - defender.character.hp
+
+
+def _apply_mastery_on_hit(
+    attacker: "Combatant",
+    defender: "Combatant",
+    weapon: Weapon,
+) -> str | None:
+    """Apply the on-hit Weapon Mastery property; returns its name if triggered."""
+    mastery = _weapon_mastery_name(attacker, weapon)
+    if mastery is None:
+        return None
+    if mastery == "Vex":
+        apply_condition(
+            defender.conditions,
+            ActiveCondition(
+                condition_type=ConditionType.HELPED, source="Vex Mastery"
+            ),
+        )
+        return "Vex"
+    if mastery == "Sap":
+        apply_condition(
+            defender.conditions,
+            ActiveCondition(
+                condition_type=ConditionType.SAPPED,
+                source="Sap Mastery",
+                duration_rounds=1,
+                duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+                duration_owner=defender.name,
+            ),
+        )
+        return "Sap"
+    if mastery == "Topple" and not _is_ranged(weapon):
+        scores = attacker.character.ability_scores
+        if WeaponProperty.FINESSE in weapon.properties:
+            ability_mod = max(
+                compute_modifier(scores.get(Ability.STR)),
+                compute_modifier(scores.get(Ability.DEX)),
+            )
+        else:
+            ability_mod = compute_modifier(scores.get(Ability.STR))
+        dc = 8 + int(attacker.character.proficiency_bonus) + ability_mod
+        con_mod = compute_modifier(defender.character.ability_scores.get(Ability.CON))
+        if Ability.CON in defender.character.saving_throw_proficiencies:
+            con_mod += int(defender.character.proficiency_bonus)
+        expr = f"1d20+{con_mod}" if con_mod >= 0 else f"1d20{con_mod}"
+        if roll_check(expr, dc).total < dc:
+            apply_condition(
+                defender.conditions,
+                ActiveCondition(
+                    condition_type=ConditionType.PRONE, source="Topple Mastery"
+                ),
+            )
+        return "Topple"
+    return None
+
+
+def _apply_open_hand_technique(
+    attacker: "Combatant", defender: "Combatant", weapon: Weapon
+) -> bool:
+    """Open Hand Technique: first melee hit each turn knocks the target prone."""
+    if _is_ranged(weapon):
+        return False
+    if not get_feature_effects(attacker.character, "open_hand_technique"):
+        return False
+    if attacker.action_budget.open_hand_technique_used:
+        return False
+    attacker.action_budget.open_hand_technique_used = True
+    apply_condition(
+        defender.conditions,
+        ActiveCondition(
+            condition_type=ConditionType.PRONE, source="Open Hand Technique"
+        ),
+    )
+    return True
 
 
 def _apply_mighty_impel(state, attacker, defender) -> bool:
@@ -1251,6 +1446,8 @@ def class_resource_max(character: Character, key: str) -> int:
         return max(1, cha_mod)
     if key == "action_surge" and has_feature(character, "Action Surge"):
         return 2 if int(character.level) >= 17 else 1
+    if key == "channel_divinity" and get_feature_effects(character, "sacred_weapon"):
+        return int(character.proficiency_bonus)
     return 0
 
 
@@ -1405,6 +1602,14 @@ def resolve_attack(
         consume_bardic_inspiration(attacker.conditions)
         attack_total_value += bardic_die
 
+    # Sacred Weapon (Devotion Paladin): flat Charisma-modifier bonus.
+    attack_total_value += sacred_weapon_bonus(attacker.conditions)
+
+    # Cutting Words (Lore Bard reaction): subtract the Bardic die.
+    attack_total_value, cutting_words_die, cutting_words_by = _apply_cutting_words(
+        state, attacker, defender, attack_total_value, raw_roll
+    )
+
     if raw_roll >= _crit_threshold(attacker):
         critical = True
         outcome = RollOutcome.CRITICAL_SUCCESS
@@ -1458,6 +1663,9 @@ def resolve_attack(
             attacker.rage_attacked_this_turn = True
         if not _is_ranged(weapon):
             damage += _custom_bonus_damage(attacker.character)
+        damage = _halve_enfeebled_damage(
+            attacker, weapon, _apply_sapped_damage(attacker, damage)
+        )
 
     giant_damage = 0
     giant_damage_type = None
@@ -1479,6 +1687,13 @@ def resolve_attack(
         damage = weapon_damage + giant_damage
         apply_damage(defender, damage, state=state, critical=critical)
         _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
+
+    mastery_effect: str | None = None
+    if hit:
+        mastery_effect = _apply_mastery_on_hit(attacker, defender, weapon)
+        _apply_open_hand_technique(attacker, defender, weapon)
+    elif raw_roll != 1:
+        damage += apply_weapon_mastery_graze(attacker, defender, weapon, state)
 
     impel_pushed = bool(hit and _apply_mighty_impel(state, attacker, defender))
 
@@ -1507,6 +1722,9 @@ def resolve_attack(
         cleave_damage=cleave_damage,
         cleave_target=cleave_target,
         impel_pushed=impel_pushed,
+        cutting_words_die=cutting_words_die,
+        cutting_words_by=cutting_words_by,
+        mastery_effect=mastery_effect,
     )
 
 
@@ -1643,6 +1861,12 @@ def resolve_attack_with_rolls(
         bardic_die = int(bardic_roll_total)
         consume_bardic_inspiration(attacker.conditions)
         attack_total += bardic_die
+    # Sacred Weapon bonus applies to every attack roll.
+    attack_total += sacred_weapon_bonus(attacker.conditions)
+    # Cutting Words reaction subtracts its die from the attack total.
+    attack_total, cutting_words_die, cutting_words_by = _apply_cutting_words(
+        state, attacker, defender, attack_total, raw_roll
+    )
     target_ac = defender.character.ac + zone_cover_ac_bonus(
         defender, ranged=_is_ranged(weapon), location=location
     ) + shield_bonus
@@ -1729,6 +1953,9 @@ def resolve_attack_with_rolls(
             + rage_damage
             + custom_bonus,
         )
+        damage = _halve_enfeebled_damage(
+            attacker, weapon, _apply_sapped_damage(attacker, damage)
+        )
         if hit and attacker.raging and not _is_ranged(weapon):
             giant_damage, giant_element_used, cleave_damage, cleave_target = _apply_giant_damage(
                 state, attacker, defender, rage_damage_bonus(attacker.character)
@@ -1743,6 +1970,11 @@ def resolve_attack_with_rolls(
             damage = weapon_damage + giant_damage
             apply_damage(defender, damage, state=state, critical=critical)
             _apply_dark_ones_blessing(attacker, defender, defender_hp_before)
+
+    mastery_effect: str | None = None
+    if hit and damage_roll_total is not None:
+        mastery_effect = _apply_mastery_on_hit(attacker, defender, weapon)
+        _apply_open_hand_technique(attacker, defender, weapon)
 
     # Mighty Impel only when damage actually lands (damage_roll_total given);
     # preview resolutions must not shove the defender before the damage roll.
@@ -1774,6 +2006,9 @@ def resolve_attack_with_rolls(
         cleave_damage=cleave_damage,
         cleave_target=cleave_target,
         impel_pushed=impel_pushed,
+        cutting_words_die=cutting_words_die,
+        cutting_words_by=cutting_words_by,
+        mastery_effect=mastery_effect,
     )
 
 
@@ -1820,6 +2055,105 @@ def grant_bardic_inspiration(bard: "Combatant", target: "Combatant") -> str:
         ),
     )
     return die_expr
+
+
+def declare_cutting_words(bard: "Combatant") -> str:
+    """Declare Cutting Words readiness (reaction until the bard's next turn).
+
+    Spends one Bardic Inspiration use; the next enemy attack roll in range
+    (same side as the defender) is reduced by the Bardic die. Returns the
+    die expression that will be subtracted.
+    """
+    if not get_feature_effects(bard.character, "cutting_words"):
+        raise ValueError(f"{bard.name} has no Cutting Words")
+    if cutting_words_die_expr(bard.conditions) is not None:
+        raise ValueError(f"{bard.name} already declared Cutting Words")
+    if class_resource_remaining(bard, "bardic_inspiration") <= 0:
+        raise ValueError(f"{bard.name} has no Bardic Inspiration uses remaining")
+    _spend_class_resource(bard, "bardic_inspiration")
+    die_expr = bardic_inspiration_dice(bard.character)
+    apply_condition(
+        bard.conditions,
+        ActiveCondition(
+            condition_type=ConditionType.CUTTING_WORDS_READY,
+            source=f"cutting_words:{die_expr}",
+            duration_rounds=1,
+            duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+            duration_owner=bard.name,
+        ),
+    )
+    return die_expr
+
+
+def activate_sacred_weapon(paladin: "Combatant") -> int:
+    """Sacred Weapon (bonus action, Channel Divinity): +CHA mod to attacks.
+
+    Returns the Charisma modifier bonus for the next minute (10 rounds).
+    """
+    if not get_feature_effects(paladin.character, "sacred_weapon"):
+        raise ValueError(f"{paladin.name} has no Sacred Weapon")
+    if sacred_weapon_bonus(paladin.conditions) and has_condition(
+        paladin.conditions, ConditionType.SACRED_WEAPON
+    ):
+        raise ValueError(f"{paladin.name} already has Sacred Weapon active")
+    if class_resource_remaining(paladin, "channel_divinity") <= 0:
+        raise ValueError(f"{paladin.name} has no Channel Divinity uses remaining")
+    consume_bonus_action(paladin)
+    _spend_class_resource(paladin, "channel_divinity")
+    bonus = compute_modifier(paladin.character.ability_scores.get(Ability.CHA))
+    apply_condition(
+        paladin.conditions,
+        ActiveCondition(
+            condition_type=ConditionType.SACRED_WEAPON,
+            source=f"sacred_weapon:{bonus}",
+            duration_rounds=10,
+            duration_timing=DurationTickTiming.START_OF_OWNER_TURN,
+            duration_owner=paladin.name,
+        ),
+    )
+    return bonus
+
+
+def use_natural_recovery(combatant: "Combatant", slot_level: int) -> int:
+    """Natural Recovery: regain one expended spell slot after a short rest.
+
+    The total slot levels regained cannot exceed half the druid level
+    (rounded down), once per long rest. Returns the slot level regained.
+    """
+    if not get_feature_effects(combatant.character, "natural_recovery"):
+        raise ValueError(f"{combatant.name} has no Natural Recovery")
+    if combatant.spellcaster is None:
+        raise ValueError(f"{combatant.name} is not a spellcaster")
+    if not 1 <= int(slot_level) <= 5:
+        raise ValueError("Natural Recovery can restore slots of level 1-5.")
+    budget = int(combatant.character.level) // 2
+    used_levels = int(combatant.class_resources_used.get("natural_recovery_levels", 0))
+    if used_levels + int(slot_level) > budget:
+        raise ValueError(
+            "Natural Recovery: total regained slot levels cannot exceed "
+            f"{budget} (half druid level)."
+        )
+    caster = combatant.spellcaster
+    if caster.spell_slots_remaining.get(int(slot_level), 0) >= caster.spell_slots_max.get(
+        int(slot_level), 0
+    ):
+        raise ValueError(f"No expended slot of level {slot_level} to regain.")
+    caster.spell_slots_remaining[int(slot_level)] = (
+        caster.spell_slots_remaining.get(int(slot_level), 0) + 1
+    )
+    combatant.class_resources_used["natural_recovery_levels"] = (
+        used_levels + int(slot_level)
+    )
+    return int(slot_level)
+
+
+def use_fast_hands(combatant: "Combatant") -> bool:
+    """Fast Hands: spend the bonus action on a Sleight of Hand check, use of
+    thieves' tools, or one object interaction. Returns True when spent."""
+    if not get_feature_effects(combatant.character, "fast_hands"):
+        raise ValueError(f"{combatant.name} has no Fast Hands")
+    consume_bonus_action(combatant)
+    return True
 
 
 def lay_on_hands_remaining(paladin: "Combatant") -> int:
@@ -2078,7 +2412,28 @@ def resolve_spell(
                 dice_expr = None
 
         if dice_expr is not None:
+            if (
+                spell.name == "Toll the Dead"
+                and target is not None
+                and target.character.hp < target.character.max_hp
+            ):
+                t_count, t_sides, t_mod = parse_dice(dice_expr)
+                dice_expr = f"{t_count + 1}d{t_sides}" + (
+                    f"+{t_mod}" if t_mod > 0 else (str(t_mod) if t_mod < 0 else "")
+                )
             damage = roll(dice_expr).total
+
+    # Empowered Evocation: add Intelligence modifier to evoker spell damage.
+    if (
+        damage > 0
+        and spell.school == SpellSchool.EVOCATION
+        and get_feature_effects(caster.character, "empowered_evocation")
+    ):
+        damage = max(
+            0,
+            damage
+            + compute_modifier(caster.character.ability_scores.get(Ability.INT)),
+        )
 
     # Saving throws are independent of whether the spell also deals damage.
     if spell.saving_throw is not None and target is not None:
@@ -2108,6 +2463,11 @@ def resolve_spell(
                 if second_save.total < save_total:
                     save_total = second_save.total
                     save_outcome = second_save.outcome
+            if save_ability == Ability.STR and is_enfeebled(target.conditions):
+                second_save = roll_check(save_expr, dc)
+                if second_save.total < save_total:
+                    save_total = second_save.total
+                    save_outcome = second_save.outcome
             insp_expr = bardic_inspiration_die_expr(target.conditions)
             if insp_expr is not None and save_total < dc:
                 save_total += roll(insp_expr).total
@@ -2118,13 +2478,28 @@ def resolve_spell(
         if save_total >= dc:
             target_failed_save = False
             if damage > 0:
-                damage //= 2
+                # Potent Cantrip: a successful save means no damage at all.
+                if spell.level == 0 and get_feature_effects(
+                    caster.character, "potent_cantrip"
+                ):
+                    damage = 0
+                else:
+                    damage //= 2
 
     if target is not None and damage > 0:
+        _raw_spell_damage = damage
         damage = calculate_effective_damage(
             target.character, damage, spell.damage_type, target.stat_block,
             raging=target.raging,
         )
+        # Overpowering Spells: ignore resistance (immunity still applies,
+        # since calculate_effective_damage returned 0 for it).
+        if (
+            damage > 0
+            and spell.school == SpellSchool.EVOCATION
+            and get_feature_effects(caster.character, "overpowering_spells")
+        ):
+            damage = max(damage, _raw_spell_damage)
         _hp_before_vampiric = target.character.hp
         apply_damage(target, damage, state)
         if spell.name == "Vampiric Touch":
@@ -2137,12 +2512,30 @@ def resolve_spell(
         # Disciple of Life (Life Cleric): +2 + spell level on healing spells.
         if healing > 0 and has_feature(caster.character, "Disciple of Life"):
             healing += 2 + int(spell.level)
+        # Alchemical Savant (Alchemist): +INT modifier on healing spells.
+        if healing > 0 and get_feature_effects(caster.character, "alchemical_savant"):
+            healing += compute_modifier(
+                caster.character.ability_scores.get(Ability.INT)
+            )
 
         heal_target = target if target is not None else caster
         apply_healing(heal_target, healing)
 
+    # Mindless Rage: a raging Berserker is immune to Charmed/Frightened.
+    _mindless_immune = (
+        spell.condition_applied in ("Charmed", "Frightened")
+        and target is not None
+        and target.raging
+        and bool(get_feature_effects(target.character, "mindless_rage"))
+    )
+
     # Condition (only applied if target failed save)
-    if spell.condition_applied is not None and target is not None and target_failed_save:
+    if (
+        spell.condition_applied is not None
+        and target is not None
+        and target_failed_save
+        and not _mindless_immune
+    ):
         cond_type = ConditionType(spell.condition_applied)
         active_cond = ActiveCondition(
             condition_type=cond_type,

@@ -992,6 +992,7 @@ function createWizard(p, opts){
  <div class="field"><label>VK user_id владельца</label><input id="${p}-vk-user" type="number" placeholder="ID игрока в VK"></div>
  <div id="${p}-step-1" class="builder-step">
   <div class="grid"><div class="field"><label>Имя</label><input id="${p}-name" placeholder="Имя героя"></div><div class="field"><label>Мировоззрение</label><select id="${p}-alignment"></select></div></div>
+  <div class="field"><label>Стартовый уровень</label><select id="${p}-level"></select><span class="muted small"> Уровень 3+ требует подкласс; уровни 4/8/12/16/19 дают ASI на шаге характеристик.</span></div>
   <div class="field"><label>Предыстория</label><select id="${p}-background"></select></div>
   <div class="field"><label>Биография / пара слов о герое</label><textarea id="${p}-biography" style="min-height:70px"></textarea></div>
  </div>
@@ -1007,13 +1008,14 @@ function createWizard(p, opts){
   <div class="field"><label>Поиск класса</label><input id="${p}-class-search" placeholder="воин, маг, warlock…"></div>
   <div class="field"><label>Класс</label><div id="${p}-class-grid" class="pick-grid"></div></div>
   <div class="notice small" id="${p}-class-info"></div>
-  <div class="field"><label>Подкласс (необязательно, свободный текст)</label><input id="${p}-subclass" list="${p}-subclass-list" placeholder="например, Чемпион"><datalist id="${p}-subclass-list"></datalist></div>
+  <div class="field"><label>Подкласс (обязателен на уровне 3+)</label><input id="${p}-subclass" list="${p}-subclass-list" placeholder="например, Чемпион"><datalist id="${p}-subclass-list"></datalist></div>
  </div>
  <div id="${p}-step-4" class="builder-step" style="display:none">
   <select id="${p}-method" style="display:none"></select>
   <div class="method-tabs" id="${p}-method-tabs"></div>
   <div class="row"><button class="btn" id="${p}-roll" type="button">🎲 Бросить характеристики</button><span class="muted small" id="${p}-cost"></span></div>
   <div class="ability-grid" id="${p}-abilities" style="margin-top:10px"></div>
+  <div id="${p}-asi-wrap" style="margin-top:10px"><div class="notice small">Повышения характеристик (ASI): каждое повышение на уровнях 4/8/12/16/19 — это +2 очка (например, +2 в одну или +1 в две). Оставь пустыми, если не нужно.</div><div class="row" id="${p}-asi"></div></div>
   <p class="muted small">Расовые бонусы применятся автоматически на следующем шаге расчёта.</p>
  </div>
  <div id="${p}-step-5" class="builder-step" style="display:none">
@@ -1167,6 +1169,10 @@ function createWizard(p, opts){
    armor:E('armor').value,shield:E('shield').checked,weapon:E('weapon').value,take_gold:E('gold').checked,
    cantrips:list('cantrips'),spells:list('spells')
   };
+  out.level=Number((E('level')||{}).value||1);
+  const asi={};
+  catalog.abilities.forEach(a=>{const inp=E('asi-'+a.code);const v=inp?Number(inp.value||0):0;if(v>0)asi[a.code]=v;});
+  if(Object.keys(asi).length)out.asi=asi;
   if(is5e){out.ruleset='5e';out.racial_bonus_mode='5e';}
   else{out.racial_bonus_mode=E('racial-mode').value==='table'?'table':'flexible';}
   return out;
@@ -1216,6 +1222,8 @@ function createWizard(p, opts){
   if(catalog)return catalog;
   catalog=await api(is5e?'/api/builder/catalog?ruleset=5e':'/api/builder/catalog');
   fillSelect(E('alignment'),catalog.alignments,x=>x,x=>x);
+  E('level').innerHTML=Array.from({length:20},(_,i)=>'<option value="'+(i+1)+'">Уровень '+(i+1)+'</option>').join('');
+  E('level').onchange=updateSummary;
   fillSelect(E('background'),catalog.backgrounds,b=>b.id,b=>b.name+' (навыки: '+b.skills_ru.join(', ')+')');
   E('background').onchange=updateSummary;
   raceId='HUMAN';classId='FIGHTER';
@@ -1232,6 +1240,7 @@ function createWizard(p, opts){
   const defaults={STR:15,DEX:14,CON:13,INT:12,WIS:10,CHA:8};
   E('abilities').innerHTML=catalog.abilities.map(a=>'<div class="ability-card"><div class="aname">'+escapeHtml(a.name)+' · '+a.code+'</div><input id="'+p+'-ab-'+a.code+'" type="number" min="3" max="20" value="'+defaults[a.code]+'"><div class="amod" id="'+p+'-amod-'+a.code+'">+0</div><div class="stepper"><button type="button" data-adj="-1" data-ab="'+a.code+'">−</button><button type="button" data-adj="1" data-ab="'+a.code+'">+</button></div></div>').join('');
   catalog.abilities.forEach(a=>{E('ab-'+a.code).oninput=updateAbilityCards;});
+  E('asi').innerHTML=catalog.abilities.map(a=>'<label class="skill-chip">'+escapeHtml(a.name)+' <input id="'+p+'-asi-'+a.code+'" type="number" min="0" max="20" value="0" style="width:52px"> </label>').join('');
   E('abilities').querySelectorAll('[data-adj]').forEach(btn=>btn.onclick=()=>{const inp=E('ab-'+btn.dataset.ab);inp.value=Math.max(3,Math.min(20,Number(inp.value||10)+Number(btn.dataset.adj)));updateAbilityCards();});
   E('skills').innerHTML=catalog.skills.map(s=>'<label class="skill-chip"><input type="checkbox" data-bskill value="'+escapeHtml(s)+'"> '+escapeHtml(s)+'</label>').join('');
   E('expertise').innerHTML=catalog.skills.map(s=>'<label class="skill-chip"><input type="checkbox" data-bexpertise value="'+escapeHtml(s)+'"> '+escapeHtml(s)+'</label>').join('');

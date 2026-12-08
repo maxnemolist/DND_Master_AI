@@ -12,7 +12,10 @@ import writes (top-level sheet fields + ``dice20_sheet`` normalized block +
 ``game_state``), so every existing consumer (panel sheet, state adapter,
 VK combat builder, checks) works on builder-made characters unchanged.
 
-Level is fixed at 1 for this version; backgrounds grant their two skill
+The starting level can be chosen (1-20, default 1): proficiency bonus, hit
+points, class/subclass features, resources, spell slots progression and
+Ability Score Improvements (``spec["asi"]``) follow the chosen level.
+Multiclassing is not supported. Backgrounds grant their two skill
 proficiencies plus a named origin feat recorded as flavor text (no new
 mechanics are invented beyond the engine's existing catalogs).
 """
@@ -45,9 +48,10 @@ from engine.character import (
     compute_proficiency_bonus,
     resolve_subclass_key,
     roll_4d6_drop_lowest,
+    XP_THRESHOLDS,
 )
 from engine.inventory import ITEM_CATALOG, DamageType, Weapon
-from engine.spells import CLASS_SPELLCASTING_ABILITY, SPELL_CATALOG
+from engine.spells import CLASS_SPELLCASTING_ABILITY, SPELL_CATALOG, get_spell_slots
 
 ABILITIES: tuple[str, ...] = ("STR", "DEX", "CON", "INT", "WIS", "CHA")
 _ABILITY_WORD = {
@@ -684,6 +688,67 @@ def builder_resources(char_class: CharacterClass, scores: dict[str, int], level:
     return []
 
 
+# Levels at which Ability Score Improvement (or a feat) is granted.
+_ASI_LEVELS: frozenset[int] = frozenset({4, 8, 12, 16, 19})
+_ASI_LEVELS_BY_CLASS: dict[CharacterClass, frozenset[int]] = {
+    CharacterClass.FIGHTER: frozenset({4, 6, 8, 12, 14, 16, 19}),
+    CharacterClass.ROGUE: frozenset({4, 8, 10, 12, 16, 19}),
+}
+
+
+def _validate_level(spec: dict[str, Any]) -> int:
+    """Starting level chosen in the wizard (1-20, default 1)."""
+    raw = spec.get("level", 1)
+    if isinstance(raw, bool):
+        raise ValueError("Уровень должен быть целым числом от 1 до 20.")
+    try:
+        level = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Уровень должен быть целым числом от 1 до 20.") from exc
+    if str(raw).strip() not in (str(level), f"+{level}") and not isinstance(raw, int):
+        raise ValueError("Уровень должен быть целым числом от 1 до 20.")
+    if not 1 <= level <= 20:
+        raise ValueError("Уровень должен быть от 1 до 20.")
+    return level
+
+
+def _asi_bonuses(spec: dict[str, Any], char_class: CharacterClass, level: int) -> dict[str, int]:
+    """Validate ``spec["asi"]`` against the ASI levels reached by ``level``.
+
+    Each ASI level grants +2 total (either +2 to one ability or +1 to two).
+    Absent ``asi`` means no improvements spent; a provided mapping must
+    account for every ASI level the character has reached.
+    """
+    if "asi" not in spec or spec.get("asi") is None:
+        return {}
+    raw = spec.get("asi")
+    if not isinstance(raw, dict):
+        raise ValueError("Повышения характеристик (ASI) должны быть объектом вида {СИЛ: 2}.")
+    asi_levels = _ASI_LEVELS_BY_CLASS.get(char_class, _ASI_LEVELS)
+    count = sum(1 for asi_level in asi_levels if asi_level <= level)
+    bonuses: dict[str, int] = {}
+    for code, value in raw.items():
+        key = str(code).strip().upper()
+        if key not in ABILITIES:
+            raise ValueError(f"ASI: неизвестная характеристика «{code}».")
+        if isinstance(value, bool):
+            raise ValueError("ASI: значения должны быть целыми числами.")
+        try:
+            points = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ASI: значения должны быть целыми числами.") from exc
+        if points < 0 or points > 2 * count:
+            raise ValueError("ASI: очки одной характеристики не могут превышать вложенное.")
+        if points:
+            bonuses[key] = bonuses.get(key, 0) + points
+    if sum(bonuses.values()) != 2 * count:
+        raise ValueError(
+            f"ASI: на уровне {level} доступно {count} повышений по +2 "
+            f"(всего {2 * count} очков), распределено {sum(bonuses.values())}."
+        )
+    return bonuses
+
+
 def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict[str, Any]:
     """Validate a wizard spec and build the Dice20-import-shaped data dict.
 
@@ -709,21 +774,32 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
     if background is None:
         raise ValueError(f"Предыстория «{background_id}» не найдена в каталоге конструктора.")
 
+    level = _validate_level(spec)
+
     base_scores = _validate_base_scores(spec)
     bonuses = _phb_bonuses(spec, race) if is_5e else _racial_bonuses(spec, race)
+    asi = _asi_bonuses(spec, char_class, level)
     final_scores = {
-        code: base_scores[code] + bonuses.get(code, 0) for code in ABILITIES
+        code: base_scores[code] + bonuses.get(code, 0) + asi.get(code, 0)
+        for code in ABILITIES
     }
     for code, value in final_scores.items():
         if value > 20:
             raise ValueError(f"Итоговая характеристика {code}={value} превышает 20.")
     modifiers = {code: compute_modifier(final_scores[code]) for code in ABILITIES}
-    proficiency = compute_proficiency_bonus(1)
+    proficiency = compute_proficiency_bonus(level)
 
-    # --- subclass (flavor at level 1 unless a level-1 feature exists) ---
+    # --- subclass (required from level 3 for classes with a registry) ---
     subclass_raw = str(spec.get("subclass") or "").strip()
     subclass_key = resolve_subclass_key(char_class, subclass_raw) if subclass_raw else None
     subclass_name = subclass_raw[:100]
+    if level >= 3 and subclass_key is None and any(
+        key_class is char_class for key_class, _ in SUBCLASS_FEATURES
+    ):
+        raise ValueError(
+            "На уровне 3 и выше укажи подкласс своего класса "
+            "(например, Чемпион, Жизни, Вор)."
+        )
 
     # --- skills: class choice + background + racial grants ---
     config = CLASS_SKILL_CHOICES.get(char_class)
@@ -759,11 +835,21 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
     expertise: list[Skill] = []
     expertise_raw = spec.get("expertise") or []
     if expertise_raw:
-        if char_class is not CharacterClass.ROGUE:
-            raise ValueError("Мастерство (expertise) на 1 уровне доступно только плуту.")
+        expertise_allowed = char_class is CharacterClass.ROGUE or (
+            char_class is CharacterClass.BARD and level >= 3
+        )
+        if not expertise_allowed:
+            raise ValueError(
+                "Мастерство (expertise) доступно плуту с 1 уровня "
+                "и барду Коллегии мудрости с 3 уровня."
+            )
         expertise = [_resolve_skill(s, "Мастерство") for s in expertise_raw]
-        if len(expertise) > 2 or any(s not in proficient for s in expertise):
-            raise ValueError("Мастерство: до 2 навыков из выбранных владений.")
+        expertise_cap = 4 if level >= 10 else 2
+        if len(expertise) > expertise_cap or any(s not in proficient for s in expertise):
+            raise ValueError(
+                f"Мастерство: до {expertise_cap} навыков из выбранных владений "
+                "на этом уровне."
+            )
 
     # --- equipment: armor, shield, weapon, gold-or-pack ---
     armor_id = str(spec.get("armor") or "none").strip()
@@ -840,22 +926,37 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
     caster_ability = CLASS_SPELLCASTING_ABILITY.get(char_class)
     if (cantrips_raw or spells_raw) and caster_ability is None:
         raise ValueError(f"Класс «{class_display_name(char_class)}» не заклинатель.")
+    slot_table = get_spell_slots(char_class, level) if caster_ability is not None else {}
+    max_spell_level = max(slot_table) if slot_table else 0
     if len(cantrips_raw) > 4:
-        raise ValueError("На 1 уровне доступно не более 4 заговоров.")
-    if len(spells_raw) > 6:
-        raise ValueError("На 1 уровне доступно не более 6 заклинаний 1 уровня.")
+        raise ValueError("Доступно не более 4 заговоров.")
+    spells_cap = 6 if level == 1 else min(24, 6 + 2 * (level - 1))
+    if len(spells_raw) > spells_cap:
+        raise ValueError(
+            f"На уровне {level} доступно не более {spells_cap} заклинаний "
+            "(не считая заговоров)."
+        )
     for spell_name in [*cantrips_raw, *spells_raw]:
         if str(spell_name) not in SPELL_CATALOG:
             raise ValueError(f"Заклинание «{spell_name}» не найдено в каталоге движка.")
+    for spell_name in cantrips_raw:
+        if SPELL_CATALOG[str(spell_name)].level != 0:
+            raise ValueError(f"«{spell_name}» — не заговор.")
     for spell_name in spells_raw:
-        if SPELL_CATALOG[str(spell_name)].level != 1:
-            raise ValueError(f"Заклинание «{spell_name}» не 1 уровня.")
+        spell_level = SPELL_CATALOG[str(spell_name)].level
+        if spell_level == 0:
+            raise ValueError(f"«{spell_name}» — заговор; укажи его отдельно среди заговоров.")
+        if spell_level > max_spell_level:
+            raise ValueError(
+                f"«{spell_name}» ({spell_level} уровня) недоступно персонажу "
+                f"уровня {level} этого класса."
+            )
 
     # --- derived sheet values ---
     con_mod = modifiers["CON"]
-    max_hp = compute_max_hp(char_class, 1, con_mod)
+    max_hp = compute_max_hp(char_class, level, con_mod)
     if subclass_key == "draconic":
-        max_hp += 1
+        max_hp += level
     ac = _compute_ac(armor, final_scores, char_class, shield=shield, subclass_key=subclass_key)
     speed = RACIAL_SPEED[race]
     save_prof_codes = {a.name for a in CLASS_SAVING_THROWS[char_class]}
@@ -940,13 +1041,13 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
     class_feature_lines = [
         f"{f.name} — {f.description}".strip(" —")
         for f in CLASS_FEATURES.get(char_class, [])
-        if f.level_requirement <= 1
+        if f.level_requirement <= level
     ]
     if subclass_key:
         class_feature_lines.extend(
             f"{f.name} — {f.description}".strip(" —")
             for f in SUBCLASS_FEATURES.get((char_class, subclass_key), [])
-            if f.level_requirement <= 1
+            if f.level_requirement <= level
         )
 
     languages = ["Общий"]
@@ -972,16 +1073,16 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
         "class_id": char_class.name.casefold(),
         "subclass": subclass_name,
         "background": background["name"],
-        "level": 1,
+        "level": level,
         "ruleset": "5e" if is_5e else "2024",
-        "experience": 0,
+        "experience": XP_THRESHOLDS[level],
         "ability_scores": {_ABILITY_WORD[c]: final_scores[c] for c in ABILITIES},
         "ability_modifiers": {_ABILITY_WORD[c]: modifiers[c] for c in ABILITIES},
         "base_ability_scores": {_ABILITY_WORD[c]: base_scores[c] for c in ABILITIES},
         "racial_bonuses": {_ABILITY_WORD[c]: bonuses.get(c, 0) for c in ABILITIES},
         "proficiency_bonus": proficiency,
         "passive_perception": passive_perception,
-        "hit_dice": f"1{hit_die}",
+        "hit_dice": f"{level}d{int(hit_die.split('d')[1])}",
         "hit_die_size": int(hit_die.split("d")[1]),
         "hit_dice_used": {},
         "initiative": modifiers["DEX"],
@@ -1002,7 +1103,7 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
         ],
         "languages": languages,
         "currency": currency,
-        "resources": builder_resources(char_class, final_scores, 1),
+        "resources": builder_resources(char_class, final_scores, level),
         "features": class_feature_lines,
         "racial_traits": racial_feature_lines,
         "feats": [background["feat"]] + ([f"Инструмент: {background['tool']}"] if background.get("tool") not in (None, "—") else []),
@@ -1031,9 +1132,9 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
         "subclass": subclass_name,
         "background": background["name"],
         "alignment": alignment,
-        "level": "1",
+        "level": str(level),
         "ruleset": "5e" if is_5e else "2024",
-        "experience": "0",
+        "experience": str(XP_THRESHOLDS[level]),
         "strength": str(final_scores["STR"]),
         "dexterity": str(final_scores["DEX"]),
         "constitution": str(final_scores["CON"]),
@@ -1045,7 +1146,7 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
         "speed": str(speed),
         "proficiency_bonus": f"+{proficiency}",
         "passive_perception": str(passive_perception),
-        "hit_dice": f"1{hit_die}",
+        "hit_dice": f"{level}d{int(hit_die.split('d')[1])}",
         "skills": sheet_skills_values,
         "saving_throws": saving_throws,
         "attacks": attacks,
@@ -1065,14 +1166,14 @@ def build_character_data(spec: dict[str, Any], ruleset: str = "builder") -> dict
             "temporary_hp": 0,
             "gold": gold,
             "currency": currency,
-            "resources": builder_resources(char_class, final_scores, 1),
+            "resources": builder_resources(char_class, final_scores, level),
             "spell_slots": [],
             "used_slots": [],
             "death_saves": {"successes": 0, "failures": 0},
             "hit_dice_used": {},
             "extra_inventory": [],
             "purchased_inventory": [],
-            "experience": 0,
+            "experience": XP_THRESHOLDS[level],
         },
     }
     digest = hashlib.sha256(

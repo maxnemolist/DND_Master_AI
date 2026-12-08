@@ -136,6 +136,13 @@ CLASS_FEATURES: dict[CharacterClass, list[Feature]] = {
             effects=[MechanicalEffect(effect_type="second_wind", value="1d10")],
         ),
         Feature(
+            name="Weapon Mastery",
+            source=_CS,
+            source_name="Fighter",
+            description="Use the mastery property of weapons you are proficient with (Vex/Topple/Graze/Sap implemented; others recorded).",
+            effects=[MechanicalEffect(effect_type="weapon_mastery", value=3)],
+        ),
+        Feature(
             name="Action Surge",
             source=_CS,
             source_name="Fighter",
@@ -222,6 +229,13 @@ CLASS_FEATURES: dict[CharacterClass, list[Feature]] = {
                 MechanicalEffect(effect_type="natural_explorer", value=1)
             ],
         ),
+        Feature(
+            name="Weapon Mastery",
+            source=_CS,
+            source_name="Ranger",
+            description="Use the mastery property of weapons you are proficient with (Vex/Topple/Graze/Sap implemented; others recorded).",
+            effects=[MechanicalEffect(effect_type="weapon_mastery", value=2)],
+        ),
     ],
     CharacterClass.BARBARIAN: [
         Feature(
@@ -241,6 +255,13 @@ CLASS_FEATURES: dict[CharacterClass, list[Feature]] = {
             effects=[
                 MechanicalEffect(effect_type="unarmored_defense", value="CON")
             ],
+        ),
+        Feature(
+            name="Weapon Mastery",
+            source=_CS,
+            source_name="Barbarian",
+            description="Use the mastery property of weapons you are proficient with (Vex/Topple/Graze/Sap implemented; others recorded).",
+            effects=[MechanicalEffect(effect_type="weapon_mastery", value=2)],
         ),
     ],
 }
@@ -576,7 +597,24 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
         )
     ],
     (CharacterClass.BARBARIAN, "berserker"): [
-        _subclass_feature("Path of the Berserker", "Barbarian", 3, "subclass_flavor")
+        Feature(
+            name="Frenzy",
+            source=_CS,
+            source_name="Barbarian",
+            description="While raging, the Attack action includes one additional melee weapon attack.",
+            effects=[MechanicalEffect(effect_type="frenzy", value=1)],
+            level_requirement=3,
+        ),
+        Feature(
+            name="Mindless Rage",
+            source=_CS,
+            source_name="Barbarian",
+            description="While raging, immune to Charmed and Frightened.",
+            effects=[MechanicalEffect(effect_type="mindless_rage", value=1)],
+            level_requirement=6,
+        ),
+        _subclass_feature("Retaliation", "Barbarian", 10, "subclass_flavor"),
+        _subclass_feature("Intimidating Presence", "Barbarian", 14, "subclass_flavor"),
     ],
     # Bigby's Path of the Giant: registered as flavor features (no dedicated
     # mechanics yet, like the other non-PHB flavor subclasses).
@@ -587,25 +625,108 @@ SUBCLASS_FEATURES: dict[tuple[CharacterClass, str], list[Feature]] = {
         _subclass_feature("Giant's Stature", "Barbarian", 14, "subclass_flavor"),
     ],
     (CharacterClass.BARD, "lore"): [
-        _subclass_feature("College of Lore", "Bard", 3, "subclass_flavor")
+        Feature(
+            name="Cutting Words",
+            source=_CS,
+            source_name="Bard",
+            description="Reaction: subtract a Bardic Inspiration die from an enemy's attack roll within 60 ft (one Bardic Inspiration use).",
+            effects=[MechanicalEffect(effect_type="cutting_words", value=1)],
+            level_requirement=3,
+        ),
+        _subclass_feature("Additional Magical Secrets", "Bard", 6, "subclass_flavor"),
+        _subclass_feature("Peerless Skill", "Bard", 14, "subclass_flavor"),
     ],
     (CharacterClass.DRUID, "land"): [
-        _subclass_feature("Circle of the Land", "Druid", 3, "subclass_flavor")
+        Feature(
+            name="Natural Recovery",
+            source=_CS,
+            source_name="Druid",
+            description="Short rest: regain spell slots with total levels up to half your druid level (rounded down), once per long rest.",
+            effects=[MechanicalEffect(effect_type="natural_recovery", value=1)],
+            level_requirement=3,
+        ),
+        _subclass_feature("Nature's Ward", "Druid", 10, "subclass_flavor"),
     ],
     (CharacterClass.MONK, "open_hand"): [
-        _subclass_feature("Way of the Open Hand", "Monk", 3, "subclass_flavor")
+        Feature(
+            name="Open Hand Technique",
+            source=_CS,
+            source_name="Monk",
+            description="On a melee hit (once per turn) the target is knocked prone.",
+            effects=[MechanicalEffect(effect_type="open_hand_technique", value=1)],
+            level_requirement=3,
+        ),
+        _subclass_feature("Wholeness of Body", "Monk", 6, "subclass_flavor"),
     ],
     (CharacterClass.PALADIN, "devotion"): [
-        _subclass_feature("Oath of Devotion", "Paladin", 3, "subclass_flavor")
+        Feature(
+            name="Sacred Weapon",
+            source=_CS,
+            source_name="Paladin",
+            description="Bonus action (Channel Divinity, PB/long rest): add Charisma modifier to attack rolls for 1 minute.",
+            effects=[MechanicalEffect(effect_type="sacred_weapon", value=1)],
+            level_requirement=3,
+        ),
+        _subclass_feature("Aura of Devotion", "Paladin", 7, "subclass_flavor"),
+        _subclass_feature("Holy Nimbus", "Paladin", 20, "subclass_flavor"),
     ],
     (CharacterClass.ROGUE, "thief"): [
-        _subclass_feature("Thief", "Rogue", 3, "subclass_flavor")
+        Feature(
+            name="Fast Hands",
+            source=_CS,
+            source_name="Rogue",
+            description="Bonus action: make a Sleight of Hand check, use thieves' tools, or interact with one object.",
+            effects=[MechanicalEffect(effect_type="fast_hands", value=1)],
+            level_requirement=3,
+        ),
+        _subclass_feature("Second-Story Work", "Rogue", 9, "subclass_flavor"),
+        _subclass_feature("Supreme Sneak", "Rogue", 13, "subclass_flavor"),
+        _subclass_feature("Use Magic Device", "Rogue", 17, "subclass_flavor"),
     ],
     (CharacterClass.WIZARD, "evoker"): [
-        _subclass_feature("School of Evocation", "Wizard", 3, "subclass_flavor")
+        Feature(
+            name="Sculpt Spells",
+            source=_CS,
+            source_name="Wizard",
+            description="When casting a damaging area spell, you can exclude yourself from its effect.",
+            effects=[MechanicalEffect(effect_type="sculpt_spells", value=1)],
+            level_requirement=2,
+        ),
+        Feature(
+            name="Potent Cantrip",
+            source=_CS,
+            source_name="Wizard",
+            description="Creatures that succeed on the saving throw against your evoker cantrip take no damage from it.",
+            effects=[MechanicalEffect(effect_type="potent_cantrip", value=1)],
+            level_requirement=6,
+        ),
+        Feature(
+            name="Empowered Evocation",
+            source=_CS,
+            source_name="Wizard",
+            description="Add your Intelligence modifier to the damage of your evoker spells.",
+            effects=[MechanicalEffect(effect_type="empowered_evocation", value=1)],
+            level_requirement=10,
+        ),
+        Feature(
+            name="Overpowering Spells",
+            source=_CS,
+            source_name="Wizard",
+            description="Your evoker spells ignore creatures' damage resistance.",
+            effects=[MechanicalEffect(effect_type="overpowering_spells", value=1)],
+            level_requirement=14,
+        ),
     ],
     (CharacterClass.ARTIFICER, "alchemist"): [
-        _subclass_feature("Alchemist", "Artificer", 3, "subclass_flavor")
+        Feature(
+            name="Alchemical Savant",
+            source=_CS,
+            source_name="Artificer",
+            description="Add your Intelligence modifier to healing rolled by your spells.",
+            effects=[MechanicalEffect(effect_type="alchemical_savant", value=1)],
+            level_requirement=3,
+        ),
+        _subclass_feature("Experimental Elixir", "Artificer", 3, "subclass_flavor"),
     ],
 }
 

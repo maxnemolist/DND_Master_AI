@@ -60,6 +60,11 @@ class ConditionType(StrEnum):
     SHIELD_REACTION = "Shield Reaction"
     COUNTERSPELL_READY = "Counterspell Ready"
     BARDIC_INSPIRATION = "Bardic Inspiration"
+    CUTTING_WORDS_READY = "Cutting Words Ready"
+    SACRED_WEAPON = "Sacred Weapon"
+    FROSTBITTEN = "Frostbitten"
+    ENFEEBLED = "Enfeebled"
+    SAPPED = "Sapped"
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +109,7 @@ CONDITIONS_IMPOSING_ATTACK_DISADVANTAGE: frozenset[ConditionType] = frozenset({
     ConditionType.POISONED,
     ConditionType.PRONE,
     ConditionType.RESTRAINED,
+    ConditionType.FROSTBITTEN,
 })
 
 CONDITIONS_PREVENTING_MOVEMENT: frozenset[ConditionType] = frozenset({
@@ -389,6 +395,51 @@ def consume_bardic_inspiration(conditions: list[ActiveCondition]) -> str | None:
     if expr is not None:
         remove_condition(conditions, ConditionType.BARDIC_INSPIRATION)
     return expr
+
+
+def cutting_words_die_expr(conditions: list[ActiveCondition]) -> str | None:
+    """Dice expression of a declared Cutting Words reaction, if any.
+
+    Like Bardic Inspiration, the die size (which scales with bard level) is
+    encoded in the condition source (``cutting_words:1d8``) at declaration.
+    """
+    for condition in conditions:
+        if condition.condition_type == ConditionType.CUTTING_WORDS_READY:
+            source = str(condition.source or "")
+            if source.startswith("cutting_words:"):
+                return source.split(":", 1)[1] or None
+            return "1d6"
+    return None
+
+
+def consume_cutting_words(conditions: list[ActiveCondition]) -> str | None:
+    """Remove a declared Cutting Words reaction; returns its dice expression."""
+    expr = cutting_words_die_expr(conditions)
+    if expr is not None:
+        remove_condition(conditions, ConditionType.CUTTING_WORDS_READY)
+    return expr
+
+
+def sacred_weapon_bonus(conditions: list[ActiveCondition]) -> int:
+    """Charisma-modifier attack bonus from an active Sacred Weapon blessing.
+
+    The bonus is encoded in the condition source (``sacred_weapon:<mod>``).
+    """
+    for condition in conditions:
+        if condition.condition_type == ConditionType.SACRED_WEAPON:
+            source = str(condition.source or "")
+            if source.startswith("sacred_weapon:"):
+                try:
+                    return int(source.split(":", 1)[1])
+                except ValueError:
+                    return 0
+            return 0
+    return 0
+
+
+def is_enfeebled(conditions: list[ActiveCondition]) -> bool:
+    """True while Ray of Enfeeblement halves this creature's Strength damage."""
+    return has_condition(conditions, ConditionType.ENFEEBLED)
 
 
 def check_concentration_save(

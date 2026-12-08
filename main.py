@@ -1396,6 +1396,10 @@ def handle_help_command(user_id, peer_id, text):
         "/бой вдохновение ИМЯ — бард: Bardic Inspiration союзнику (бонусное действие)",
         "/бой руки ИМЯ|ОЧКИ — паладин: Lay on Hands лечит на выбранное число очков (действие)",
         "/бой рывок — боец: Action Surge возвращает потраченное действие",
+        "/бой отсечение — бард Коллегии мудрости: реакция Cutting Words (−кость к атаке врага, тратит Bardic Inspiration)",
+        "/бой священное-оружие — паладин Клятвы преданности: Sacred Weapon, +ХАР к атакам (бонусное действие)",
+        "/бой восстановление ЯЧЕЙКА — друид Круга земли: Natural Recovery после короткого отдыха (ячейка 1-5)",
+        "/бой проворство — вор: Fast Hands, вырваться из захвата бонусным действием",
         "/бой пропустить — завершить свой ход",
         "/бой завершить — попросить бота завершить бой досрочно",
         "",
@@ -1880,6 +1884,8 @@ def handle_battle_command(user_id, peer_id, text):
             "/бросок урон 6 — физический результат или кнопка цифрового броска\n"
             "/бой контрзаклинание — реакция Counterspell (ячейка 3+)\n"
             "/бой ярость — варвар: Rage бонусным действием\n"
+            "/бой отсечение — бард: Cutting Words −кость к атаке врага\n"
+            "/бой священное-оружие — паладин: Sacred Weapon +ХАР к атакам\n"
             "/бой дыхание — боец: Второе дыхание бонусным действием\n"
             "/бой защита — защита до следующего хода\n"
             "/бой пропустить — закончить свой ход\n"
@@ -2088,6 +2094,36 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"рывок", "action_surge"}:
         try:
             send_message(peer_id, vk_combat.action_surge_turn(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"отсечение", "cutting_words"}:
+        try:
+            send_message(peer_id, vk_combat.cutting_words_reaction(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"священное-оружие", "священное_оружие", "sacred_weapon"}:
+        try:
+            send_message(peer_id, vk_combat.sacred_weapon_turn(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"восстановление", "natural_recovery"}:
+        if not (argument or "").strip().isdigit():
+            send_message(peer_id, "Формат: /бой восстановление ЯЧЕЙКА (уровень ячейки 1-5).")
+            return
+        try:
+            send_message(
+                peer_id,
+                vk_combat.natural_recovery_turn(peer_id, user_id, int(argument.strip())),
+            )
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"проворство", "fast_hands"}:
+        try:
+            send_message(peer_id, vk_combat.fast_hands_turn(peer_id, user_id))
         except Exception as error:
             send_message(peer_id, str(error))
         return

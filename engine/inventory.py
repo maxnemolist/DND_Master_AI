@@ -139,6 +139,11 @@ class Weapon(Item):
     weapon_category: WeaponCategory
     properties: list[WeaponProperty] = Field(default_factory=list)
     range_ft: int | None = Field(default=None, gt=0)
+    mastery: str | None = None
+    """2024 Weapon Mastery property name (e.g. ``"Vex"``, ``"Topple"``),
+    granted by the catalog mapping below; None for weapons without mastery
+    in the starter catalog. Engine implements Vex/Topple/Graze/Sap; the
+    remaining properties are recorded for display only."""
 
 
 class Armor(Item):
@@ -721,6 +726,29 @@ ITEM_CATALOG: dict[str, Item] = {
         quantity=20,
     ),
 }
+
+# 2024 Weapon Mastery properties for the starter catalog weapons.
+WEAPON_MASTERY: dict[str, str] = {
+    "Dagger": "Nick",
+    "Handaxe": "Vex",
+    "Quarterstaff": "Topple",
+    "Shortsword": "Vex",
+    "Longsword": "Sap",
+    "Greataxe": "Cleave",
+    "Greatsword": "Graze",
+    "Warhammer": "Slow",
+    "Spear": "Sap",
+    "Mace": "Sap",
+    "Rapier": "Vex",
+    "Shortbow": "Vex",
+    "Longbow": "Slow",
+}
+
+for _weapon_name, _mastery_name in WEAPON_MASTERY.items():
+    _catalog_weapon = ITEM_CATALOG.get(_weapon_name)
+    if isinstance(_catalog_weapon, Weapon):
+        _catalog_weapon.mastery = _mastery_name
+del _weapon_name, _mastery_name, _catalog_weapon
 
 
 # ---------------------------------------------------------------------------
