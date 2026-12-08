@@ -254,5 +254,93 @@ class ProviderSettingsTests(unittest.TestCase):
             )
 
 
+class FreeModelPickerTests(unittest.TestCase):
+    """The admin panel must offer free models from OpenCode + the catalog."""
+
+    def test_free_detection_handles_vega_and_zen_pricing(self):
+        import admin_server
+
+        self.assertTrue(admin_server._model_is_free({
+            "id": "baidu/ernie-5.5-flash-preview:free",
+            "pricing": {"prompt": "0", "completion": "0"},
+        }))
+        self.assertTrue(admin_server._model_is_free({
+            "id": "deepseek-v4.1-flash-free",
+            "pricing": {"text": {
+                "input": {"price": 0},
+                "output": {"price": 0},
+            }},
+        }))
+        self.assertTrue(admin_server._model_is_free({
+            "id": "mimo-v2.6-flash-free", "name": "MiMo Free",
+        }))
+        self.assertFalse(admin_server._model_is_free({
+            "id": "claude-opus-5",
+            "pricing": {"prompt": "5", "completion": "25"},
+        }))
+
+    def test_free_picker_rejects_media_and_embedding_models(self):
+        import admin_server
+
+        self.assertTrue(admin_server._model_is_chat({"id": "chat/model", "type": "chat"}))
+        self.assertFalse(admin_server._model_is_chat({"id": "gpt-image", "type": "image"}))
+        self.assertFalse(admin_server._model_is_chat({"id": "text-embedding-3-small"}))
+        self.assertFalse(admin_server._model_is_chat({
+            "id": "google/lyria-3-pro-preview",
+            "architecture": {"output_modalities": ["audio"]},
+        }))
+
+    def test_opencode_config_supplies_curated_free_models(self):
+        import admin_server
+
+        config = {
+            "providers": {
+                "vega": {
+                    "settings": {"baseURL": "https://api.vega.chat/api/v1"},
+                    "models": {
+                        "particle-1-free": {
+                            "name": "Particle-1 (бесплатная)",
+                            "modelID": "particle-ai/particle-1:free",
+                            "capabilities": {"tools": True},
+                        },
+                        "paid-model": {
+                            "name": "Paid Model",
+                            "modelID": "paid/model",
+                        },
+                        "disabled-free": {
+                            "name": "Disabled (бесплатная)",
+                            "modelID": "disabled/model:free",
+                            "disabled": True,
+                        },
+                    },
+                },
+                "unknown": {
+                    "models": {
+                        "x": {"name": "X (бесплатная)", "modelID": "x/model:free"},
+                    },
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "opencode.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with patch.object(admin_server, "OPENCODE_CONFIG_CANDIDATES", (path,)):
+                models = admin_server.opencode_free_models()
+        self.assertEqual([m["id"] for m in models], ["particle-ai/particle-1:free"])
+        self.assertEqual(models[0]["provider"], "vega")
+        self.assertEqual(models[0]["base_url"], "https://api.vega.chat/api/v1")
+        self.assertEqual(models[0]["label"], "Particle-1 (бесплатная)")
+
+    def test_missing_opencode_config_is_not_fatal(self):
+        import admin_server
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(
+                admin_server, "OPENCODE_CONFIG_CANDIDATES",
+                (Path(temp_dir) / "nope.json",),
+            ):
+                self.assertEqual(admin_server.opencode_free_models(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

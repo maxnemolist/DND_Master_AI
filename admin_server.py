@@ -9,6 +9,7 @@ import argparse
 import json
 import logging
 import mimetypes
+import os
 import re
 import sqlite3
 import uuid
@@ -234,7 +235,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <p class="muted">Выбранная модель применяется ко всем игровым ролям RealmAI при следующем запросе. Перезапуск VK-бота не требуется. Модель выбирается из списка провайдера (список загружается автоматически); если нужной модели нет в каталоге — выбери «Свой ID модели…» и укажи ID вручную.</p>
 <div class="grid">
 <div class="field"><label for="provider">Провайдер</label><select id="provider"><option value="ollama">Ollama — локально</option><option value="vega">ВЕГА API</option><option value="openai_compatible">Другой OpenAI-совместимый API</option></select></div>
-<div class="field"><label for="model">Модель</label><select id="model"><option value="">Загружаю список моделей…</option></select><input id="model-filter" type="search" placeholder="Фильтр моделей: например, qwen или ernie" autocomplete="off"><input id="model-custom" style="display:none" placeholder="ID модели вручную" autocomplete="off"><div id="model-hint" class="muted small"></div></div>
+<div class="field"><label for="model">Модель</label><select id="model"><option value="">Загружаю список моделей…</option></select><input id="model-filter" type="search" placeholder="Фильтр моделей: например, qwen или ernie" autocomplete="off"><label class="small" style="display:flex;gap:7px;align-items:center"><input type="checkbox" id="model-free-only" style="width:auto"> Только бесплатные</label><input id="model-custom" style="display:none" placeholder="ID модели вручную" autocomplete="off"><div id="model-hint" class="muted small"></div></div>
+<div class="field"><label for="free-model">Бесплатные модели (OpenCode)</label><select id="free-model"><option value="">Загружаю список…</option></select><div class="row"><button class="btn" id="apply-free-model" type="button">Выбрать и применить</button><span id="free-model-hint" class="muted small"></span></div><div class="muted small">Список бесплатных чат-моделей из OpenCode и каталога провайдера. Выбор сразу сохраняет провайдера, адрес и модель.</div></div>
 <div class="field"><label for="base-url">Адрес API</label><input id="base-url" placeholder="http://localhost:11434"></div>
 <div class="field"><label for="api-key">API-ключ</label><input id="api-key" type="password" autocomplete="new-password" placeholder="Оставь пустым, чтобы не менять сохранённый ключ"><div id="key-state" class="muted small"></div></div>
 </div>
@@ -373,19 +375,21 @@ function renderModelOptions(wanted){
     setCustomModelVisible(false); $('model-hint').textContent=''; return;
   }
   const filter=($('model-filter').value||'').trim().toLowerCase();
-  const filtered=availableModels.filter(m=>!filter||m.id.toLowerCase().includes(filter)||(m.label||'').toLowerCase().includes(filter));
+  const freeOnly=$('model-free-only').checked;
+  const filtered=availableModels.filter(m=>(!freeOnly||m.free)&&(!filter||m.id.toLowerCase().includes(filter)||(m.label||'').toLowerCase().includes(filter)));
   sel.innerHTML='';
   if(wanted && wanted!==CUSTOM_MODEL && availableModels.length && !availableModels.some(m=>m.id===wanted)){
     const o=document.createElement('option'); o.value=wanted; o.textContent=wanted+' (текущая)'; sel.appendChild(o);
   }
-  filtered.forEach(m=>{const o=document.createElement('option'); o.value=m.id; o.textContent=(m.label&&m.label!==m.id)?m.label+' — '+m.id:m.id; sel.appendChild(o);});
+  filtered.forEach(m=>{const o=document.createElement('option'); o.value=m.id; o.textContent=(m.free?'🆓 ':'')+((m.label&&m.label!==m.id)?m.label+' — '+m.id:m.id); sel.appendChild(o);});
   const custom=document.createElement('option'); custom.value=CUSTOM_MODEL; custom.textContent='Свой ID модели…'; sel.appendChild(custom);
   const values=[...sel.options].map(o=>o.value);
   if(wanted && values.includes(wanted)) sel.value=wanted;
   else if(wanted===CUSTOM_MODEL || !availableModels.length) sel.value=CUSTOM_MODEL;
   else if(filtered.length) sel.value=filtered[0].id;
   setCustomModelVisible(sel.value===CUSTOM_MODEL);
-  $('model-hint').textContent=availableModels.length?('Моделей: '+availableModels.length+(filter?' · показано: '+filtered.length+' · сохранённая модель может быть скрыта фильтром':'')):'Список пуст — укажи ID модели вручную.';
+  const freeCount=availableModels.filter(m=>m.free).length;
+  $('model-hint').textContent=availableModels.length?('Моделей: '+availableModels.length+' · бесплатных: '+freeCount+(freeOnly?' · фильтр включён':'')+(filter?' · показано: '+filtered.length+' · сохранённая модель может быть скрыта фильтром':'')):'Список пуст — укажи ID модели вручную.';
 }
 async function loadModelList(wanted){
   const seq=++modelLoadSeq;
@@ -413,10 +417,41 @@ async function loadModelList(wanted){
 }
 $('model').addEventListener('change',()=>setCustomModelVisible($('model').value===CUSTOM_MODEL));
 $('model-filter').addEventListener('input',()=>renderModelOptions(currentModel()));
+$('model-free-only').addEventListener('change',()=>renderModelOptions(currentModel()));
+async function loadFreeModels(){
+  const sel=$('free-model');
+  try{
+    const r=await api('/api/free-models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:$('provider').value,base_url:$('base-url').value,api_key:$('api-key').value})});
+    const models=r.models||[];
+    sel.innerHTML='';
+    if(!models.length){const o=document.createElement('option');o.value='';o.textContent='Бесплатные модели не найдены';sel.appendChild(o);}
+    const currentProvider=$('provider').value;
+    models.forEach(m=>{const o=document.createElement('option');o.value=m.id;o.textContent=(m.provider&&m.provider!==currentProvider?'['+m.provider+'] ':'')+((m.label&&m.label!==m.id)?m.label+' — '+m.id:m.id);o.dataset.provider=m.provider||'';o.dataset.base=m.base_url||'';sel.appendChild(o);});
+    const src=r.source==='opencode'?'OpenCode':r.source==='opencode+catalog'?'OpenCode + каталог':'каталог провайдера';
+    $('free-model-hint').textContent=models.length?(models.length+' шт. · источник: '+src):(r.note||'Список пуст');
+    const saved=currentModel();
+    if(saved && models.some(m=>m.id===saved)) sel.value=saved;
+  }catch(e){
+    sel.innerHTML='';const o=document.createElement('option');o.value='';o.textContent='Не удалось загрузить список';sel.appendChild(o);
+    $('free-model-hint').textContent=e.message;
+  }
+}
+$('apply-free-model').onclick=async()=>{
+  const sel=$('free-model'); const opt=sel.options[sel.selectedIndex];
+  if(!opt||!opt.value){status('ai-status','Сначала выбери бесплатную модель.','error');return;}
+  const provider=opt.dataset.provider||$('provider').value;
+  $('provider').value=provider;
+  $('base-url').value=opt.dataset.base||defaultBase(provider);
+  $('model-filter').value='';
+  status('ai-status','Применяю бесплатную модель '+opt.value+'…');
+  await loadModelList(opt.value);
+  $('save-ai').click();
+};
 $('provider').addEventListener('change',async () => {
   const p=$('provider').value; $('base-url').value=defaultBase(p);
   availableModels=[]; modelsLoaded=false; $('model-filter').value=''; $('model-custom').value='';
   await loadModelList(preferredModel(p));
+  await loadFreeModels();
 });
 async function loadConfig(){
   try{
@@ -424,6 +459,7 @@ async function loadConfig(){
     $('key-state').textContent=c.has_api_key?'Ключ уже сохранён на сервере.':'Для этого провайдера ключ пока не сохранён.';
     status('ai-status','Текущая конфигурация: '+c.provider+' · '+c.model,'ok');
     await loadModelList(c.model);
+    await loadFreeModels();
     try{const h=await api('/api/health');$('provider-health').textContent='Здоровье провайдера: '+(h.reachable?'доступно':'недоступно')+' ('+h.detail+') · campaign.db: '+(h.campaign_db?'есть':'нет')+' · realmai.db: '+(h.realmai_db?'есть':'нет');}catch(e){}
   }catch(e){status('ai-status',e.message,'error');}
 }
@@ -1648,6 +1684,204 @@ def list_bestiary(query: str = "") -> list[dict[str, Any]]:
             ],
         })
     return result
+
+
+# --- Free-model picker -------------------------------------------------------
+# The admin panel offers a shortcut for choosing a free model. The curated
+# list comes from the user's OpenCode config (the same models OpenCode shows
+# as «бесплатная»), merged with the live provider catalog so nothing is
+# missing when the config is absent or stale.
+
+OPENCODE_CONFIG_CANDIDATES = (
+    Path.home() / ".config" / "opencode" / "opencode.json",
+    Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
+    / "opencode"
+    / "opencode.json",
+)
+
+_NON_CHAT_MODEL_TOKENS = (
+    "embed", "lyria", "image", "video", "transcribe", "tts", "rerank",
+    "moderation",
+)
+
+
+def _model_is_free(item: dict[str, Any]) -> bool:
+    """True for zero-priced chat models, in either catalog shape.
+
+    VEGA/OpenRouter expose ``pricing.prompt``/``completion``; OpenCode Zen
+    nests prices under ``pricing.text.input.price``/``output.price``.
+    """
+    pricing = item.get("pricing") or {}
+    if isinstance(pricing, dict):
+        prompt = pricing.get("prompt")
+        completion = pricing.get("completion")
+        if prompt is not None and completion is not None:
+            try:
+                if float(prompt) == 0 and float(completion) == 0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+        text = pricing.get("text")
+        if isinstance(text, dict):
+            try:
+                input_price = float((text.get("input") or {}).get("price"))
+                output_price = float((text.get("output") or {}).get("price"))
+                if input_price == 0 and output_price == 0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+    model_id = str(item.get("id") or "").lower()
+    name = str(item.get("name") or "").lower()
+    return (
+        model_id.endswith(":free")
+        or model_id.endswith("-free")
+        or "бесплатн" in name
+        or "(free)" in name
+        or " free" in name
+    )
+
+
+def _model_is_chat(item: dict[str, Any]) -> bool:
+    """Reject embeddings/media endpoints that cannot answer a game turn."""
+    model_type = str(item.get("type") or "").strip().lower()
+    if model_type:
+        return model_type == "chat"
+    architecture = item.get("architecture") or {}
+    outputs = architecture.get("output_modalities")
+    if outputs and list(outputs) != ["text"]:
+        return False
+    model_id = str(item.get("id") or "").lower()
+    return not any(token in model_id for token in _NON_CHAT_MODEL_TOKENS)
+
+
+def _entry_is_free(model_id: str, name: str) -> bool:
+    model_id = model_id.lower()
+    name = name.lower()
+    return (
+        model_id.endswith(":free")
+        or model_id.endswith("-free")
+        or "бесплатн" in name
+        or "(free)" in name
+    )
+
+
+def _opencode_config_path() -> Path | None:
+    seen: set[Path] = set()
+    for candidate in OPENCODE_CONFIG_CANDIDATES:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def opencode_free_models() -> list[dict[str, Any]]:
+    """Free chat models curated in the local OpenCode config, or [].
+
+    The config is optional: a missing or malformed file simply falls back to
+    the live provider catalog, so the panel never breaks because of it.
+    """
+    path = _opencode_config_path()
+    if path is None:
+        return []
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    providers = config.get("providers") or config.get("provider") or {}
+    if not isinstance(providers, dict):
+        return []
+
+    found: list[dict[str, Any]] = []
+    for provider_key, provider_cfg in providers.items():
+        key = str(provider_key or "").strip().lower()
+        if key not in PROVIDER_DEFAULTS or not isinstance(provider_cfg, dict):
+            continue
+        settings = provider_cfg.get("settings") or provider_cfg.get("options") or {}
+        base_url = str(
+            settings.get("baseURL")
+            or settings.get("baseUrl")
+            or provider_cfg.get("baseURL")
+            or PROVIDER_DEFAULTS[key]["base_url"]
+        ).strip().rstrip("/")
+        models = provider_cfg.get("models") or {}
+        if isinstance(models, list):
+            entries = [
+                (str(model.get("modelID") or model.get("id") or ""), model)
+                for model in models
+                if isinstance(model, dict)
+            ]
+        elif isinstance(models, dict):
+            entries = [
+                (str(value.get("modelID") or value.get("id") or slug), value)
+                for slug, value in models.items()
+                if isinstance(value, dict)
+            ]
+        else:
+            continue
+        for model_id, entry in entries:
+            if not model_id or entry.get("disabled"):
+                continue
+            name = str(entry.get("name") or model_id)
+            if not _entry_is_free(model_id, name):
+                continue
+            capabilities = entry.get("capabilities") or {}
+            if capabilities.get("tools") is False:
+                continue
+            found.append({
+                "id": model_id,
+                "label": name,
+                "provider": key,
+                "base_url": base_url,
+                "source": "opencode",
+            })
+    return found
+
+
+def _fetch_provider_models(
+    provider: str, base_url: str, api_key: str = "",
+) -> list[dict[str, Any]]:
+    """Normalized model catalog for one provider (raises on transport errors)."""
+    headers = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    endpoint = f"{base_url}/api/tags" if provider == "ollama" else f"{base_url}/models"
+    response = httpx.get(endpoint, headers=headers, timeout=20.0, trust_env=False)
+    response.raise_for_status()
+    payload = response.json()
+    models: list[dict[str, Any]] = []
+    if provider == "ollama":
+        values = payload.get("models", []) if isinstance(payload, dict) else []
+        for item in values:
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            models.append({
+                "id": str(item["name"]),
+                "label": str(item["name"]),
+                "free": False,
+                "chat": True,
+            })
+        return models
+    values = payload.get("data", []) if isinstance(payload, dict) else []
+    for item in values:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        model_id = str(item["id"])
+        models.append({
+            "id": model_id,
+            "label": str(item.get("name") or model_id),
+            "owned_by": item.get("owned_by"),
+            "free": _model_is_free(item),
+            "chat": _model_is_chat(item),
+            "context": item.get("context_length")
+            or (item.get("limit") or {}).get("context"),
+        })
+    return models
 
 
 def provider_health() -> dict[str, Any]:
@@ -4864,6 +5098,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                 })
             elif path == "/api/models":
                 self._models()
+            elif path == "/api/free-models":
+                self._free_models()
             elif path == "/api/health":
                 self._json(200, provider_health())
             elif path == "/api/bestiary":
@@ -4957,46 +5193,86 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         configured_base = settings["base_url"] if provider == settings["provider"] else PROVIDER_DEFAULTS[provider]["base_url"]
         base_url = str(override.get("base_url") or configured_base).strip().rstrip("/")
-        headers = {}
         api_key = str(override.get("api_key") or get_provider_api_key(provider)).strip()
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
         if provider == "vega" and not api_key:
             self._json(400, {"error": "Добавь VEGA_API_KEY в поле API-ключ или сохрани его в локальном .env."})
             return
-        if provider == "ollama":
-            endpoint = f"{base_url}/api/tags"
-        else:
-            if not base_url:
-                self._json(400, {"error": "Укажи адрес OpenAI-совместимого API."})
-                return
-            endpoint = f"{base_url}/models"
+        if provider != "ollama" and not base_url:
+            self._json(400, {"error": "Укажи адрес OpenAI-совместимого API."})
+            return
         try:
-            response = httpx.get(endpoint, headers=headers, timeout=20.0, trust_env=False)
-            response.raise_for_status()
-            payload = response.json()
-            if provider == "ollama":
-                values = payload.get("models", []) if isinstance(payload, dict) else []
-                models = [{"id": item.get("name", ""), "label": item.get("name", "")} for item in values if isinstance(item, dict) and item.get("name")]
-            else:
-                values = payload.get("data", []) if isinstance(payload, dict) else []
-                models = []
-                for item in values:
-                    if not isinstance(item, dict) or not item.get("id"):
-                        continue
-                    models.append({
-                        "id": str(item["id"]),
-                        "label": str(item.get("name") or item["id"]),
-                        "owned_by": item.get("owned_by"),
-                    })
+            models = _fetch_provider_models(provider, base_url, api_key)
+            free_count = sum(1 for model in models if model.get("free"))
             note = ""
             if provider == "vega":
                 note = "Каталог API может не включать :free модели; доступность и цены проверяй в кабинете ВЕГА."
-            self._json(200, {"models": models, "note": note})
+            if free_count:
+                note = (note + " · " if note else "") + f"Бесплатных моделей: {free_count}."
+            self._json(200, {"models": models, "note": note, "free_count": free_count})
         except httpx.HTTPStatusError as exc:
             self._json(502, {"error": f"Сервис моделей вернул HTTP {exc.response.status_code}."})
         except (httpx.HTTPError, ValueError) as exc:
             self._json(502, {"error": f"Не удалось получить список моделей: {exc}"})
+
+    def _free_models(self, override: dict[str, Any] | None = None) -> None:
+        """Free chat models: OpenCode's curated list + the live catalog."""
+        settings = load_provider_settings()
+        override = override or {}
+        provider = str(override.get("provider") or settings["provider"]).strip().lower()
+        if provider not in PROVIDER_DEFAULTS:
+            self._json(400, {"error": "Неизвестный провайдер ИИ."})
+            return
+        configured_base = settings["base_url"] if provider == settings["provider"] else PROVIDER_DEFAULTS[provider]["base_url"]
+        base_url = str(override.get("base_url") or configured_base).strip().rstrip("/")
+        api_key = str(override.get("api_key") or get_provider_api_key(provider)).strip()
+
+        curated = opencode_free_models()
+        catalog: list[dict[str, Any]] = []
+        catalog_error = ""
+        if base_url:
+            try:
+                for model in _fetch_provider_models(provider, base_url, api_key):
+                    if model.get("free") and model.get("chat"):
+                        catalog.append({
+                            **model,
+                            "provider": provider,
+                            "base_url": base_url,
+                            "source": "catalog",
+                        })
+            except (httpx.HTTPError, ValueError) as exc:
+                catalog_error = str(exc)
+
+        merged: dict[str, dict[str, Any]] = {}
+        for model in curated:
+            merged[model["id"]] = model
+        for model in catalog:
+            existing = merged.get(model["id"])
+            if existing is not None:
+                existing.setdefault("base_url", model["base_url"])
+                existing.setdefault("context", model.get("context"))
+            else:
+                merged[model["id"]] = model
+        models = sorted(
+            merged.values(),
+            key=lambda model: (str(model.get("label") or "").casefold(), model["id"]),
+        )
+        if curated and catalog:
+            source = "opencode+catalog"
+        elif curated:
+            source = "opencode"
+        else:
+            source = "catalog"
+        note = ""
+        if not models and catalog_error:
+            note = f"Каталог недоступен: {catalog_error}"
+        elif not models:
+            note = "Бесплатные модели не найдены — укажи ID модели вручную."
+        self._json(200, {
+            "models": models,
+            "source": source,
+            "free_count": len(models),
+            "note": note,
+        })
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
@@ -5006,6 +5282,8 @@ class AdminHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/models":
                 self._models(self._read_json())
+            elif path == "/api/free-models":
+                self._free_models(self._read_json())
             elif path == "/api/config":
                 payload = self._read_json()
                 result = save_provider_settings(
