@@ -744,7 +744,7 @@ class SkillCheckTests(unittest.TestCase):
     def test_skill_check_is_detected_even_without_selected_character(self):
         with patch("main.characters.get_active_character", return_value=None):
             result = detect_required_check(100, 200, "Я крадусь мимо стражника.")
-        self.assertEqual(result, ("скрытность", 15, None, "Попытка остаться незамеченным"))
+        self.assertEqual(result, ("скрытность", 18, None, "Попытка остаться незамеченным"))
 
     def test_dm_skill_roll_request_is_saved_as_pending_check(self):
         active = {"id": 42}
@@ -804,7 +804,7 @@ class SkillCheckTests(unittest.TestCase):
             result,
             (
                 "save:strength",
-                15,
+                12,
                 7,
                 "Спасбросок по прямому запросу игрока",
             ),
@@ -837,10 +837,11 @@ class SkillCheckTests(unittest.TestCase):
             )
         )
 
-    def test_dm_roll_request_without_dc_defaults_to_dc15(self):
+    def test_dm_roll_request_without_dc_defaults_to_dc12(self):
         # Live regression: the narrator asked "Брось проверку Убеждения
         # (Харизма), " and cut off without a DC; the check must still be
-        # issued (default DC 15) instead of being silently dropped.
+        # issued (moderate tier DC 12 of the 5/8/10/12/15/18 scale)
+        # instead of being silently dropped.
         result = detect_pending_check_from_answer(
             "Брось Восприятие d20.",
             {"id": 42},
@@ -849,7 +850,7 @@ class SkillCheckTests(unittest.TestCase):
             result,
             (
                 "восприятие",
-                15,
+                12,
                 42,
                 "Проверка, назначенная мастером",
             ),

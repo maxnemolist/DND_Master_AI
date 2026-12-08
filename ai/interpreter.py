@@ -117,6 +117,24 @@ class Interpreter:
                 confidence=0.9,
             )
 
+        # Narrative recall questions («расскажи, как мы встретились с
+        # Гномом») are addressed to the narrator, not to an NPC: classify
+        # them as QUESTION deterministically so the 4B model cannot
+        # derail them into an unparseable payload (live failure
+        # 2026-12-08: {"action": null} ×3 retries → "не понял намерение").
+        if _is_recall_question(player_text):
+            logger.info(
+                "INTERPRET deterministic recall question %r (no model call)",
+                player_text[:100],
+            )
+            return InterpretedAction(
+                action_type=ActionType.QUESTION,
+                actor_name=actor_name,
+                talk_topic=player_text,
+                raw_input=player_text,
+                confidence=0.9,
+            )
+
         user_content = self._build_user_message(
             player_text, actor_name, scene_context,
         )
@@ -147,6 +165,9 @@ class Interpreter:
             )
 
         raw_action = data.get("action_type")
+        if raw_action is None:
+            # The 4B model sometimes emits the key as just "action".
+            raw_action = data.get("action")
         action_type = _lookup_action_type(raw_action)
         if action_type is None:
             raise LLMParseError(
@@ -384,6 +405,12 @@ def _ru_phrase_exit_matches(phrase: str, exits: list[str]) -> list[str]:
     "я иду к старосте" → exit "Староста"; "иду к травнице Эдде" → "Травница".
     The generic matcher compares whole phrases, which fails on Russian
     case inflections (старосте ≠ староста), so match word-by-word stems.
+
+    Scoring instead of any-hit: exact stem equality scores 2, a prefix
+    (inflection) match 1, a high fuzzy match 0.5. Only exits tied at
+    the best score are returned, so «старый замок» prefers «Старый
+    замок» (2 stems) over «Лес Старых Корней» (1 fuzzy stem) instead
+    of being declared ambiguous and left to the LLM.
     """
     import difflib
 
@@ -392,31 +419,31 @@ def _ru_phrase_exit_matches(phrase: str, exits: list[str]) -> list[str]:
     phrase_stems -= filler
     if not phrase_stems:
         return []
-    matched: list[str] = []
+    scored: list[tuple[float, str]] = []
     for exit_name in exits:
         exit_stems = {_ru_word_stem(w) for w in exit_name.split() if len(w.strip()) > 1}
-        hit = False
+        score = 0.0
         for stem in phrase_stems:
+            best = 0.0
             for exit_stem in exit_stems:
                 if stem == exit_stem:
-                    hit = True
-                    break
-                if len(stem) >= 3 and len(exit_stem) >= 3 and (
+                    best = max(best, 2.0)
+                elif len(stem) >= 3 and len(exit_stem) >= 3 and (
                     exit_stem.startswith(stem) or stem.startswith(exit_stem)
                 ):
-                    hit = True
-                    break
-                if (
+                    best = max(best, 1.0)
+                elif (
                     len(stem) >= 4 and len(exit_stem) >= 4
-                    and difflib.SequenceMatcher(None, stem, exit_stem).ratio() >= 0.8
+                    and difflib.SequenceMatcher(None, stem, exit_stem).ratio() >= 0.85
                 ):
-                    hit = True
-                    break
-            if hit:
-                break
-        if hit:
-            matched.append(exit_name)
-    return matched
+                    best = max(best, 0.5)
+            score += best
+        if score > 0:
+            scored.append((score, exit_name))
+    if not scored:
+        return []
+    best_score = max(score for score, _name in scored)
+    return [name for score, name in scored if score == best_score]
 
 
 _RU_MOVE_PHRASE_RE = re.compile(
@@ -425,6 +452,32 @@ _RU_MOVE_PHRASE_RE = re.compile(
     r"\s*(?:обратно\s+)?(?:к|в|на|во|ко)?\s*(.+)$",
     re.IGNORECASE,
 )
+
+
+def _is_recall_question(player_text: str) -> bool:
+    """True for narrator-addressed recall questions about past events.
+
+    «Расскажи, как мы встретились с Гномом», «помнишь, как мы выбрались
+    из шахты?» — QUESTION (answered from campaign memory in the scene
+    context), not an action. Questions explicitly addressed to an NPC
+    («я спрашиваю у Эдды, что случилось…») stay Talk and are excluded.
+    Questions about the immediate surroundings («где я нахожусь») are
+    handled by the VK orientation shortcut before the pipeline.
+    """
+    text = (player_text or "").strip()
+    if not text:
+        return False
+    lowered = text.casefold().replace("ё", "е")
+    if re.search(r"\b(?:спрашиваю|говорю|обращаюсь|спроси)\b.{0,40}\b(?:у|к)\b", lowered):
+        return False
+    if re.match(r"(?:расскажи|вспомни|помнишь|напомни)\b", lowered):
+        return bool(re.search(r"\b(?:как|что|кто|когда|где|мы|ты|он|она)\b", lowered))
+    return bool(
+        re.search(
+            r"\bкак мы\b.{0,40}\b(?:встрет|познаком|оказал|выбрал|спасал|убежал|побежал|пришли|добрал)",
+            lowered,
+        )
+    )
 
 
 def _recover_declared_russian_move(

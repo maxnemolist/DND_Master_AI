@@ -554,6 +554,67 @@ def format_journal_entries(
 
 QUEST_STATUSES = ("active", "completed", "failed")
 
+# Generic words carry no topic: imperatives/function words shared by
+# almost every task line must not make distinct quests look alike.
+_DEDUP_STOP_WORDS = {
+    "нужно", "надо", "сейчас", "туда", "сюда", "пожалуйста", "игрок",
+    "персонаж", "него", "ему", "его", "тебя", "тебе", "вами", "сами",
+    "сам", "сама", "себя", "себе", "что", "как", "это", "вот", "там",
+    "здесь", "очень", "только", "потому", "когда", "если", "будет",
+}
+_DEDUP_STOP_STEMS = {
+    "сход", "идит", "найд", "принес", "привед", "разбер", "провер",
+    "осмотр", "выясн", "помог", "нужн",
+}
+_DEDUP_SUFFIXES = (
+    "иями", "ями", "ами", "ыми", "ими", "ого", "его", "ому", "ему",
+    "ых", "ах", "ях", "ов", "ев", "ам", "ям", "ом", "ем", "ой", "ый",
+    "ая", "яя", "ое", "ые", "ую", "юю", "ите", "ешь", "ете", "ить",
+    "ать", "ять", "ыть", "ет", "ит", "ут", "ют", "ла", "ло", "ли",
+    "ок", "ка", "а", "я", "у", "ю", "е", "о", "и", "ы", "й", "ь",
+)
+
+
+def _dedup_stem(word: str) -> str:
+    for refl in ("ся", "сь"):
+        if word.endswith(refl) and len(word) - len(refl) >= 3:
+            word = word[: -len(refl)]
+            break
+    for suffix in _DEDUP_SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: -len(suffix)]
+    return word
+
+
+def dedup_content_stems(text: str) -> set[str]:
+    """Content stems used for paraphrase de-duplication."""
+    stems: set[str] = set()
+    for word in re.findall(r"[a-zа-яё]{4,}", str(text or "").casefold().replace("ё", "е")):
+        if word in _DEDUP_STOP_WORDS:
+            continue
+        stem = _dedup_stem(word)
+        if stem not in _DEDUP_STOP_STEMS:
+            stems.add(stem)
+    return stems
+
+
+def shared_dedup_stems(a: str, b: str) -> int:
+    return len(dedup_content_stems(a) & dedup_content_stems(b))
+
+
+def is_paraphrase_duplicate(text: str, candidates, *, min_shared: int = 3) -> bool:
+    """True when ``text`` shares ≥3 content stems with any candidate.
+
+    Three paraphrased castings of the same assignment («Сходи к
+    глухому привратнику Лудвигу в старый замок и проверь свет в окне»
+    / «…к воротам замка и разберись, что он видел в ту ночь пожара»)
+    share глух-/привр-/лудв-/зам- stems; distinct tasks about the
+    same NPC normally share fewer.
+    """
+    if not str(text or "").strip():
+        return False
+    return any(shared_dedup_stems(text, str(c)) >= min_shared for c in candidates)
+
 
 def create_quest(
     campaign_id: str,
@@ -571,6 +632,16 @@ def create_quest(
     path = db_path or _db_path()
     with sqlite3.connect(path) as db:
         _ensure_campaign_tables(db)
+        # Paraphrase de-duplication: the same assignment re-cast by the
+        # model on later turns must not spawn a second active quest.
+        if giver_name:
+            for qid, qtitle in db.execute(
+                """SELECT id, title FROM campaign_quests
+                   WHERE campaign_id=? AND giver_name=? AND status='active'""",
+                (str(campaign_id), str(giver_name).strip()[:100]),
+            ).fetchall():
+                if shared_dedup_stems(cleaned_title, str(qtitle)) >= 3:
+                    return int(qid)
         db.execute(
             """
             INSERT OR IGNORE INTO campaign_quests

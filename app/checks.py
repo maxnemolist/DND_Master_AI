@@ -9,6 +9,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from engine.skill_check import (
+    DC_TIERS,
+    EASY_DC,
+    HARD_DC,
+    MODERATE_DC,
+    STANDARD_DC,
+    VERY_EASY_DC,
+    VERY_HARD_DC,
+)
+
 
 @dataclass(frozen=True)
 class SkillCheck:
@@ -257,12 +267,118 @@ _NEGATED_ACTION = re.compile(
 )
 
 
-def infer_skill_check(text: str, dc: int = 15) -> SkillCheck | None:
+# Difficulty wording -> tier of the canonical scale
+# (engine.skill_check.DC_TIERS = 5/8/10/12/15/18). Checked from the
+# hardest tier down, so "очень сложно" (18) beats the plain "сложно"
+# (15) it contains as a substring, and trivial wording ("проще
+# простого", 5) beats the "просто" easy marker (8) inside it.
+_VERY_HARD_MARKERS = (
+    "почти невозможно",
+    "практически невозможно",
+    "смертельно опасн",
+    "очень сложн",
+    "очень трудн",
+    "очень опасн",
+    "сложнейш",
+    "героическ",
+    "экстремальн",
+    "нереальн",
+)
+_HARD_MARKERS = (
+    "сложн",
+    "трудн",
+    "тяжел",
+    "опасн",
+    "рискованн",
+)
+_TRIVIAL_MARKERS = (
+    "проще простого",
+    "совсем просто",
+    "очень просто",
+    "без труда",
+    "пустяк",
+    "тривиальн",
+)
+_EASY_MARKERS = ("легко", "просто", "незаметн")
+# Routine-but-not-automatic: careful/ordinary execution of a normal task.
+_STANDARD_MARKERS = (
+    "внимательн",
+    "обычн",
+    "привычн",
+    "спокойн",
+    "не спеша",
+    "неспеш",
+    "размеренн",
+    "осторожн",
+    "аккуратн",
+)
+_GUARD_MARKERS = ("стражник", "стражника", "караул", "часовые", "часового", "стража")
+_CONTESTED_SKILLS = ("скрытность", "обман", "ловкость рук")
+# Forcing a door is the door-bypass check (world.interactions
+# DOOR_BYPASS_DC = 15); the VK tier must agree with the pipeline DC.
+_FORCE_DOOR_MARKERS = ("выбива", "выбит", "лома", "слома", "снош", "взлам")
+
+
+def tier_dc_for_text(text: str, skill_key: str | None = None) -> int:
+    """Difficulty tier (5/8/10/12/15/18) inferred from the action wording.
+
+    The returned DC always comes from the canonical scale
+    (:data:`engine.skill_check.DC_TIERS`); only an explicit ``dc``
+    passed to :func:`infer_skill_check` by the caller overrides it.
+
+    - 18 (very hard): explicit extreme wording ("очень сложно",
+      "почти невозможно"), a contested act against a guard
+      (sneaking/lying/pickpocketing past a стражник), an iron door
+      forced by Athletics, or a hard-marked lockpick ("сложный замок").
+    - 15 (hard): plain hard wording ("сложно", "опасно"), lockpicking
+      a lock and forcing a door (both match ``DOOR_BYPASS_DC``).
+    - 5 (trivial) / 8 (easy): "проще простого" / "легко" wording.
+    - 10 (standard): routine careful execution ("внимательно",
+      "обычно", "осторожно").
+    - 12 (moderate): everything else — the ordinary adventuring
+      check, *not* a flat 15.
+    """
+    normalized = re.sub(r"\s+", " ", str(text or "").lower().replace("ё", "е"))
+    has_hard_marker = any(marker in normalized for marker in _HARD_MARKERS)
+    if any(marker in normalized for marker in _VERY_HARD_MARKERS):
+        return VERY_HARD_DC
+    if skill_key in _CONTESTED_SKILLS and any(
+        marker in normalized for marker in _GUARD_MARKERS
+    ):
+        return VERY_HARD_DC
+    if skill_key == "атлетика" and "железн" in normalized and "двер" in normalized:
+        return VERY_HARD_DC
+    is_lockpick = "отмычк" in normalized or (
+        "замок" in normalized
+        and any(marker in normalized for marker in ("вскрыв", "взлам"))
+    )
+    if is_lockpick:
+        return VERY_HARD_DC if has_hard_marker else HARD_DC
+    is_force_door = "двер" in normalized and any(
+        marker in normalized for marker in _FORCE_DOOR_MARKERS
+    )
+    if is_force_door:
+        return HARD_DC
+    if has_hard_marker:
+        return HARD_DC
+    if any(marker in normalized for marker in _TRIVIAL_MARKERS):
+        return VERY_EASY_DC
+    if any(marker in normalized for marker in _EASY_MARKERS):
+        return EASY_DC
+    if any(marker in normalized for marker in _STANDARD_MARKERS):
+        return STANDARD_DC
+    return MODERATE_DC
+
+
+def infer_skill_check(text: str, dc: int | None = None) -> SkillCheck | None:
     """Return a likely physical skill check, or None for ordinary actions.
 
     This is deliberately deterministic: a model cannot silently turn a
     meaningful skill action into an automatic success. Negated actions and
     routine actions do not request dice.
+
+    ``dc=None`` (default) tiers the difficulty from the wording
+    (see :func:`tier_dc_for_text`); an explicit ``dc`` always wins.
     """
     if not isinstance(text, str) or not text.strip():
         return None
@@ -271,16 +387,19 @@ def infer_skill_check(text: str, dc: int = 15) -> SkillCheck | None:
     if _NEGATED_ACTION.search(normalized):
         return None
 
+    def _dc_for(skill_key: str) -> int:
+        return int(dc) if dc is not None else tier_dc_for_text(normalized, skill_key)
+
     if _DIRECT_CHECK_INTENT.search(normalized):
         for skill, pattern in _DIRECT_SKILL_NAMES.items():
             if re.search(pattern, normalized, re.IGNORECASE):
                 return SkillCheck(
                     skill,
-                    dc,
+                    _dc_for(skill),
                     f"Проверка {skill} по прямому запросу игрока",
                 )
 
     for skill, patterns, reason in _COMPILED:
         if any(pattern.search(normalized) for pattern in patterns):
-            return SkillCheck(skill, dc, reason)
+            return SkillCheck(skill, _dc_for(skill), reason)
     return None

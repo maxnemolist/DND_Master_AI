@@ -781,11 +781,12 @@ class DialogueJournalTests(_DbTestCase):
     def test_dialogue_fallback_requires_task_marker(self):
         from app.realm_service import _journal_npc_dialogue
 
+        # A vague appeal («помощь нужна нам всем») is neither an
+        # actionable quest nor lore — it must not journal at all.
         self.assertEqual(_journal_npc_dialogue(
             9001, "староста", [], "Помощь нужна нам всем, ветер зовёт тебя туда.",
-        ), 1)
-        quests = self.world.list_journal_entries(9001, "квест")
-        self.assertTrue(any("староста" in e["fact"] for e in quests))
+        ), 0)
+        self.assertEqual(self.world.list_journal_entries(9001, "квест"), [])
         self.assertEqual(_journal_npc_dialogue(
             9001, "староста", [], "Хорошая погода сегодня, не правда ли?",
         ), 0)
@@ -796,6 +797,38 @@ class DialogueJournalTests(_DbTestCase):
         ), 1)
         rumors = self.world.list_journal_entries(9001, "слух")
         self.assertTrue(any("исчезают" in e["fact"] for e in rumors))
+
+    def test_herb_greeting_is_not_a_quest_and_paraphrases_dedupe(self):
+        from app.realm_service import _is_actionable_quest_text, _journal_npc_dialogue
+
+        # Regression (2026-12-08): Edda's herb greeting contains «нужны»
+        # and used to spawn a "quest" on every rephrasing.
+        greeting = (
+            "Привет, Мефисто, конечно есть свежие лечебные травы — "
+            "подорожник и зверобой по три медяка за пучок, как раз сейчас они всем нужны."
+        )
+        self.assertFalse(_is_actionable_quest_text(greeting))
+        self.assertFalse(_is_actionable_quest_text("Нового поручения, пока не разберёшься, не будет"))
+        self.assertTrue(_is_actionable_quest_text(
+            "Сходи к глухому привратнику Лудвигу в старый замок и проверь, что горит в окне башни."
+        ))
+        written = _journal_npc_dialogue(9001, "Эдда", [], greeting)
+        # A pure greeting/price line journals nothing at all.
+        written += _journal_npc_dialogue(
+            9001, "Эдда", [],
+            "Конечно, подорожник и зверобой по три медяка за пучок — вот, держи, сейчас они всем очень нужны.",
+        )
+        self.assertEqual(written, 0)
+        self.assertEqual(self.world.list_journal_entries(9001, "квест"), [])
+        first = _journal_npc_dialogue(
+            9001, "Эдда", [],
+            "Сходи к глухому привратнику Лудвигу в старый замок и проверь, что за свет горит в окне башни.",
+        )
+        second = _journal_npc_dialogue(
+            9001, "Эдда", [],
+            "Сходи к глухому привратнику Лудвигу к воротам замка и разберись, что он видел в ту ночь пожара.",
+        )
+        self.assertEqual((first, second), (1, 0))
 
 
 class NpcQuestAgentTests(unittest.TestCase):

@@ -39,34 +39,67 @@ if TYPE_CHECKING:
     from world.npc import NPC
 
 __all__ = [
+    "DC_TIERS",
     "DEFAULT_SKILL_DC",
     "EASY_DC",
     "HARD_DC",
     "MODERATE_DC",
+    "STANDARD_DC",
     "VERY_EASY_DC",
     "VERY_HARD_DC",
     "compute_contest_dc",
     "compute_skill_check_dc",
     "infer_skill_from_text",
+    "snap_dc_to_tier",
 ]
 
 
 # ---------------------------------------------------------------------------
-# DC tiers (SRD 5e, simplified)
+# DC tiers (canonical difficulty scale)
 # ---------------------------------------------------------------------------
+# Every system-assigned skill-check DC comes from this six-tier scale:
+# 5 trivial, 8 easy, 10 standard (routine), 12 moderate (the ordinary
+# adventuring check), 15 hard, 18 very hard. Checks must not default to
+# one flat value (the old VK default of 15 for everything): the tier is
+# chosen by wording/scene context, and contested values are snapped to
+# the nearest tier. An explicit DC supplied by the caller/DM still wins
+# over this scale — snapping only applies to system-composed DCs.
 
 VERY_EASY_DC: int = 5
-EASY_DC: int = 10
+EASY_DC: int = 8
+STANDARD_DC: int = 10
 MODERATE_DC: int = 12
 HARD_DC: int = 15
-VERY_HARD_DC: int = 20
+VERY_HARD_DC: int = 18
+
+DC_TIERS: tuple[int, ...] = (
+    VERY_EASY_DC,
+    EASY_DC,
+    STANDARD_DC,
+    MODERATE_DC,
+    HARD_DC,
+    VERY_HARD_DC,
+)
+"""The canonical skill-check difficulty scale: ``(5, 8, 10, 12, 15, 18)``."""
 
 DEFAULT_SKILL_DC: int = MODERATE_DC
 """DC used by ``resolve_improvise_skill_check`` when no scene cue overrides it.
 
-12 sits between SRD "Easy" (10) and "Hard" (15) — adventuring-grade
-challenge for a non-trivial improvised action.
+12 (moderate) is the ordinary adventuring-grade challenge for a
+non-trivial improvised action — easy/trivial actions use the lower
+tiers, genuinely hard ones the upper tiers, instead of always 15.
 """
+
+
+def snap_dc_to_tier(dc: int) -> int:
+    """Snap an arbitrary DC to the nearest tier of :data:`DC_TIERS`.
+
+    Values below/above the scale clamp to its ends. On an exact
+    midpoint tie (e.g. 9 between 8 and 10) the higher tier wins, so a
+    contested check never gets easier by rounding.
+    """
+    value = int(dc)
+    return min(DC_TIERS, key=lambda tier: (abs(tier - value), -tier))
 
 # Per-skill defensive ability — the NPC stat that "fights back" when the
 # player rolls this skill against them. None means the skill has no
@@ -404,7 +437,11 @@ def compute_contest_dc(npc: "NPC", skill: Skill) -> int | None:
     dc = 10 + mod
     if skill in _DISPOSITION_AFFECTED_SKILLS:
         dc += _DISPOSITION_BIAS.get(npc.disposition.value, 0)
-    return max(dc, VERY_EASY_DC)
+    # Displayed DCs always come from the canonical scale: the raw
+    # 10 + mod + bias result is snapped to the nearest tier (and
+    # clamped to [5, 18] by the snap), preserving the ordering by NPC
+    # alertness/disposition without inventing off-scale values.
+    return snap_dc_to_tier(dc)
 
 
 def compute_skill_check_dc(
@@ -425,11 +462,13 @@ def compute_skill_check_dc(
     buff (anti-cheat audit, low finding). Player wording must never
     move a mechanical outcome.
 
-    The result is clamped to ``[VERY_EASY_DC, VERY_HARD_DC + 2]`` as a
-    safety net for future DC sources.
+    The result always comes from the canonical :data:`DC_TIERS` scale
+    ``(5, 8, 10, 12, 15, 18)``: contested values are snapped to the
+    nearest tier and the uncontested default is
+    :data:`DEFAULT_SKILL_DC` (12).
     """
     del text  # player wording must never influence the DC
     base = compute_contest_dc(target_npc, skill) if target_npc is not None else None
     if base is None:
         base = DEFAULT_SKILL_DC
-    return max(VERY_EASY_DC, min(base, VERY_HARD_DC + 2))
+    return snap_dc_to_tier(base)

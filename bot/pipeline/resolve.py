@@ -35,6 +35,7 @@ from engine.conditions import ActiveCondition, ConditionType, apply_condition
 from engine.dice import RollOutcome, roll_check
 from engine.inventory import EquipmentSlot, Weapon, equip_item, remove_item, unequip_item
 from engine.skill_check import (
+    DEFAULT_SKILL_DC,
     compute_skill_check_dc,
     infer_skill_from_text,
 )
@@ -189,6 +190,19 @@ async def resolve_mechanics(
     if at == ActionType.QUESTION:
         loc = location
         parts: list[str] = []
+        if action.raw_input:
+            parts.append(f"Player question: {action.raw_input}")
+        # Recall questions («как мы встретились») are answered from the
+        # campaign memory already folded into the VK scene context;
+        # say so explicitly so the narrator uses it instead of
+        # paraphrasing the room.
+        vk_context = getattr(session, "vk_context", None) if session else None
+        if vk_context:
+            parts.append(
+                "Recalled campaign memory is included in the scene "
+                "context (verified facts and relevant past messages); "
+                "answer the question from it when it applies."
+            )
         if loc:
             parts.append(f"Location: {loc.name}. {loc.description}")
             all_exits = loc.connections + loc.unlocked_exits
@@ -198,8 +212,11 @@ async def resolve_mechanics(
                 parts.append(f"Visible items: {', '.join(loc.items_available)}.")
             if loc.npcs_present:
                 parts.append(f"NPCs present: {', '.join(loc.npcs_present)}.")
-            if loc.state_flags:
-                active = [k for k, v in loc.state_flags.items() if v]
+            from world.interactions import get_visible_state_flags
+
+            visible_flags = get_visible_state_flags(loc)
+            if visible_flags:
+                active = [k for k, v in visible_flags.items() if v]
                 if active:
                     parts.append(f"Environment state: {', '.join(active)}.")
         arc = getattr(session, "story_arc", None) if session else None
@@ -331,6 +348,20 @@ async def resolve_mechanics(
                     player_intent=intent,
                     outcome_facts=facts,
                 )
+        # Searching (обыскиваю/осматриваю/проверяю…) must go through the
+        # SEARCH roll — interact_with_object would otherwise reveal a
+        # named trap/secret with no check at all when the interpreter
+        # classified the turn as INTERACT instead of SEARCH.
+        from world.interactions import _SEARCH_RE
+
+        if _SEARCH_RE.search(action.raw_input or ""):
+            return resolve_search_action(
+                action=action,
+                actor_name=actor_name,
+                location=location,
+                session=session,
+                side=side,
+            )
         interaction = interact_with_object(
             location,
             target_name=action.target_name,
@@ -529,7 +560,7 @@ async def resolve_flee(
     db_factory: Any,
     side: ResolveSideChannel,
 ) -> MechanicsOutcome:
-    """Roll DEX check (Acrobatics) DC 12 to escape combat.
+    """Roll DEX check (Acrobatics) at the moderate tier (DC 12) to flee.
 
     Success: combatant marked fled=True, removed from turn rotation.
     Failure: action_used=True, combatant stays in combat.
@@ -551,7 +582,7 @@ async def resolve_flee(
     dex_score = combatant.character.ability_scores.DEX
     dex_mod = compute_modifier(dex_score)
     expression = f"1d20+{dex_mod}" if dex_mod >= 0 else f"1d20{dex_mod}"
-    check = roll_check(expression, dc=12)
+    check = roll_check(expression, dc=DEFAULT_SKILL_DC)
     intent = build_player_intent(action)
 
     if check.outcome in (
@@ -562,13 +593,13 @@ async def resolve_flee(
         combatant.fled = True
         outcome_desc = (
             f"{action.actor_name} réussit à fuir "
-            f"(DEX {check.total} vs DC 12) et s'échappe du combat."
+            f"(DEX {check.total} vs DC {check.dc}) et s'échappe du combat."
         )
     else:
         combatant.action_budget.action_used = True
         outcome_desc = (
             f"{action.actor_name} échoue à fuir "
-            f"(DEX {check.total} vs DC 12) et reste bloqué en combat."
+            f"(DEX {check.total} vs DC {check.dc}) et reste bloqué en combat."
         )
 
     # Store dice roll for the caller to display as an embed.

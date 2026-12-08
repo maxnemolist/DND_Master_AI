@@ -504,7 +504,12 @@ def describe_scene_for_narrator(
     if location is not None:
         lines.append(f"## Location\n{location.name}\n{location.description}")
 
-        from world.interactions import describe_interactables, get_blocked_exits, get_exit_blocker
+        from world.interactions import (
+            describe_interactables,
+            get_blocked_exits,
+            get_exit_blocker,
+            get_visible_state_flags,
+        )
 
         all_exits = list(dict.fromkeys(location.connections + location.unlocked_exits))
         if all_exits:
@@ -556,8 +561,9 @@ def describe_scene_for_narrator(
                     npc_lines.append(" ".join(bits))
                 lines.append("## NPCs present\n" + "\n".join(npc_lines))
 
-        if location.state_flags:
-            active = [k.replace("_", " ") for k, v in location.state_flags.items() if v]
+        visible_flags = get_visible_state_flags(location)
+        if visible_flags:
+            active = [k.replace("_", " ") for k, v in visible_flags.items() if v]
             if active:
                 lines.append("## Environment state\n" + ", ".join(active))
 
@@ -636,11 +642,24 @@ def _describe_actor(session: "GameSession", actor_name: str) -> str:
                 break
 
     if character is None:
-        return f"## Acting character\n{actor_name}"
+        return (
+            f"## Acting character\n{actor_name}\n"
+            f"ACTOR OF THIS TURN: only {actor_name} performs this turn's "
+            "action. Other party members mentioned in the history are "
+            "bystanders unless the player's input explicitly names them "
+            "as acting — never swap the subject to a companion's name."
+        )
 
     lines = [
         "## Acting character",
         character.name,
+        (
+            f"ACTOR OF THIS TURN: only {character.name} performs this "
+            "turn's action. Other party members mentioned in the "
+            "history are bystanders unless the player's input "
+            "explicitly names them as acting — never swap the subject "
+            "to a companion's name."
+        ),
         (
             f"Race {character.race.value}, classe {character.char_class.value}, "
             f"niveau {character.level}."

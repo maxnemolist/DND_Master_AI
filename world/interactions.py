@@ -68,7 +68,12 @@ _FORCE_DOOR_RE = re.compile(
     re.IGNORECASE,
 )
 DOOR_BYPASS_DC = {"lockpick": 15, "force": 15}
-"""Skill-check DCs for opening a locked door without its key."""
+"""Skill-check DCs for opening a locked door without its key.
+
+15 is the hard tier of the canonical 5/8/10/12/15/18 scale
+(``engine.skill_check.HARD_DC``); the VK tiering in ``app/checks``
+mirrors it for lockpick/force-door actions.
+"""
 
 _NEGATED_INTERACTION_RE = re.compile(
     r"\bне\s+(?:(?:пытаюсь|буду|стану)\s+)?"
@@ -120,6 +125,13 @@ def sanitize_generated_state_flags(raw: object) -> dict[str, bool]:
         name = key.strip()
         if not name or len(name) > 240 or type(value) is not bool:
             continue
+        # Hidden trap/secret keys must be well-formed reserved keys with
+        # a colon-free name and no suffix, or they can never be parsed
+        # (and a malformed name could leak into scene context).
+        if name.casefold().startswith(("trap:", "secret:")):
+            parsed = _parse_reserved_key(name)
+            if parsed is None or parsed[3]:
+                continue
         clean[name] = value
         if len(clean) >= 100:
             break
@@ -244,6 +256,36 @@ def describe_interactables(location: Location | None) -> list[str]:
             status = "активирован" if state.activated else "не активирован"
             descriptions.append(f"{state.name} — {status}")
     return descriptions
+
+
+def get_visible_state_flags(location: Location | None) -> dict[str, bool]:
+    """State flags safe to show to the narrator/players.
+
+    Hidden traps/secrets (not yet discovered/found) are filtered out
+    entirely — dumping raw ``trap:<name>:armed=true`` keys into the
+    narrator context leaked their names before any search.
+    """
+    if location is None:
+        return {}
+    flags = location.state_flags or {}
+    visible_traps: set[str] = set()
+    visible_secrets: set[str] = set()
+    for state in get_interactables(location).values():
+        if state.kind == "trap" and (state.discovered or state.sprung or state.disarmed):
+            visible_traps.add(state.name.casefold())
+        elif state.kind == "secret" and state.found:
+            visible_secrets.add(state.name.casefold())
+    result: dict[str, bool] = {}
+    for key, value in flags.items():
+        parsed = _parse_reserved_key(str(key))
+        if parsed is not None:
+            kind, name, _prop, _suffix = parsed
+            if kind == "trap" and name.casefold() not in visible_traps:
+                continue
+            if kind == "secret" and name.casefold() not in visible_secrets:
+                continue
+        result[str(key)] = bool(value)
+    return result
 
 
 def resolve_search(

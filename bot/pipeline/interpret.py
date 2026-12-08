@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ai.client import LLMParseError
-from ai.interpreter import Interpreter
+from ai.interpreter import Interpreter, _is_recall_question
 from ai.models import InterpretedAction
 from ai.scene_context import SceneContext
 from bot.combat_entry import (
@@ -191,6 +191,24 @@ async def call_interpreter(
             log_label=f"ACTION campaign={campaign_id} interpret",
         )
     except LLMParseError:
+        # A question must never degrade into the low-confidence IMPROVISE
+        # confirmation («Я не до конца понял намерение»): recall
+        # questions and bare interrogatives fall back to QUESTION,
+        # which the orchestrator exempts from the confidence gate and
+        # the narrator answers from scene/memory context.
+        stripped = (player_text or "").strip()
+        if _is_recall_question(player_text) or stripped.endswith("?"):
+            logger.warning(
+                "ACTION campaign=%s interpret fallback→QUESTION raw=%r",
+                campaign_id, player_text[:100],
+            )
+            return InterpretedAction(
+                action_type=ActionType.QUESTION,
+                actor_name=actor_name,
+                talk_topic=player_text,
+                raw_input=player_text,
+                confidence=0.9,
+            )
         logger.warning(
             "ACTION campaign=%s interpret fallback→IMPROVISE raw=%r",
             campaign_id, player_text[:100],

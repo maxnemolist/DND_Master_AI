@@ -48,7 +48,10 @@ Return JSON only:
     "lever:<exact lever name>:unlocks:<exact destination name>": true,
     "mechanism:<exact mechanism name>:activated": false,
     "mechanism:<exact mechanism name>:unlocks:<exact destination name>": true,
-    "exit:<exact destination name>:unlocked": false
+    "exit:<exact destination name>:unlocked": false,
+    "trap:<exact trap name>:armed": true,
+    "trap:<exact trap name>:discovered": false,
+    "secret:<exact secret name>:found": false
   },
   "combat_zones": [
     {
@@ -121,6 +124,13 @@ Reserved key formats (names must not contain a colon):
   `mechanism:<name>:unlocks:<destination>` — true links activation to a route.
   The destination may be added to the available exits when the mechanism is used.
 - `exit:<destination>:unlocked` — false means blocked, true means unlocked.
+- `trap:<name>:armed` / `trap:<name>:discovered` — a hidden trap the players
+  can find with a successful Investigation/Perception search (SEARCH).
+  Emit at most one trap per location, only where a trap makes sense; the
+  trap name stays hidden from the players until discovered.
+- `secret:<name>:found` — a hidden feature (cache, compartment, inscription,
+  concealed passage clue) revealed by a successful search. At most one
+  secret per location; its name stays hidden until found.
 
 For a locked door, include open=false and locked=true. For a closed but
 unlocked door, include open=false and locked=false. For a lever, include

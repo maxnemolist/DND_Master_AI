@@ -55,6 +55,8 @@ SYSTEM_PROMPT = """
 - При проверке называй только навык, КС (если определена) и точный бонус.
 - Не объясняй правила, если игрок не просил объяснения.
 - Не предлагай список вариантов действий. Оставляй решение игроку.
+- Субъект действия — только активный персонаж игрока; спутника/второго персонажа партии не делай действующим лицом, если игрок явно не назвал его действующим.
+- Не повторяй в соседних ответах один и тот же жест или деталь NPC (рука на цепочке ключей, взгляд в сторону, похвала свежей побелке): особенность характера — разово и по уместному поводу, а не каждый обмен.
 - В диалогах NPC используй естественные короткие реплики.
 - Не используй таблицы и длинные списки во время обычной игры.
 
@@ -83,6 +85,7 @@ SYSTEM_PROMPT = """
 - Если нужна активная проверка, попроси игрока бросить кубик и сообщить результат.
 - После получения результата прибавь точный бонус из карточки персонажа и сравни с КС.
 - Не придумывай результат броска, КС или бонус.
+- КС проверяй только по шкале сложности: 5 — тривиально, 8 — легко, 10 — стандартная нетрудная задача, 12 — средне (обычная проверка), 15 — сложно, 18 — очень сложно. Не называй промежуточные значения (13, 14 и т.п.). Если сложность неочевидна, не называй КС вовсе — бот назначит её сам по шкале (обычно 12).
 - До получения результата не сообщай, что персонаж что-либо обнаружил или пропустил.
 
 СОХРАНЕНИЕ ЦЕЛОСТНОСТИ МИРА:
@@ -313,6 +316,9 @@ def clear_pending_portrait_upload(user_id, peer_id):
         )
 
 
+PENDING_CHECK_TTL_SECONDS = 24 * 60 * 60
+
+
 def init_pending_checks():
     import sqlite3
     with sqlite3.connect(characters.DB_PATH) as db:
@@ -324,28 +330,64 @@ def init_pending_checks():
                 dc INTEGER NOT NULL,
                 character_id INTEGER NOT NULL,
                 reason TEXT DEFAULT '',
+                created_at DATETIME,
                 PRIMARY KEY (vk_user_id, peer_id)
             )
         """)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(pending_checks)").fetchall()}
+        if "created_at" not in columns:
+            db.execute("ALTER TABLE pending_checks ADD COLUMN created_at DATETIME")
 
 
 def save_pending_check(user_id, peer_id, skill_key, dc, character_id, reason=""):
     import sqlite3
+    init_pending_checks()
     with sqlite3.connect(characters.DB_PATH) as db:
         db.execute("""
             INSERT OR REPLACE INTO pending_checks
-            (vk_user_id, peer_id, skill_key, dc, character_id, reason)
-            VALUES (?, ?, ?, ?, ?, ?)
+            (vk_user_id, peer_id, skill_key, dc, character_id, reason, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         """, (user_id, peer_id, skill_key, dc, character_id, reason))
+
+
+def _pending_check_expired(created_at) -> bool:
+    """Pending checks older than the TTL (or undated legacy rows) expire."""
+    if not created_at:
+        return True
+    import datetime as _datetime
+
+    try:
+        created = _datetime.datetime.strptime(str(created_at)[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return True
+    now = _datetime.datetime.now(_datetime.timezone.utc).replace(tzinfo=None)
+    age = (now - created).total_seconds()
+    return age > PENDING_CHECK_TTL_SECONDS
 
 
 def get_pending_check(user_id, peer_id):
     import sqlite3
+    init_pending_checks()
     with sqlite3.connect(characters.DB_PATH) as db:
-        return db.execute("""
-            SELECT skill_key, dc, character_id, reason
-            FROM pending_checks WHERE vk_user_id = ? AND peer_id = ?
-        """, (user_id, peer_id)).fetchone()
+        try:
+            row = db.execute("""
+                SELECT skill_key, dc, character_id, reason, created_at
+                FROM pending_checks WHERE vk_user_id = ? AND peer_id = ?
+            """, (user_id, peer_id)).fetchone()
+        except sqlite3.OperationalError:
+            row = db.execute("""
+                SELECT skill_key, dc, character_id, reason, NULL
+                FROM pending_checks WHERE vk_user_id = ? AND peer_id = ?
+            """, (user_id, peer_id)).fetchone()
+        if row is None:
+            return None
+        if _pending_check_expired(row[4]):
+            db.execute(
+                "DELETE FROM pending_checks WHERE vk_user_id = ? AND peer_id = ?",
+                (user_id, peer_id),
+            )
+            return None
+        return row[:4]
 
 
 def clear_pending_check(user_id, peer_id):
@@ -470,17 +512,22 @@ def detect_required_check(user_id, peer_id, player_message):
     active = characters.get_active_character(user_id, peer_id=peer_id)
     character_id = active["id"] if active else None
 
+    from app.checks import infer_skill_check, tier_dc_for_text
+
     save_key = _saving_throw_key_from_text(player_message, require_marker=True)
     if save_key and re.search(
         r"\b(?:кида\w*|броса\w*|бросить|бросок|провер\w*|прохожу|делаю)\b",
         str(player_message or ""),
         re.IGNORECASE,
     ):
-        return save_key, 15, character_id, "Спасбросок по прямому запросу игрока"
+        return (
+            save_key,
+            tier_dc_for_text(str(player_message or "")),
+            character_id,
+            "Спасбросок по прямому запросу игрока",
+        )
 
-    from app.checks import infer_skill_check
-
-    check = infer_skill_check(player_message, dc=15)
+    check = infer_skill_check(player_message)
     if check is None or check.skill_key not in SKILL_FIELDS:
         return None
     return check.skill_key, check.dc, character_id, check.reason
@@ -533,9 +580,11 @@ def detect_pending_check_from_answer(answer, active_character):
     if not dc_match:
         # The narrator often asks for a roll without printing a DC (seen
         # live: "Брось проверку Убеждения (Харизма), " cut off mid-sentence).
-        # Default to the standard DC 15 instead of silently dropping the
+        # Tier the DC from the wording instead of silently dropping the
         # check the player was just told to make.
-        dc = 15
+        from app.checks import tier_dc_for_text
+
+        dc = tier_dc_for_text(answer)
     else:
         dc = int(dc_match.group(1))
     if not 1 <= dc <= 30:
@@ -711,13 +760,29 @@ def handle_roll_command(user_id, peer_id, text):
 
     if pending:
         clear_pending_check(user_id, peer_id)
+    else:
+        # Manual form (/бросок <навык> <die> <КС>): retire a matching
+        # pending check so the next /бросок does not silently resolve
+        # the stale one.
+        existing_pending = get_pending_check(user_id, peer_id)
+        if (
+            existing_pending
+            and existing_pending[0] == skill_key
+            and int(existing_pending[1]) == int(dc)
+        ):
+            clear_pending_check(user_id, peer_id)
 
-    send_message(
-        peer_id,
+    result_line = (
         f"🎲 {active['name']} — {skill_name}\n"
         f"d20: {die} {bonus:+d} = {total}\n"
         f"КС: {dc} — {result}"
     )
+    # Rolls must be visible in the campaign history (they used to be
+    # VK-only messages, so the check outcome appeared without any
+    # recorded roll). Save before asking the master for consequences.
+    save_history(peer_id, "user", str(text).strip())
+    save_history(peer_id, "assistant", result_line)
+    send_message(peer_id, result_line)
 
     if pending:
         outcome = (
@@ -1278,12 +1343,52 @@ def _apply_pending_check_from_answer(answer, user_id, peer_id, active):
         else:
             answer = correct_skill_bonus_in_answer(answer, active, skill_key)
             save_pending_check(user_id, peer_id, skill_key, dc, character_id, reason)
+            # The narrator often prints only the bonus (or cuts off before
+            # the DC); the player must always see the actual КС that the
+            # pending check will be resolved against.
+            answer += f"\n🎲 Проверка: {check_label} (бонус {check_bonus:+d}, КС {dc})."
             keyboard = make_digital_roll_keyboard("skill", {
                 "skill_key": skill_key,
                 "dc": dc,
                 "character_id": character_id,
             }, peer_id)
+    answer = _create_offers_from_npc_answer(answer, user_id, peer_id, active)
     return answer, keyboard
+
+
+def _create_offers_from_npc_answer(answer, user_id, peer_id, active):
+    """Turn an NPC's quoted prices into buyable offers for the active character.
+
+    Edda quoting «подорожник и зверобой по три медяка» used to create
+    no offer at all (and a manual workaround later priced them at
+    1 зм). Extraction is deterministic and copper-denominated; offers
+    are created only for the acting character, never for the whole
+    party, and ``create_offer`` reuses an existing pending offer.
+    """
+    if not active or not isinstance(answer, str):
+        return answer
+    try:
+        from app import economy
+
+        quotes = economy.extract_quoted_offers(answer)
+        if not quotes:
+            return answer
+        lines = []
+        for quote in quotes:
+            offer_id = economy.create_offer(
+                user_id, int(active["id"]), quote["npc_name"], quote["item_name"],
+                peer_id=peer_id, price_cp=quote["price_cp"],
+            )
+            lines.append(
+                f"Предложение: #{offer_id} — {quote['item_name']} у {quote['npc_name']}: "
+                f"{economy.format_money_cp(quote['price_cp'])} "
+                f"(купить: /торговля купить {offer_id})"
+            )
+        if lines:
+            return answer + "\n" + "\n".join(lines)
+    except Exception as error:
+        print(f"Создание торговых предложений из реплики NPC: {error}")
+    return answer
 
 
 def drain_turn_queue(user_id, peer_id) -> int:
@@ -1305,8 +1410,6 @@ def drain_turn_queue(user_id, peer_id) -> int:
         except Exception as error:
             turn_queue.record_failure(entry["id"], str(error))
             break
-        turn_queue.complete_turn(entry["id"])
-        _record_answered_turn(peer_id, user_id, entry["text"])
         if not answer:
             answer = "Мастер задумался. Попробуйте ещё раз."
         active = characters.get_active_character(user_id, peer_id=peer_id)
@@ -1315,6 +1418,10 @@ def drain_turn_queue(user_id, peer_id) -> int:
         )
         save_history(peer_id, "assistant", answer)
         send_message(peer_id, "📬 Ход из очереди разыгран:\n" + answer, keyboard=keyboard)
+        # Complete only after a successful send (as in the live path) so
+        # a failed delivery keeps the turn queued for replay.
+        turn_queue.complete_turn(entry["id"])
+        _record_answered_turn(peer_id, user_id, entry["text"])
         flushed += 1
     return flushed
 
@@ -3342,16 +3449,61 @@ _RECENT_ANSWERED_TURNS: dict[tuple[int, int, str], float] = {}
 _RECENT_TURN_WINDOW_SECONDS = 180
 
 
+def _recent_turn_hash(normalized_text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
+
+
+def init_recent_answered_turns():
+    import sqlite3
+    with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS recent_answered_turns (
+                peer_id INTEGER NOT NULL,
+                vk_user_id INTEGER NOT NULL,
+                text_hash TEXT NOT NULL,
+                answered_at REAL NOT NULL,
+                PRIMARY KEY (peer_id, vk_user_id, text_hash)
+            )
+        """)
+
+
 def _record_answered_turn(peer_id, user_id, text, now=None):
     """Remember a completed turn so an immediate identical re-send (player
-    re-pressed send while the slow model was working) is not replayed."""
+    re-pressed send while the slow model was working) is not replayed.
+
+    The window is persisted in campaign.db, so a bot restart inside
+    the window no longer loses the protection (previously a restart
+    reset the in-memory dict and the duplicate played again).
+    """
     import time as _time
 
     from app.turn_queue import normalize_turn_text
 
     key = (int(peer_id), int(user_id), normalize_turn_text(text))
-    if key[2]:
-        _RECENT_ANSWERED_TURNS[key] = _time.time() if now is None else float(now)
+    if not key[2]:
+        return
+    answered_at = _time.time() if now is None else float(now)
+    _RECENT_ANSWERED_TURNS[key] = answered_at
+    if now is None:
+        try:
+            import sqlite3
+
+            init_recent_answered_turns()
+            with sqlite3.connect(characters.DB_PATH) as db:
+                db.execute(
+                    "DELETE FROM recent_answered_turns WHERE answered_at < ?",
+                    (answered_at - _RECENT_TURN_WINDOW_SECONDS,),
+                )
+                db.execute(
+                    """INSERT OR REPLACE INTO recent_answered_turns
+                       (peer_id, vk_user_id, text_hash, answered_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (key[0], key[1], _recent_turn_hash(key[2]), answered_at),
+                )
+        except Exception:
+            pass  # the in-memory window still protects this process
 
 
 def _is_recent_duplicate_turn(peer_id, user_id, text, now=None) -> bool:
@@ -3360,11 +3512,26 @@ def _is_recent_duplicate_turn(peer_id, user_id, text, now=None) -> bool:
     from app.turn_queue import normalize_turn_text
 
     key = (int(peer_id), int(user_id), normalize_turn_text(text))
-    answered_at = _RECENT_ANSWERED_TURNS.get(key)
-    if answered_at is None:
-        return False
     current = _time.time() if now is None else float(now)
-    return current - answered_at <= _RECENT_TURN_WINDOW_SECONDS
+    answered_at = _RECENT_ANSWERED_TURNS.get(key)
+    if answered_at is not None and current - answered_at <= _RECENT_TURN_WINDOW_SECONDS:
+        return True
+    if now is None:
+        try:
+            import sqlite3
+
+            init_recent_answered_turns()
+            with sqlite3.connect(characters.DB_PATH) as db:
+                row = db.execute(
+                    """SELECT answered_at FROM recent_answered_turns
+                       WHERE peer_id=? AND vk_user_id=? AND text_hash=?""",
+                    (key[0], key[1], _recent_turn_hash(key[2])),
+                ).fetchone()
+            if row is not None and current - float(row[0]) <= _RECENT_TURN_WINDOW_SECONDS:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def is_payment_intent(player_message):
@@ -3409,9 +3576,14 @@ def handle_economy_command(user_id, peer_id, text):
 
             init_relationships()
             reputation = get_reputation(user_id, character_id, peer_id=peer_id)
+            balance_cp = economy.get_balance_cp(user_id, character_id, peer_id=peer_id)
+            balance_text = (
+                economy.format_money_cp(balance_cp) if balance_cp is not None
+                else f"{balance} зм"
+            )
             send_message(
                 peer_id,
-                f"Кошелёк {active['name']}: {balance} зм.\n"
+                f"Кошелёк {active['name']}: {balance_text}.\n"
                 f"Репутация: {reputation['score']:+d} ({reputation['label']}).",
             )
         return
@@ -3429,10 +3601,11 @@ def handle_economy_command(user_id, peer_id, text):
                 send_message(peer_id, "Нет активных торговых предложений.")
             else:
                 def _offer_line(o):
-                    line = f"#{o['id']} — {o['item_name']} у {o['npc_name']}: {o['price_gp']} зм."
-                    base = int(o.get("base_price_gp") or o["price_gp"])
-                    if base != int(o["price_gp"]):
-                        line += f" (база {base} зм; репутация/спрос ×{float(o.get('price_factor', 1.0)):.2f})"
+                    price_cp = int(o.get("price_cp") or int(o["price_gp"]) * 100)
+                    line = f"#{o['id']} — {o['item_name']} у {o['npc_name']}: {economy.format_money_cp(price_cp)}."
+                    base_cp = int(o.get("base_price_cp") or int(o.get("base_price_gp") or o["price_gp"]) * 100)
+                    if base_cp != price_cp:
+                        line += f" (база {economy.format_money_cp(base_cp)}; репутация/спрос ×{float(o.get('price_factor', 1.0)):.2f})"
                     return line
 
                 send_message(peer_id, "\n".join(_offer_line(o) for o in offers))
@@ -3469,6 +3642,7 @@ def main():
     init_pending_portrait_uploads()
     init_first_contact_greetings()
     init_processed_vk_messages()
+    init_recent_answered_turns()
     from app import economy
     economy.init_economy()
     from app import relationships
@@ -3738,6 +3912,26 @@ def main():
                 if _tq.list_turns(peer_id, user_id):
                     drain_turn_queue(user_id, peer_id)
 
+                # Duplicate suppression BEFORE the user line is written
+                # to history and before every free-text path (combat /
+                # payment / pending check / master): a rejected repeat
+                # must neither pollute campaign history (the model then
+                # plays it twice) nor replay through a side path.
+                if _tq.find_duplicate_turn(peer_id, user_id, player_message) is not None:
+                    send_message(
+                        peer_id,
+                        "⏳ Этот ход уже выполняется — дубликат не отправляю. "
+                        "Дождись ответа мастера выше.",
+                    )
+                    continue
+                if _is_recent_duplicate_turn(peer_id, user_id, player_message):
+                    send_message(
+                        peer_id,
+                        "Этот ход я только что разыграл — ответ выше. "
+                        "Если нужно другое действие, напиши иначе.",
+                    )
+                    continue
+
                 save_history(peer_id, "user", player_message)
 
                 if handle_free_text_combat_action(user_id, peer_id, player_message):
@@ -3760,7 +3954,8 @@ def main():
                             )
                             if _offers:
                                 _lines = "\n".join(
-                                    f"#{o['id']} — {o['item_name']} у {o['npc_name']}: {o['price_gp']} зм."
+                                    f"#{o['id']} — {o['item_name']} у {o['npc_name']}: "
+                                    f"{_economy.format_money_cp(int(o.get('price_cp') or int(o['price_gp']) * 100))}."
                                     for o in _offers
                                 )
                                 answer += (
@@ -3823,13 +4018,17 @@ def main():
                             character_id,
                             f"{reason} Исходное действие игрока: {player_message}",
                         )
-                        send_message(
-                            peer_id,
+                        check_prompt = (
                             f"🎲 Проверка: {skill_name} "
                             f"(бонус {bonus:+d}, КС {dc}).\n"
                             f"{reason}\n"
                             f"Брось физический d20 и отправь: /бросок 12 "
-                            "или нажми кнопку, чтобы бросить цифровой кубик.",
+                            "или нажми кнопку, чтобы бросить цифровой кубик."
+                        )
+                        save_history(peer_id, "assistant", check_prompt)
+                        send_message(
+                            peer_id,
+                            check_prompt,
                             keyboard=make_digital_roll_keyboard("skill", {
                                 "skill_key": skill_key,
                                 "dc": dc,

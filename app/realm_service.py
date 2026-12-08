@@ -129,6 +129,46 @@ _QUEST_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Actionable-quest gate: a quest is an imperative task addressed to the
+# player (or an explicit задание/квест/поручение, or a «нужно/надо +
+# infinitive» frame). Descriptive lines that merely contain «нужны»
+# («травы сейчас всем нужны») or a negated assignment («нового
+# поручения не будет») are rumors, not quests — the loose marker above
+# turned Edda's herb greeting into three duplicate "quests".
+_QUEST_IMPERATIVE_RE = re.compile(
+    r"\b(?:сходи\w*|иди|идите|ступай\w*|найди\w*|найдите|принес\w*|принеси\w*|"
+    r"приведи\w*|привезите|разберись\w*|проверь\w*|проверьте|осмотри\w*|"
+    r"выясни\w*|узнай\w*|спаси\w*|спасите|убей\w*|убейте|добудь\w*|достань\w*|"
+    r"отнеси\w*|помоги|помогите|go to|find|bring|save|kill)\b",
+    re.IGNORECASE,
+)
+_QUEST_EXPLICIT_RE = re.compile(
+    r"\b(?:задание|квест|поручение|quest)\b", re.IGNORECASE,
+)
+_QUEST_MUST_RE = re.compile(
+    r"\b(?:нужно|надо|необходимо|следует|должен|должна|должны|придётся)\b"
+    r"[^.!?]{0,40}\b(?:[а-яёa-z]{3,}ть|[а-яёa-z]{3,}ти)\b",
+    re.IGNORECASE,
+)
+_QUEST_NEGATED_RE = re.compile(
+    r"\b(?:не будет|не дам|не выдам|нет)\b[^.!?]{0,30}\b(?:задание|квест|поручение)\b"
+    r"|\b(?:задание|квест|поручение)\b[^.!?]{0,30}\b(?:не будет|нет)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_actionable_quest_text(text: str) -> bool:
+    """True when the line actually assigns a task to the player."""
+    cleaned = str(text or "")
+    if _QUEST_NEGATED_RE.search(cleaned):
+        return False
+    return bool(
+        _QUEST_IMPERATIVE_RE.search(cleaned)
+        or _QUEST_EXPLICIT_RE.search(cleaned)
+        or _QUEST_MUST_RE.search(cleaned)
+        or re.search(r"\bmust\b|\bneed to\b", cleaned, re.IGNORECASE)
+    )
+
 
 _LORE_MARKER_RE = re.compile(
     r"\b(?:исчез\w*|пропа\w*|убит\w*|умер\w*|погиб\w*|проклят\w*|призрак\w*|"
@@ -138,8 +178,8 @@ _LORE_MARKER_RE = re.compile(
 
 
 def _journal_category_for_reveal(text: str) -> str:
-    """Quest when the revealed line carries a task, otherwise a rumor."""
-    return "квест" if _QUEST_MARKER_RE.search(text or "") else "слух"
+    """Quest only for an actionable task line, otherwise a rumor."""
+    return "квест" if _is_actionable_quest_text(text) else "слух"
 
 
 def _reveal_visible_in_dialogue(reveal: str, dialogue: str) -> bool:
@@ -168,10 +208,10 @@ def _reveal_visible_in_dialogue(reveal: str, dialogue: str) -> bool:
 
 
 def _dialogue_quest_sentence(dialogue: str) -> str | None:
-    """First shown sentence carrying a task marker, verbatim."""
+    """First shown sentence carrying an actionable task, verbatim."""
     for sentence in re.findall(r"[^.!?\n]+[.!?]?", str(dialogue or "")):
         cleaned = sentence.strip().strip("«»\"")
-        if cleaned and _QUEST_MARKER_RE.search(cleaned):
+        if cleaned and _is_actionable_quest_text(cleaned):
             return cleaned
     return None
 
@@ -196,6 +236,7 @@ def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
         add_journal_entry,
         create_quest,
         current_campaign_id,
+        is_paraphrase_duplicate,
         list_journal_entries,
     )
 
@@ -223,6 +264,15 @@ def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
         suffix = " (статус: выдано)" if category == "квест" else ""
         entry = f"{npc_name}: {text}{suffix}"[:500]
         if entry in existing:
+            continue
+        # Paraphrase dedup: the same line re-cast by the model on a
+        # later turn (stored under the same NPC) is not a new fact.
+        same_npc_facts = [
+            fact.split(": ", 1)[-1]
+            for fact in existing
+            if fact.startswith(f"{npc_name}: ")
+        ]
+        if same_npc_facts and is_paraphrase_duplicate(text, same_npc_facts):
             continue
         add_journal_entry(peer_id, category, entry, db_path)
         existing.add(entry)
@@ -385,13 +435,22 @@ def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
     narrative = _clean_narrator_text(str(getattr(result, "narrative", "") or ""))
     dialogue = _fix_mixed_script(str(getattr(result, "npc_dialogue", "") or "").strip())
     npc_name = str(getattr(result, "npc_name", "") or "").strip()
+    # Pipeline mechanics (skill totals/DCs, search and door-bypass
+    # outcomes) must be visible in VK too — dropping mechanics_text
+    # made SEARCH/door checks resolve invisibly (2026-12-08 playtest).
+    mechanics = _fix_mixed_script(str(getattr(result, "mechanics_text", "") or "").strip())
+    if not ("DC" in mechanics and ("vs DC" in mechanics or "DC=" in mechanics)):
+        mechanics = ""
 
+    body = narrative
     if dialogue:
         speaker = npc_name or "NPC"
         dialogue_line = f"{speaker}: «{dialogue}»"
-        return f"{dialogue_line}\n\n{narrative}" if narrative else dialogue_line
+        body = f"{dialogue_line}\n\n{narrative}" if narrative else dialogue_line
+    if mechanics and mechanics not in body:
+        body = f"🎲 {mechanics}\n\n{body}" if body else f"🎲 {mechanics}"
 
-    return narrative or None
+    return body or None
 
 
 def _movement_progress_note(session, result, player_message: str, location_names) -> str:
@@ -1070,14 +1129,26 @@ class RealmVKService:
         from world.interactions import describe_interactables, get_blocked_exits, get_exit_blocker
 
         lines = [f"Ты находишься в месте «{location.name}»."]
-        if location.arrival_hook:
+        # arrival_hook is an arrival text, not a permanent description:
+        # show it once per location (flagged in state_flags), then the
+        # plain description carries the scene.
+        if location.arrival_hook and not (location.state_flags or {}).get("arrival_hook_shown"):
             lines.append(location.arrival_hook)
+            location.state_flags = {
+                **(location.state_flags or {}),
+                "arrival_hook_shown": True,
+            }
         if location.description:
             lines.append(location.description)
         if location.npcs_present:
             lines.append("Рядом находятся: " + ", ".join(location.npcs_present) + ".")
         if location.items_available:
-            lines.append("Можно заметить: " + ", ".join(location.items_available) + ".")
+            descriptions = getattr(location, "item_descriptions", {}) or {}
+            item_lines = []
+            for item_name in location.items_available:
+                desc = str(descriptions.get(item_name) or "").strip()
+                item_lines.append(f"{item_name} — {desc}" if desc else item_name)
+            lines.append("Можно заметить: " + "; ".join(item_lines) + ".")
         interactables = describe_interactables(location)
         if interactables:
             lines.append("Механизмы и их состояние: " + "; ".join(interactables) + ".")

@@ -555,7 +555,7 @@ class PersuasionCheckIssuanceTests(unittest.TestCase):
         self.assertIsNotNone(detected)
         skill_key, dc, character_id, _reason = detected
         self.assertEqual(skill_key, "убеждение")
-        self.assertEqual(dc, 15)
+        self.assertEqual(dc, 12)
         self.assertEqual(character_id, 7)
 
 
@@ -597,6 +597,88 @@ class DeterministicCastleMoveTests(unittest.TestCase):
             "я в старом замке",
             locations=self.GRAPH, npc_locations={}, current_name="Воронец",
         ))
+
+
+class TieredDcTests(unittest.TestCase):
+    def test_easy_wording_dc8(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("я легко осматриваю комнату")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.dc, 8)
+
+    def test_trivial_wording_dc5(self):
+        from app.checks import infer_skill_check, tier_dc_for_text
+
+        check = infer_skill_check("я проще простого осматриваю комнату")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.dc, 5)
+        self.assertEqual(tier_dc_for_text("задача пустяковая, без труда"), 5)
+
+    def test_standard_wording_dc10(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("я внимательно осматриваю комнату")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.dc, 10)
+
+    def test_default_dc_is_moderate_12_not_flat_15(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("я осматриваю комнату")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.dc, 12)
+
+    def test_hard_wording_dc15(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("я перепрыгиваю через опасную пропасть")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.dc, 15)
+
+    def test_contested_guard_dc18(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("я крадусь мимо стражника")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.skill_key, "скрытность")
+        self.assertEqual(check.dc, 18)
+
+    def test_lockpick_stays_dc15_consistent_with_doors(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("я вскрываю замок отмычкой")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.dc, 15)
+        hard = infer_skill_check("я взламываю сложный замок отмычкой")
+        self.assertIsNotNone(hard)
+        self.assertEqual(hard.dc, 18)
+
+    def test_force_door_dc15_consistent_with_doors(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("я выбиваю дверь силой")
+        self.assertIsNotNone(check)
+        self.assertEqual(check.dc, 15)
+
+    def test_explicit_dc_still_wins(self):
+        from app.checks import infer_skill_check
+
+        check = infer_skill_check("я крадусь к двери", dc=17)
+        self.assertIsNotNone(check)
+        self.assertEqual(check.dc, 17)
+
+    def test_detector_tiers_when_narrator_hides_dc(self):
+        import main as main_module
+
+        detected = main_module.detect_pending_check_from_answer(
+            "Магнус упирается в железную дверь. Брось проверку Атлетики — "
+            "это очень сложно, дверь почти не поддаётся.",
+            {"id": 42},
+        )
+        self.assertIsNotNone(detected)
+        self.assertEqual(detected[0], "атлетика")
+        self.assertEqual(detected[1], 18)
 
 
 if __name__ == "__main__":

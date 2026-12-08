@@ -66,6 +66,23 @@ def build_scene_context(
         and npc.location_name is not None
         and npc.location_name == location.name
     ]
+    # Union with the location's own npcs_present roster: the two
+    # sources drift (Edda is listed at «Травница» but her NPC row still
+    # says «Воронец»), and the interpreter must see her either way.
+    present_names = {
+        str(name).strip().casefold(): str(name).strip()
+        for name in (location.npcs_present or [])
+        if str(name).strip()
+    }
+    known_by_fold = {
+        npc.name.casefold(): npc.name
+        for npc in npcs.values()
+        if npc.is_alive
+    }
+    for folded, display in present_names.items():
+        canonical = known_by_fold.get(folded, display)
+        if canonical not in visible_npcs:
+            visible_npcs.append(canonical)
 
     ctx = SceneContext(
         location_name=location.name,
