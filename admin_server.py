@@ -234,7 +234,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#10161e;border:1px so
 <h2>Провайдер и модель</h2>
 <p class="muted">Выбранная модель применяется ко всем игровым ролям RealmAI при следующем запросе. Перезапуск VK-бота не требуется. Модель выбирается из списка провайдера (список загружается автоматически); если нужной модели нет в каталоге — выбери «Свой ID модели…» и укажи ID вручную.</p>
 <div class="grid">
-<div class="field"><label for="provider">Провайдер</label><select id="provider"><option value="ollama">Ollama — локально</option><option value="vega">ВЕГА API</option><option value="openai_compatible">Другой OpenAI-совместимый API</option></select></div>
+<div class="field"><label for="provider">Провайдер</label><select id="provider"><option value="ollama">Ollama — локально</option><option value="vega">ВЕГА API</option><option value="opencode">OpenCode (Zen)</option><option value="openai_compatible">Другой OpenAI-совместимый API</option></select></div>
 <div class="field"><label for="model">Модель</label><select id="model"><option value="">Загружаю список моделей…</option></select><input id="model-filter" type="search" placeholder="Фильтр моделей: например, qwen или ernie" autocomplete="off"><label class="small" style="display:flex;gap:7px;align-items:center"><input type="checkbox" id="model-free-only" style="width:auto"> Только бесплатные</label><input id="model-custom" style="display:none" placeholder="ID модели вручную" autocomplete="off"><div id="model-hint" class="muted small"></div></div>
 <div class="field"><label for="free-model">Бесплатные модели (OpenCode)</label><select id="free-model"><option value="">Загружаю список…</option></select><div class="row"><button class="btn" id="apply-free-model" type="button">Выбрать и применить</button><span id="free-model-hint" class="muted small"></span></div><div class="muted small">Список бесплатных чат-моделей из OpenCode и каталога провайдера. Выбор сразу сохраняет провайдера, адрес и модель.</div></div>
 <div class="field"><label for="base-url">Адрес API</label><input id="base-url" placeholder="http://localhost:11434"></div>
@@ -360,10 +360,10 @@ document.querySelectorAll('nav button').forEach(button => button.addEventListene
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===button));
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='tab-'+button.dataset.tab));
 }));
-function defaultBase(provider){return provider==='vega'?'https://api.vega.chat/api/v1':provider==='ollama'?'http://localhost:11434':'';}
+function defaultBase(provider){return provider==='vega'?'https://api.vega.chat/api/v1':provider==='opencode'?'https://opencode.ai/inference/openai/v1':provider==='ollama'?'http://localhost:11434':'';}
 let availableModels=[]; let modelsLoaded=false; let modelLoadSeq=0;
 const CUSTOM_MODEL='__custom__';
-function preferredModel(provider){return provider==='ollama'?'qwen3.5:4b':provider==='vega'?'baidu/ernie-5.5-flash-preview:free':'';}
+function preferredModel(provider){return provider==='ollama'?'qwen3.5:4b':provider==='vega'?'baidu/ernie-5.5-flash-preview:free':provider==='opencode'?'deepseek-v4.1-flash-free':'';}
 function currentModel(){
   return $('model').value===CUSTOM_MODEL ? $('model-custom').value.trim() : ($('model').value||'');
 }
@@ -1704,6 +1704,50 @@ _NON_CHAT_MODEL_TOKENS = (
     "moderation",
 )
 
+# Free models listed on https://opencode.ai/docs/zen/. The public /models
+# endpoint sometimes omits the stealth ones (tidepool/tinsel), but they are
+# selectable in OpenCode's own picker, so keep them as a fallback.
+OPENCODE_FREE_MODELS = (
+    ("big-pickle", "Big Pickle"),
+    ("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free"),
+    ("flint-40b-free", "Flint 40B Free"),
+    ("hy4-flash-free", "Hy4 flash Free"),
+    ("iceman-free", "Iceman Free"),
+    ("mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free"),
+    ("muse-ember-1.1-free", "Muse Ember 1.1 Free"),
+    ("nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free"),
+    ("nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free"),
+    ("seaglass-alpha-free", "Seaglass Alpha Free"),
+    ("subq-savant-1.4-free", "SubQ Savant 1.4 Free"),
+    ("tidepool-alpha-free", "Tidepool Alpha Free"),
+    ("tinsel-alpha-free", "Tinsel Alpha Free"),
+)
+
+
+def _opencode_free_extras() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": model_id,
+            "label": label,
+            "owned_by": "opencode",
+            "free": True,
+            "chat": True,
+        }
+        for model_id, label in OPENCODE_FREE_MODELS
+    ]
+
+
+def _merge_models(
+    models: list[dict[str, Any]], extras: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    known = {str(model.get("id") or "") for model in models}
+    merged = list(models)
+    for extra in extras:
+        if str(extra.get("id") or "") not in known:
+            merged.append(dict(extra))
+            known.add(str(extra.get("id") or ""))
+    return merged
+
 
 def _model_is_free(item: dict[str, Any]) -> bool:
     """True for zero-priced chat models, in either catalog shape.
@@ -1726,6 +1770,27 @@ def _model_is_free(item: dict[str, Any]) -> bool:
             try:
                 input_price = float((text.get("input") or {}).get("price"))
                 output_price = float((text.get("output") or {}).get("price"))
+                if input_price == 0 and output_price == 0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+    cost = item.get("cost") or {}
+    if isinstance(cost, dict):
+        # models.dev / OpenCode Console: {"input": 0, "output": 0}.
+        input_cost = cost.get("input")
+        output_cost = cost.get("output")
+        if input_cost is not None and output_cost is not None:
+            try:
+                if float(input_cost) == 0 and float(output_cost) == 0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+        # OpenCode Zen /models: {"text": {"input": {"price": 0}, ...}}.
+        text_cost = cost.get("text")
+        if isinstance(text_cost, dict):
+            try:
+                input_price = float((text_cost.get("input") or {}).get("price"))
+                output_price = float((text_cost.get("output") or {}).get("price"))
                 if input_price == 0 and output_price == 0:
                     return True
             except (TypeError, ValueError):
@@ -5202,10 +5267,14 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         try:
             models = _fetch_provider_models(provider, base_url, api_key)
+            if provider == "opencode":
+                models = _merge_models(models, _opencode_free_extras())
             free_count = sum(1 for model in models if model.get("free"))
             note = ""
             if provider == "vega":
                 note = "Каталог API может не включать :free модели; доступность и цены проверяй в кабинете ВЕГА."
+            elif provider == "opencode":
+                note = "Каталог OpenCode доступен без ключа; для запросов нужен OPENCODE_API_KEY (OpenCode Go)."
             if free_count:
                 note = (note + " · " if note else "") + f"Бесплатных моделей: {free_count}."
             self._json(200, {"models": models, "note": note, "free_count": free_count})
@@ -5226,7 +5295,10 @@ class AdminHandler(BaseHTTPRequestHandler):
         base_url = str(override.get("base_url") or configured_base).strip().rstrip("/")
         api_key = str(override.get("api_key") or get_provider_api_key(provider)).strip()
 
-        curated = opencode_free_models()
+        curated = [
+            model for model in opencode_free_models()
+            if str(model.get("provider") or "") == provider
+        ]
         catalog: list[dict[str, Any]] = []
         catalog_error = ""
         if base_url:
@@ -5241,6 +5313,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                         })
             except (httpx.HTTPError, ValueError) as exc:
                 catalog_error = str(exc)
+        if provider == "opencode":
+            catalog = _merge_models(catalog, _opencode_free_extras())
 
         merged: dict[str, dict[str, Any]] = {}
         for model in curated:
@@ -5267,6 +5341,10 @@ class AdminHandler(BaseHTTPRequestHandler):
             note = f"Каталог недоступен: {catalog_error}"
         elif not models:
             note = "Бесплатные модели не найдены — укажи ID модели вручную."
+        if provider == "opencode" and not api_key:
+            note = (
+                note + " " if note else ""
+            ) + "Для чата нужен OPENCODE_API_KEY (OpenCode Go); список доступен без ключа."
         self._json(200, {
             "models": models,
             "source": source,

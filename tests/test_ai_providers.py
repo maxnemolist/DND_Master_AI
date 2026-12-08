@@ -266,10 +266,14 @@ class FreeModelPickerTests(unittest.TestCase):
         }))
         self.assertTrue(admin_server._model_is_free({
             "id": "deepseek-v4.1-flash-free",
-            "pricing": {"text": {
+            "cost": {"text": {
                 "input": {"price": 0},
                 "output": {"price": 0},
             }},
+        }))
+        self.assertTrue(admin_server._model_is_free({
+            "id": "big-pickle",
+            "cost": {"input": 0, "output": 0},
         }))
         self.assertTrue(admin_server._model_is_free({
             "id": "mimo-v2.6-flash-free", "name": "MiMo Free",
@@ -340,6 +344,105 @@ class FreeModelPickerTests(unittest.TestCase):
                 (Path(temp_dir) / "nope.json",),
             ):
                 self.assertEqual(admin_server.opencode_free_models(), [])
+
+
+class OpenCodeProviderTests(unittest.TestCase):
+    def test_opencode_provider_has_zen_defaults(self):
+        defaults = provider_config.PROVIDER_DEFAULTS["opencode"]
+        self.assertEqual(defaults["base_url"], "https://opencode.ai/inference/openai/v1")
+        self.assertEqual(defaults["model"], "deepseek-v4.1-flash-free")
+        self.assertEqual(defaults["key_env"], "OPENCODE_API_KEY")
+
+    def test_opencode_free_fallback_covers_subscription_models(self):
+        import admin_server
+
+        ids = {model_id for model_id, _ in admin_server.OPENCODE_FREE_MODELS}
+        for expected in (
+            "big-pickle", "deepseek-v4.1-flash-free", "tidepool-alpha-free",
+            "tinsel-alpha-free", "nemotron-3.5-lightning-free",
+        ):
+            self.assertIn(expected, ids)
+        merged = admin_server._merge_models(
+            [{"id": "big-pickle", "label": "live", "free": True, "chat": True}],
+            admin_server._opencode_free_extras(),
+        )
+        self.assertEqual(sum(1 for m in merged if m["id"] == "big-pickle"), 1)
+        self.assertIn("tidepool-alpha-free", {m["id"] for m in merged})
+
+    def test_load_opencode_provider_uses_zen_base_url(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "data" / "ai_provider.json"
+            config_path.parent.mkdir(parents=True)
+            config_path.write_text(json.dumps({
+                "provider": "opencode",
+                "model": "deepseek-v4.1-flash-free",
+                "base_url": "https://opencode.ai/zen/v1",
+            }), encoding="utf-8")
+            with (
+                patch.object(provider_config, "CONFIG_PATH", config_path),
+                patch.dict(os.environ, {}, clear=True),
+            ):
+                settings = provider_config.load_provider_settings()
+        self.assertEqual(settings["provider"], "opencode")
+        self.assertEqual(settings["base_url"], "https://opencode.ai/zen/v1")
+        self.assertEqual(settings["key_env"], "OPENCODE_API_KEY")
+
+    def test_save_opencode_provider_fills_default_base_url(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / "data" / "ai_provider.json"
+            data_dir = root / "data"
+            env_path = root / ".env"
+            with (
+                patch.object(provider_config, "CONFIG_PATH", config_path),
+                patch.object(provider_config, "DATA_DIR", data_dir),
+                patch.object(provider_config, "ENV_PATH", env_path),
+                patch.dict(os.environ, {}, clear=True),
+            ):
+                saved = provider_config.save_provider_settings(
+                    "opencode", "deepseek-v4.1-flash-free", "",
+                )
+        self.assertEqual(saved["provider"], "opencode")
+        self.assertEqual(saved["base_url"], "https://opencode.ai/inference/openai/v1")
+
+    def test_opencode_config_lists_its_own_free_models(self):
+        import admin_server
+
+        config = {
+            "providers": {
+                "opencode": {
+                    "settings": {"baseURL": "https://opencode.ai/zen/v1"},
+                    "models": {
+                        "deepseek-free": {
+                            "name": "DeepSeek V4.1 Flash Free",
+                            "modelID": "deepseek-v4.1-flash-free",
+                        },
+                        "paid": {
+                            "name": "Claude Opus",
+                            "modelID": "claude-opus-5",
+                        },
+                    },
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "opencode.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with patch.object(admin_server, "OPENCODE_CONFIG_CANDIDATES", (path,)):
+                models = admin_server.opencode_free_models()
+        self.assertEqual([m["id"] for m in models], ["deepseek-v4.1-flash-free"])
+        self.assertEqual(models[0]["provider"], "opencode")
+        self.assertEqual(models[0]["base_url"], "https://opencode.ai/zen/v1")
+
+    def test_zen_decision_models_are_not_chat_models(self):
+        import admin_server
+
+        self.assertTrue(admin_server._model_is_chat({
+            "id": "deepseek-v4.1-flash-free", "type": "chat",
+        }))
+        self.assertFalse(admin_server._model_is_chat({
+            "id": "jev-1.13-free", "type": "decision",
+        }))
 
 
 if __name__ == "__main__":

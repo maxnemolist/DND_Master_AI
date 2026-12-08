@@ -33,6 +33,12 @@ PROVIDER_DEFAULTS = {
         "model": "baidu/ernie-5.5-flash-preview:free",
         "key_env": "VEGA_API_KEY",
     },
+    "opencode": {
+        "label": "OpenCode (Zen)",
+        "base_url": "https://opencode.ai/inference/openai/v1",
+        "model": "deepseek-v4.1-flash-free",
+        "key_env": "OPENCODE_API_KEY",
+    },
     "openai_compatible": {
         "label": "Другой OpenAI-совместимый API",
         "base_url": "",
@@ -65,6 +71,8 @@ def load_provider_settings() -> dict[str, str]:
     defaults = PROVIDER_DEFAULTS[provider]
     if provider == "vega":
         env_model = os.getenv("AI_MODEL") or os.getenv("VEGA_MODEL", "")
+    elif provider == "opencode":
+        env_model = os.getenv("AI_MODEL") or os.getenv("OPENCODE_MODEL", "")
     elif provider == "ollama":
         env_model = os.getenv("AI_MODEL") or os.getenv("OLLAMA_MODEL", "")
     else:
@@ -146,8 +154,8 @@ def save_provider_settings(
     base_url = str(base_url or "").strip().rstrip("/")
     if selected == "ollama":
         base_url = base_url or PROVIDER_DEFAULTS["ollama"]["base_url"]
-    elif selected == "vega":
-        base_url = base_url or PROVIDER_DEFAULTS["vega"]["base_url"]
+    elif selected in ("vega", "opencode"):
+        base_url = base_url or PROVIDER_DEFAULTS[selected]["base_url"]
 
     if selected != "ollama":
         if not re.match(r"^https?://", base_url, flags=re.IGNORECASE):
