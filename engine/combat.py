@@ -294,6 +294,14 @@ class CombatState(BaseModel):
     """Name of a PLAYER defender who may still react (e.g. Shield) after an
     enemy miss; frontends surface a timed reaction window from this."""
 
+    _innocents_killed: list[str] = PrivateAttr(default_factory=list)
+    """Names of ENEMY-side combatants who died but were *peaceful* NPCs
+    before the fight (friendly/neutral disposition). Filled by
+    :func:`bot.combat_end.finalize_combat` on the first run so the murder
+    consequences are applied exactly once. Private (not serialized): after
+    a reload the state is already ``is_active=False`` and world
+    consequences have already been written to DB."""
+
     _finalized: bool = PrivateAttr(default=False)
     """Idempotence guard for :func:`bot.combat_end.finalize_combat`. Set to
     ``True`` on first run. Subsequent calls short-circuit and return a summary

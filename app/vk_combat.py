@@ -1310,6 +1310,7 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
         npc for npc in session.npcs.values()
         if hasattr(npc, "name") and getattr(npc, "is_alive", True)
     ]
+    peaceful_targets: list[str] = []
     if enemy_names:
         resolved = []
         for requested in enemy_names:
@@ -1324,6 +1325,12 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
                 )
             available_npcs.append(npc)
             resolved.append(npc.name)
+            # An existing peaceful NPC forced into a fight by the player is
+            # not a fair "enemy": flag it so killing them counts as murder.
+            if getattr(npc, "disposition", None) not in (
+                NPCDisposition.HOSTILE, NPCDisposition.UNFRIENDLY,
+            ):
+                peaceful_targets.append(npc.name)
         enemy_names = list(dict.fromkeys(resolved))
     else:
         enemy_names = [
@@ -1401,8 +1408,18 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
         npc_messages.append(_finalize_if_needed(service, session, peer_id))
     weapon_line = "\n".join(f"• {x}" for x in _weapon_summary(session))
     npc_block = ("\n" + "\n".join(npc_messages)) if npc_messages else ""
+    warning = ""
+    if peaceful_targets:
+        warning = (
+            "⚠️ Внимание: "
+            + ", ".join(f"«{name}»" for name in dict.fromkeys(peaceful_targets))
+            + " — мирн(ые) жител(ь/и), не противник(и). "
+            "Их убийство — это убийство: свидетели озлобятся, "
+            "а стража начнёт розыск.\n\n"
+        )
     return (
-        "⚔️ БОЙ НАЧАЛСЯ!\n"
+        warning
+        + "⚔️ БОЙ НАЧАЛСЯ!\n"
         + _initiative_text(session.combat_state, peer_id)
         + npc_block
         + "\nОружие персонажей:\n"
@@ -3589,11 +3606,18 @@ def end_combat(peer_id: int, forced: bool = False) -> str:
     _clear_pending(peer_id)
     clear_reaction_window(peer_id)
     _persist(service, session, peer_id)
-    return (
+    text = (
         "🏁 Бой завершён.\n"
         f"Раундов: {summary.rounds_taken}. "
         f"Опыт каждому выжившему: {summary.xp_earned}."
     )
+    innocents = list(getattr(summary, "innocents_killed", []) or [])
+    if innocents:
+        text += (
+            "\n☠️ Убийство мирных: " + ", ".join(innocents)
+            + " — свидетели озлобились, а стража начала розыск."
+        )
+    return text
 
 
 def combat_status(peer_id: int) -> str:
@@ -3916,9 +3940,16 @@ def _drain_combat_messages(state: CombatState) -> list[str]:
 
 
 def _journal_combat_loot(peer_id: int, summary) -> None:
-    """Mirror a won fight into the typed journal (loot category, best effort)."""
+    """Mirror a won fight into the typed journal (loot category, best effort).
+
+    Peaceful NPCs killed in the fight are not "defeated enemies": they are
+    left out of the victory line (the murder is journalled separately by
+    :func:`bot.world_consequences.register_murder`).
+    """
     killed = list(getattr(summary, "killed_enemies", []) or [])
-    if not killed:
+    innocents = set(getattr(summary, "innocents_killed", []) or [])
+    real_enemies = [name for name in killed if name not in innocents]
+    if not real_enemies:
         return
     try:
         from app.campaign_memory import add_journal_entry
@@ -3926,7 +3957,7 @@ def _journal_combat_loot(peer_id: int, summary) -> None:
         add_journal_entry(
             int(peer_id),
             "лут",
-            f"Побеждены противники: {', '.join(killed)}. "
+            f"Побеждены противники: {', '.join(real_enemies)}. "
             f"Опыт каждому выжившему: {summary.xp_earned}.",
             str(DB_PATH),
         )
@@ -3950,8 +3981,16 @@ def _finalize_if_needed(service, session, peer_id: int) -> str:
         "truce": "перемирие",
         "fled": "отступление",
     }.get(str(reason.value).casefold(), reason.value)
-    return (
-        f"🏁 Бой завершён: {reason_ru}.\n"
-        f"Побеждённые противники: {', '.join(summary.killed_enemies) or 'нет'}.\n"
-        f"Опыт каждому выжившему: {summary.xp_earned}."
-    )
+    innocents = list(getattr(summary, "innocents_killed", []) or [])
+    real_enemies = [n for n in summary.killed_enemies if n not in set(innocents)]
+    lines = [
+        f"🏁 Бой завершён: {reason_ru}.",
+        f"Побеждённые противники: {', '.join(real_enemies) or 'нет'}.",
+        f"Опыт каждому выжившему: {summary.xp_earned}.",
+    ]
+    if innocents:
+        lines.append(
+            "☠️ Убийство мирных: " + ", ".join(innocents) + " — свидетели "
+            "озлобились, а стража начала розыск."
+        )
+    return "\n".join(lines)

@@ -183,6 +183,38 @@ async def resolve_mechanics(
 
     at = action.action_type
 
+    # Player-driven destruction of a scene object (burn/smash a house, a cart,
+    # a scarecrow…): persist a structure flag so the world stays changed next
+    # turn instead of resetting (playtest 2026-12-09 tower loop).
+    if at in (ActionType.IMPROVISE, ActionType.INTERACT, ActionType.ATTACK):
+        from world.world_mutation import (
+            STATE_BURNED,
+            apply_destruction,
+            detect_destruction,
+            has_fire_source,
+        )
+
+        destruction = detect_destruction(location, action.raw_input or "")
+        if destruction is not None:
+            target, state = destruction
+            if state == STATE_BURNED and not has_fire_source(
+                inventory, action.raw_input or ""
+            ):
+                return MechanicsOutcome(
+                    summary=f"{action.actor_name} не может поджечь «{target}»: нет огня.",
+                    player_intent=intent,
+                    outcome_facts=(
+                        f"Attempt to burn «{target}» failed — the actor has no "
+                        "fire source. Do NOT narrate it catching fire."
+                    ),
+                )
+            outcome = apply_destruction(location, target, state)
+            return MechanicsOutcome(
+                summary=outcome.summary,
+                player_intent=intent,
+                outcome_facts=outcome.outcome_facts,
+            )
+
     if at == ActionType.EQUIP:
         return resolve_equip(
             action=action,
@@ -1444,12 +1476,28 @@ def resolve_improvise(
     intent = build_player_intent(action)
     description = action.improvise_description or action.raw_input or ""
 
-    skill = infer_skill_from_text(
-        description, extra_texts=(action.raw_input,) if action.raw_input else (),
-    )
-
     legacy_summary = (
         f"{action.actor_name} импровизирует: {description}"
+    )
+
+    # Impossible declarations ("я умираю", "превращаюсь в башню", "город
+    # уничтожен") must not be accepted as established facts: flag them so
+    # the narrator resolves them as an in-character claim/attempt.
+    from ai.plausibility import assess_declaration
+
+    caution = assess_declaration(f"{description} {action.raw_input or ''}")
+    if caution is not None:
+        logger.info(
+            "IMPROVISE impossible declaration flagged actor=%s", action.actor_name,
+        )
+        return MechanicsOutcome(
+            summary=legacy_summary,
+            player_intent=intent,
+            outcome_facts=caution,
+        )
+
+    skill = infer_skill_from_text(
+        description, extra_texts=(action.raw_input,) if action.raw_input else (),
     )
 
     if skill is None:
@@ -1781,6 +1829,25 @@ def handle_npc_death(
         "NPC killed campaign=%s npc=%s killer=%s witnesses_turned_hostile=%d",
         campaign_id, npc.name, killer_label, len(witnesses_turned),
     )
+
+    # 7. World reaction: killing a peaceful NPC drops the killer's standing
+    #    and raises the town alarm. Only on the murder path; a genuine
+    #    combat casualty does not punish the party. Best-effort.
+    if witnesses_turn_hostile:
+        try:
+            from bot.world_consequences import register_murder
+
+            register_murder(
+                session=session,
+                campaign_id=campaign_id,
+                killer_name=killer.name if killer is not None else None,
+                victim_name=npc.name,
+                location=location,
+            )
+        except Exception:
+            logger.exception(
+                "NPC_DEATH world consequences failed campaign=%s", campaign_id,
+            )
 
 
 def persist_death(

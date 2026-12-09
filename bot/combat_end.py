@@ -24,6 +24,7 @@ from engine.character import add_xp, check_level_up
 from engine.combat import CombatEndReason, CombatSide, CombatState, Combatant
 from engine.conditions import ConditionType, remove_condition
 from engine.npc_stat_block import NPCTier
+from world.npc import NPCDisposition
 
 if TYPE_CHECKING:
     from bot.game_session import GameSession
@@ -65,6 +66,12 @@ class CombatEndSummary:
     survivors_enemy: list[str] = field(default_factory=list)
     killed_pcs: list[str] = field(default_factory=list)
     killed_enemies: list[str] = field(default_factory=list)
+    innocents_killed: list[str] = field(default_factory=list)
+    """Names of fallen combatants who were *peaceful* NPCs before the
+    fight (friendly/neutral disposition) — killing them is murder, not a
+    battlefield victory. They are excluded from ``xp_earned`` and their
+    death triggers world consequences (witnesses turn hostile, reputation
+    drops, a town alarm clock advances)."""
     fled_pcs: list[str] = field(default_factory=list)
     loot_items: list[str] = field(default_factory=list)
     xp_earned: int = 0
@@ -103,7 +110,15 @@ def finalize_combat(
     if state is None:
         raise ValueError("finalize_combat called with no active combat_state")
 
-    summary = _compute_summary(state, reason)
+    # Classify once, on the first run: which fallen ENEMY combatants were
+    # peaceful NPCs (murder) rather than genuine opponents. Cached on the
+    # state because the first run's death propagation removes the victim
+    # from ``session.npcs`` — a second (idempotent) call must reuse it.
+    if not state._finalized:
+        state._innocents_killed = _classify_innocents(session, state)
+    innocents = set(state._innocents_killed)
+
+    summary = _compute_summary(state, reason, innocents=innocents)
 
     if state._finalized:
         logger.debug(
@@ -145,13 +160,21 @@ def finalize_combat(
 
 
 def _compute_summary(
-    state: CombatState, reason: CombatEndReason,
+    state: CombatState,
+    reason: CombatEndReason,
+    *,
+    innocents: set[str] | None = None,
 ) -> CombatEndSummary:
     """Pure computation of a ``CombatEndSummary`` from a combat state.
 
     Does not mutate ``state``. Safe to call on an already-finalised state
     (idempotence path).
+
+    ``innocents`` names fallen ENEMY combatants who were peaceful NPCs:
+    they are listed in ``innocents_killed`` and excluded from the XP total
+    (murder earns no battle experience).
     """
+    innocents = innocents or set()
     survivors_pc: list[str] = []
     killed_pcs: list[str] = []
     fled_pcs: list[str] = []
@@ -172,8 +195,11 @@ def _compute_summary(
             elif not c.fled:
                 survivors_enemy.append(c.name)
 
-    # XP total — sum per tier, then divide equally among PC survivors.
-    xp_total = sum(_xp_for_enemy(c) for c in killed_enemies)
+    # XP total — sum per tier, minus civilian casualties, then divide
+    # equally among PC survivors. Killing peaceful NPCs never rewards XP.
+    xp_total = sum(
+        _xp_for_enemy(c) for c in killed_enemies if c.name not in innocents
+    )
     xp_per_survivor = (
         xp_total // len(survivors_pc) if survivors_pc else 0
     )
@@ -193,10 +219,35 @@ def _compute_summary(
         survivors_enemy=survivors_enemy,
         killed_pcs=killed_pcs,
         killed_enemies=[c.name for c in killed_enemies],
+        innocents_killed=[c.name for c in killed_enemies if c.name in innocents],
         fled_pcs=fled_pcs,
         loot_items=loot_items,
         xp_earned=xp_per_survivor,
     )
+
+
+def _classify_innocents(session: "GameSession", state: CombatState) -> list[str]:
+    """Names of fallen ENEMY combatants that were peaceful NPCs pre-combat.
+
+    A combatant is an *innocent* when the session still knows an NPC of
+    that name whose disposition is not HOSTILE/UNFRIENDLY. Unknown names
+    (generic spawns, materialised foes) are treated as genuine enemies.
+    """
+    npcs = getattr(session, "npcs", None)
+    if not isinstance(npcs, dict):
+        return []
+    innocent: list[str] = []
+    for c in state.combatants:
+        if c.side != CombatSide.ENEMY or c.is_alive:
+            continue
+        npc = npcs.get(c.name)
+        if npc is None:
+            continue
+        disposition = getattr(npc, "disposition", None)
+        if disposition in (NPCDisposition.HOSTILE, NPCDisposition.UNFRIENDLY):
+            continue
+        innocent.append(c.name)
+    return innocent
 
 
 def _xp_for_enemy(enemy: Combatant) -> int:
@@ -243,7 +294,10 @@ def _propagate_enemy_deaths(
     answers TALK. Delegates to the shared
     :func:`bot.pipeline.resolve.handle_npc_death` propagator (same one
     the trivial-kill path uses), with ``witnesses_turn_hostile=False``
-    because a combat casualty is not the murder of a peaceful NPC.
+    for genuine opponents — a real combat casualty is not murder. Fallen
+    NPCs classified as *innocents* (see :func:`_classify_innocents`)
+    instead propagate with ``witnesses_turn_hostile=True`` so the murder
+    has world consequences.
 
     Persistence uses the TurnManager's ``db_factory`` when one is wired
     on the session (live flow); otherwise the in-memory propagation alone
@@ -277,12 +331,17 @@ def _propagate_enemy_deaths(
         None,
     )
 
+    innocent_names = set(state._innocents_killed)
     for combatant in state.combatants:
         if combatant.side != CombatSide.ENEMY or combatant.is_alive:
             continue
         npc = npcs.get(combatant.name)
         if not isinstance(npc, NPC) or not npc.is_alive:
             continue  # unknown to the session, or already propagated
+        # A peaceful NPC cut down in a fight the party picked is murder:
+        # witnesses turn hostile and the world reacts. Genuine opponents
+        # (hostile/unfriendly, or unknown spawns) stay plain casualties.
+        is_innocent = combatant.name in innocent_names
         try:
             handle_npc_death(
                 npc=npc,
@@ -292,7 +351,7 @@ def _propagate_enemy_deaths(
                 session=session,
                 campaign_id=campaign_id,
                 db_factory=db_factory,
-                witnesses_turn_hostile=False,
+                witnesses_turn_hostile=is_innocent,
             )
         except Exception:
             logger.exception(
