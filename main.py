@@ -2625,6 +2625,21 @@ def ask_master(peer_id, user_id, player_message):
             )
             send_message(peer_id, detail)
             return
+        # Don't overwrite an existing pending check — the player should
+        # roll for the check they already have instead of spamming new ones.
+        existing = get_pending_check(user_id, peer_id)
+        if existing:
+            existing_skill, existing_dc, existing_char_id, _ = existing
+            existing_skill_name, _ = (
+                _check_label_and_bonus(active_for_check, existing_skill)
+                if active_for_check is not None else (None, None)
+            )
+            send_message(
+                peer_id,
+                f"У вас уже есть ожидающая проверка: {existing_skill_name or existing_skill} "
+                f"(КС {existing_dc}). Бросьте d20 и отправьте: /бросок <число>.",
+            )
+            return
         save_pending_check(user_id, peer_id, skill_key, dc, character_id, reason)
         keyboard = make_digital_roll_keyboard("skill", {
             "skill_key": skill_key,
