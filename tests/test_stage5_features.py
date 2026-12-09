@@ -243,7 +243,7 @@ class IllustrationTests(unittest.TestCase):
 
     def test_generate_writes_local_scene(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(illustrations, "_generate_external", return_value=None):
+            with patch.object(illustrations, "_image_provider", return_value="local"):
                 meta = illustrations.generate_illustration(
                     "Заброшенная башня", kind="scene", directory=Path(tmp)
                 )
@@ -254,12 +254,54 @@ class IllustrationTests(unittest.TestCase):
     def test_generate_reports_ai_when_backend_returns_bytes(self):
         png = illustrations.render_local_png("Герой")
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(illustrations, "_generate_external", return_value=png):
-                meta = illustrations.generate_illustration(
-                    "Герой", kind="portrait", directory=Path(tmp)
-                )
+            with patch.object(illustrations, "_image_provider", return_value="openai"):
+                with patch.object(illustrations, "_generate_external", return_value=png):
+                    meta = illustrations.generate_illustration(
+                        "Герой", kind="portrait", directory=Path(tmp)
+                    )
             self.assertEqual(meta["provider"], "ai")
             self.assertTrue((Path(tmp) / meta["filename"]).is_file())
+
+    def test_vega_provider_uses_vega_backend(self):
+        png = illustrations.render_local_png("Ведьма")
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(illustrations, "_image_provider", return_value="vega"):
+                with patch.object(illustrations, "_generate_vega", return_value=png) as vega:
+                    with patch.object(illustrations, "_generate_external", return_value=None) as ext:
+                        meta = illustrations.generate_illustration(
+                            "Ведьма", kind="scene", directory=Path(tmp)
+                        )
+            self.assertEqual(meta["provider"], "ai")
+            self.assertTrue((Path(tmp) / meta["filename"]).is_file())
+            vega.assert_called_once()
+            ext.assert_not_called()
+
+    def test_vega_failure_falls_back_to_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(illustrations, "_image_provider", return_value="vega"):
+                with patch.object(illustrations, "_generate_vega", return_value=None):
+                    meta = illustrations.generate_illustration(
+                        "Ведьма", kind="scene", directory=Path(tmp)
+                    )
+            self.assertEqual(meta["provider"], "local")
+
+    def test_illustration_available_reports_provider(self):
+        with patch.dict(
+            os.environ,
+            {"REALM_IMAGE_PROVIDER": "vega", "VEGA_API_KEY": "test-key"},
+            clear=False,
+        ):
+            info = illustrations.illustration_available()
+            self.assertEqual(info["provider"], "vega")
+            self.assertTrue(info["external_configured"])
+        with patch.dict(
+            os.environ,
+            {"REALM_IMAGE_PROVIDER": "local", "VEGA_API_KEY": "test-key"},
+            clear=False,
+        ):
+            info = illustrations.illustration_available()
+            self.assertEqual(info["provider"], "local")
+            self.assertFalse(info["external_configured"])
 
     def test_empty_subject_rejected(self):
         with self.assertRaises(ValueError):

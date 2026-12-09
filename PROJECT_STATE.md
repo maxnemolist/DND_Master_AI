@@ -26,6 +26,11 @@
 - Добавлен провайдер `opencode` — **OpenCode Go (подписка)**: base URL `https://opencode.ai/inference/go/openai/v1`, ключ `OPENCODE_API_KEY`, модель по умолчанию `glm-5.3-flash`. Клиент для этого провайдера дополнительно шлёт заголовки `x-opencode-session` (стабильный id сессии) и `User-Agent`, без которых Go отклоняет внешних клиентов.
 - Важно про бесплатные модели: free-модели самого приложения OpenCode (Big Pickle, DeepSeek V4.1 Flash Free, Tidepool, Tinsel и др.) **недоступны через внешний API** — без активного сеанса OpenCode/подписки API возвращает `429 FreeUsageLimitError`. Реально рабочие бесплатные модели на эндпоинте Go: `iceman-contributor-free`, `beam-contributor`, `subq-savant-1.4-free`; часть из них может быть недоступна по региону (403 `RegionError`), а некоторые — требовать галку «Allow paid endpoints that train on request data». Детектор бесплатности понимает формат `cost` (OpenCode Zen / models.dev) и `pricing` (VEGA).
 
+## Иллюстрации через VEGA/Seedream (2026-12-09)
+
+- Бэкенд иллюстраций выбирается `REALM_IMAGE_PROVIDER` (`vega` / `openai` / `local`). Без явного значения: `REALM_IMAGE_API_KEY` → `openai`, иначе `VEGA_API_KEY` → `vega`, иначе `local`. `app/illustrations.py` получил `_generate_vega` (эндпоинт `POST {VEGA_BASE_URL}/images`, модель `bytedance-seed/seedream-4.5`, `resolution=2K` — Seedream 4.5 отвергает маленькие холсты) и `_ensure_png` (VEGA отдаёт JPEG, а VK-загрузка помечает payload как `image/png`). Живая конфигурация `.env`: `REALM_IMAGE_PROVIDER=vega`, `REALM_IMAGE_MODEL=bytedance-seed/seedream-4.5`, `REALM_IMAGE_RESOLUTION=2K`. Локальный ComfyUI (`127.0.0.1:8188`, Juggernaut XL) пока не подключён как бэкенд.
+- Регрессии: `tests/test_stage5_features.py` — диспетчер провайдеров, вызов VEGA-бэкенда вместо OpenAI, откат на локальный рендер при сбое VEGA, отчёт `illustration_available()`. Полный прогон: **791 passed, 206 subtests passed**.
+
 ## Что исправлено в аудите 2026-12-06
 
 - `find_pdf_attachment` стал null-safe для `ext/title/doc`.

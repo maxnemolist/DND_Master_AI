@@ -51,18 +51,74 @@ def build_illustration_prompt(
     )
 
 
-def illustration_available() -> dict[str, Any]:
-    """Whether an external image backend is configured."""
-    api_key = os.getenv("REALM_IMAGE_API_KEY", "").strip()
-    model = os.getenv("REALM_IMAGE_MODEL", "").strip() or "dall-e-3"
-    base_url = (
-        os.getenv("REALM_IMAGE_BASE_URL", "").strip().rstrip("/")
-        or "https://api.openai.com/v1"
-    )
+def _image_provider() -> str:
+    """Which illustration backend is active.
+
+    ``REALM_IMAGE_PROVIDER`` wins when set (``vega`` / ``openai`` / ``local``).
+    Otherwise an OpenAI-compatible key (``REALM_IMAGE_API_KEY``) opts into
+    ``openai``; a VEGA key (``VEGA_API_KEY``) opts into ``vega``; nothing
+    configured stays ``local``.
+    """
+    explicit = os.getenv("REALM_IMAGE_PROVIDER", "").strip().casefold()
+    if explicit in {"vega", "openai", "local"}:
+        return explicit
+    if os.getenv("REALM_IMAGE_API_KEY", "").strip():
+        return "openai"
+    if os.getenv("VEGA_API_KEY", "").strip():
+        return "vega"
+    return "local"
+
+
+def _vega_image_config() -> dict[str, str]:
+    """VEGA/Seedream image settings, with ``REALM_IMAGE_*`` overrides."""
     return {
-        "external_configured": bool(api_key),
-        "base_url": base_url if api_key else "",
-        "model": model if api_key else "",
+        "api_key": (
+            os.getenv("REALM_IMAGE_API_KEY", "").strip()
+            or os.getenv("VEGA_API_KEY", "").strip()
+        ),
+        "base_url": (
+            os.getenv("REALM_IMAGE_BASE_URL", "").strip().rstrip("/")
+            or os.getenv("VEGA_BASE_URL", "").strip().rstrip("/")
+            or "https://api.vega.chat/api/v1"
+        ),
+        "model": (
+            os.getenv("REALM_IMAGE_MODEL", "").strip()
+            or os.getenv("SEEDREAM_MODEL", "").strip()
+            or "bytedance-seed/seedream-4.5"
+        ),
+    }
+
+
+def illustration_available() -> dict[str, Any]:
+    """Describe the active illustration backend."""
+    provider = _image_provider()
+    if provider == "vega":
+        config = _vega_image_config()
+        configured = bool(config["api_key"])
+        return {
+            "external_configured": configured,
+            "provider": "vega",
+            "base_url": config["base_url"] if configured else "",
+            "model": config["model"] if configured else "",
+        }
+    if provider == "openai":
+        api_key = os.getenv("REALM_IMAGE_API_KEY", "").strip()
+        model = os.getenv("REALM_IMAGE_MODEL", "").strip() or "dall-e-3"
+        base_url = (
+            os.getenv("REALM_IMAGE_BASE_URL", "").strip().rstrip("/")
+            or "https://api.openai.com/v1"
+        )
+        return {
+            "external_configured": bool(api_key),
+            "provider": "openai",
+            "base_url": base_url if api_key else "",
+            "model": model if api_key else "",
+        }
+    return {
+        "external_configured": False,
+        "provider": "local",
+        "base_url": "",
+        "model": "",
     }
 
 
@@ -208,12 +264,80 @@ def _generate_external(prompt: str) -> bytes | None:
         first = items[0]
         encoded = first.get("b64_json")
         if encoded:
-            return base64.b64decode(encoded)
+            return _ensure_png(base64.b64decode(encoded))
         url = str(first.get("url") or "")
         if url.startswith(("https://", "http://")):
             downloaded = httpx.get(url, timeout=60.0, trust_env=False)
             downloaded.raise_for_status()
-            return downloaded.content
+            return _ensure_png(downloaded.content)
+    except Exception:
+        return None
+    return None
+
+
+def _ensure_png(raw: bytes) -> bytes:
+    """Re-encode arbitrary image bytes as PNG.
+
+    VEGA/Seedream returns JPEG even when asked for PNG, and the VK photo
+    upload path labels the payload ``image/png`` — so normalise here.
+    """
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return raw
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as image:
+            buffer = io.BytesIO()
+            image.convert("RGB").save(buffer, format="PNG")
+            return buffer.getvalue()
+    except Exception:
+        return raw
+
+
+def _generate_vega(prompt: str) -> bytes | None:
+    """VEGA/Seedream text-to-image; None when unavailable or on failure.
+
+    VEGA exposes an OpenAI-style payload on ``/images`` (not
+    ``/images/generations``) and returns ``data[0].b64_json``. Seedream 4.5
+    rejects small canvases, so the default resolution is ``2K``.
+    """
+    config = _vega_image_config()
+    if not config["api_key"]:
+        return None
+    import httpx
+
+    resolution = os.getenv("REALM_IMAGE_RESOLUTION", "").strip() or "2K"
+    try:
+        response = httpx.post(
+            f"{config['base_url']}/images",
+            headers={
+                "Authorization": f"Bearer {config['api_key']}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": config["model"],
+                "prompt": prompt,
+                "resolution": resolution,
+                "output_format": "png",
+                "n": 1,
+            },
+            timeout=240.0,
+            trust_env=False,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        items = payload.get("data") or []
+        if not items:
+            return None
+        first = items[0]
+        encoded = first.get("b64_json")
+        if encoded:
+            return _ensure_png(base64.b64decode(encoded))
+        url = str(first.get("url") or "")
+        if url.startswith(("https://", "http://")):
+            downloaded = httpx.get(url, timeout=60.0, trust_env=False)
+            downloaded.raise_for_status()
+            return _ensure_png(downloaded.content)
     except Exception:
         return None
     return None
@@ -245,7 +369,13 @@ def generate_illustration(
     ).hexdigest()[:12]
     slug = _slug(clean_subject)
 
-    raw = _generate_external(prompt)
+    provider_choice = _image_provider()
+    if provider_choice == "vega":
+        raw = _generate_vega(prompt)
+    elif provider_choice == "openai":
+        raw = _generate_external(prompt)
+    else:
+        raw = None
     if raw:
         filename = f"{slug}-{digest}.png"
         path = target_dir / filename
