@@ -16,6 +16,10 @@ from engine.dice import roll as roll_dice
 load_dotenv()
 
 TOKEN = (os.getenv("VK_TOKEN") or "").strip()
+# Optional separate community key for media uploads (photos/documents): a key
+# created with the photo/document scopes may lack the Long Poll permission that
+# VK_TOKEN needs. When unset, uploads fall back to VK_TOKEN.
+UPLOAD_TOKEN = (os.getenv("VK_UPLOAD_TOKEN") or "").strip() or TOKEN
 try:
     GROUP_ID = int((os.getenv("VK_GROUP_ID") or "0").strip())
 except ValueError:
@@ -912,10 +916,10 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
     send_message(peer_id, "Неизвестный тип цифрового броска.")
 
 
-def vk_api(method, **params):
+def vk_api(method, token=None, **params):
     response = requests.post(
         f"{API_URL}/{method}",
-        data={**params, "access_token": TOKEN, "v": VERSION},
+        data={**params, "access_token": token or TOKEN, "v": VERSION},
         timeout=30
     )
     response.raise_for_status()
@@ -1199,7 +1203,9 @@ def send_message(peer_id, message, keyboard=None):
 
 def send_photo(peer_id, image_bytes, caption=""):
     """Upload a PNG to the chat as a photo attachment and send it."""
-    upload_server = vk_api("photos.getMessagesUploadServer", peer_id=peer_id)
+    upload_server = vk_api(
+        "photos.getMessagesUploadServer", token=UPLOAD_TOKEN, peer_id=peer_id
+    )
     upload_url = upload_server["upload_url"]
     uploaded = requests.post(
         upload_url,
@@ -1210,6 +1216,7 @@ def send_photo(peer_id, image_bytes, caption=""):
     parsed = uploaded.json()
     saved = vk_api(
         "photos.saveMessagesPhoto",
+        token=UPLOAD_TOKEN,
         photo=parsed["photo"],
         server=parsed["server"],
         hash=parsed["hash"],
