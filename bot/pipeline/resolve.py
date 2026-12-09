@@ -247,7 +247,7 @@ async def resolve_mechanics(
     if at == ActionType.LOOK:
         loc = location
         summary = (
-            f"{action.actor_name} observes {loc.name if loc else 'the area'}."
+            f"{action.actor_name} осматривается: {loc.name if loc else 'окрестности'}."
         )
         return MechanicsOutcome(summary=summary, player_intent=intent)
 
@@ -287,7 +287,7 @@ async def resolve_mechanics(
         if arc is not None:
             beat = arc.beats[arc.current_beat_index]
             parts.append(f"Current objective: {beat.title} — {beat.description}")
-        summary = f"{action.actor_name} asks about the surroundings."
+        summary = f"{action.actor_name} спрашивает об окружении."
         return MechanicsOutcome(
             summary=summary,
             player_intent=intent,
@@ -1575,7 +1575,7 @@ def resolve_pickup(
     """Move a scene item into the acting player's inventory (Lot G)."""
     item_name = action.target_name or action.item_name or ""
     if not item_name or session is None or db_factory is None:
-        return f"{action.actor_name} reaches for something, but cannot grasp it."
+        return f"{action.actor_name} тянется за чем-то, но не может ухватить."
 
     # Find the discord user_id for the acting character.
     user_id: int | None = None
@@ -1584,7 +1584,7 @@ def resolve_pickup(
             user_id = uid
             break
     if user_id is None:
-        return f"{action.actor_name} reaches for {item_name}, but cannot grasp it."
+        return f"{action.actor_name} тянется за «{item_name}», но не может ухватить."
 
     from bot.scene_hydration import take_scene_item
 
@@ -1596,12 +1596,10 @@ def resolve_pickup(
     )
     if item is None:
         return (
-            f"{action.actor_name} reaches for '{item_name}', but it is not"
-            f" here."
+            f"{action.actor_name} тянется за «{item_name}», но здесь этого нет."
         )
     return (
-        f"{action.actor_name} picks up the {item_name} and stows it in"
-        f" their pack."
+        f"{action.actor_name} подбирает «{item_name}» и убирает в сумку."
     )
 
 

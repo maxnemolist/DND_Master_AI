@@ -709,8 +709,51 @@ def _fix_mixed_script(text: str) -> str:
 def _clean_narrator_text(text: str) -> str:
     cleaned = _META_LEAK_RE.sub("", str(text or "")).strip()
     cleaned = _strip_internal_leaks(cleaned)
+    cleaned = _drop_foreign_sentences(cleaned)
     cleaned = _fix_mixed_script(cleaned)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+_CYRILLIC_CHAR_RE = re.compile(r"[А-Яа-яЁё]")
+_LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+# A run of three or more Latin words inside an otherwise-Russian sentence is a
+# language drift ("leaning against the pillar watching…"), not a stray name.
+_LATIN_WORD_RUN_RE = re.compile(r"\b[A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){2,}\b")
+
+
+def _looks_foreign(sentence: str) -> bool:
+    """True when a sentence is English-dominant or carries an English phrase.
+
+    The narrator is told to answer in Russian, but the small model drifts —
+    especially the tail of a sentence. A sentence that is mostly Latin
+    letters with negligible Cyrillic, or that embeds a run of 3+ Latin words,
+    is a leak; its Russian fragments alone are not worth keeping.
+    """
+    cyrillic = len(_CYRILLIC_CHAR_RE.findall(sentence))
+    latin = len(_LATIN_CHAR_RE.findall(sentence))
+    if latin == 0:
+        return False
+    if latin >= 3 and (cyrillic == 0 or latin / (cyrillic + latin) > 0.75):
+        return True
+    return _LATIN_WORD_RUN_RE.search(sentence) is not None
+
+
+def _drop_foreign_sentences(text: str) -> str:
+    """Drop sentences that leaked into another language. Line structure kept."""
+    if not text:
+        return text
+    out_lines: list[str] = []
+    for line in text.split("\n"):
+        kept: list[str] = []
+        for part in re.split(r"(?<=[.!?…])\s+", line):
+            sentence = part.strip()
+            if not sentence:
+                continue
+            if _looks_foreign(sentence):
+                continue
+            kept.append(sentence)
+        out_lines.append(" ".join(kept))
+    return "\n".join(out_lines)
 
 
 # Internal mechanic facts that upstream resolvers (bot/pipeline/resolve.py)

@@ -9,7 +9,9 @@ Rules:
 4. Close on an implicit threat — a line that tells the players the fight continues DIFFERENTLY now. A renewed sense of danger, not just a pause.
 5. No boss dialogue unless the cue itself gives you one. If the boss speaks, it is one line, no more.
 6. Strict length: 3 to 5 sentences. Not fewer, not more.
-7. Match the language declared in the system prefix (French unless stated otherwise).
+7. Match the language declared in the system prefix. Never switch to
+   another language mid-sentence; if the prefix is not in your own language,
+   still answer in the language the prefix names.
 
 Output schema (the only valid format):
 {"narration": "<your 3-5 sentence cinematic paragraph>"}

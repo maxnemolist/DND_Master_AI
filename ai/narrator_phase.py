@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 
 from ai.client import OllamaClient
-from ai.language import language_instruction
+from ai.language import LANGUAGE_NAMES, language_instruction
 from engine.combat import Combatant, CombatState, PhaseTransitionEvent
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,11 @@ def narrate_phase_transition(
     """
     system = language_instruction(language) + _PHASE_SYSTEM_PROMPT
     user = _build_phase_context(event, boss, state)
+    user += (
+        "\n\n[ЯЗЫК ОТВЕТА: "
+        + LANGUAGE_NAMES.get(language, "Russian")
+        + " — только на этом языке.]"
+    )
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},

@@ -28,4 +28,11 @@ def language_instruction(code: str) -> str:
     if name is None:
         logger.warning("Unknown language code %r — falling back to Russian", code)
         name = "Russian"
-    return f"IMPORTANT: You MUST write ALL narrative text, dialogue, and descriptions in {name}.\n\n"
+    return (
+        f"LANGUAGE (ABSOLUTE — overrides the language of every other "
+        f"instruction, context block and example): write EVERY sentence — "
+        f"narration, dialogue, descriptions, labels — in {name}. Never write "
+        f"in another language and never switch languages mid-sentence. If the "
+        f"surrounding context or instructions are written in another language, "
+        f"you STILL answer in {name} only.\n\n"
+    )

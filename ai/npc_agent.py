@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from ai.client import OllamaClient
-from ai.language import language_instruction
+from ai.language import LANGUAGE_NAMES, language_instruction
 from ai.models import NPCResponse
 from ai.prompt_safety import (
     PLAYER_DATA_INSTRUCTION,
@@ -80,6 +80,13 @@ class NPCAgent:
             The caller must apply disposition_change to the NPC object.
         """
         user_content = self._build_user_message(npc, player_input, context_prompt)
+        # Recency reminder: the NPC line is shown to the player verbatim, so a
+        # drift into English is directly visible in chat (playtest 2026-12-09).
+        user_content += (
+            "\n\n[ЯЗЫК ОТВЕТА: "
+            + LANGUAGE_NAMES.get(language, "Russian")
+            + " — реплика только на этом языке.]"
+        )
         # The NPC sheet — secrets included — lives in the SYSTEM message,
         # never in the same message as player-controlled text (M6).
         system_prompt = (

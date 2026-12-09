@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from ai.client import LLMParseError, OllamaClient, OllamaUnavailableError
-from ai.language import language_instruction
+from ai.language import LANGUAGE_NAMES, language_instruction
 from ai.models import DirectorNote, NarrativeResult, Tone
 from ai.prompt_safety import PLAYER_DATA_INSTRUCTION, delimited_player_block
 
@@ -286,6 +286,14 @@ class Narrator:
                     "speech. Do NOT write any spoken words."
                 )
         user_content = "\n\n".join(sections)
+        # Recency reminder: the small model weighs the tail of the user
+        # message most, and the body above is English-heavy — without this
+        # it drifts into English mid-scene (playtest 2026-12-09).
+        user_content += (
+            "\n\n[ЯЗЫК ОТВЕТА: "
+            + LANGUAGE_NAMES.get(language, "Russian")
+            + " — только на этом языке, без переключений.]"
+        )
         system_prompt = (
             language_instruction(language)
             + _SYSTEM_PROMPT
