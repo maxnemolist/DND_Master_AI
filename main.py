@@ -1288,19 +1288,86 @@ def handle_map_command(peer_id):
             send_message(peer_id, "Не удалось построить карту кампании.")
 
 
-def handle_illustration_command(peer_id):
-    """Send a generated illustration of the current scene as a VK photo."""
+_ILLUSTRATION_PREFIXES = (
+    "иллюстрация", "illustration", "нарисуй", "нарисовать", "картинка",
+    "картинку", "арт", "сцена", "scene", "picture", "art",
+)
+
+
+def _illustration_extra(player_message: str) -> str | None:
+    """Parse an illustration request.
+
+    Returns "" for a bare trigger, the custom subject text for
+    «<trigger>: <текст>» (colon, dash or space separator), or ``None`` when
+    the message is not an illustration request at all.
+    """
+    cleaned = str(player_message or "").strip()
+    low = cleaned.casefold()
+    for prefix in _ILLUSTRATION_PREFIXES:
+        if low == prefix:
+            return ""
+        if low.startswith(prefix) and low[len(prefix)] in " :—-–\t":
+            return cleaned[len(prefix) + 1:].lstrip(" :—-–\t").strip()
+    return None
+
+
+def _build_illustration_subject(session, peer_id, extra: str = "") -> str:
+    """Compose the prompt subject: current scene + what is happening now."""
+    parts: list[str] = []
+    if extra:
+        parts.append(extra.strip())
+
+    location = getattr(session, "current_location", None)
+    if location is not None:
+        parts.append(f"{location.name}. {location.description}".strip())
+        items = list(getattr(location, "items_available", None) or [])
+        if items:
+            parts.append("На виду: " + ", ".join(items[:6]) + ".")
+
+    happening = ""
+    combat = getattr(session, "combat_state", None)
+    if combat is not None and getattr(combat, "is_active", False):
+        events = [
+            str(e).strip() for e in (getattr(combat, "recent_events", None) or [])
+            if str(e).strip()
+        ]
+        if events:
+            happening = "Идёт бой: " + " ".join(events[-3:])
+    if not happening:
+        try:
+            from app.campaign_memory import get_history
+
+            for role, content in reversed(get_history(peer_id, limit=8)):
+                if role in ("narrator", "assistant") and str(content).strip():
+                    happening = str(content).strip().split("\n")[0][:400]
+                    break
+        except Exception:
+            happening = ""
+    if happening:
+        parts.append(happening)
+
+    return " ".join(p for p in parts if p).strip()[:400]
+
+
+def handle_illustration_command(peer_id, extra=""):
+    """Send a generated illustration of the current scene as a VK photo.
+
+    ``extra`` is an optional player-supplied subject that overrides framing
+    («/мастер иллюстрация дракон над воротами»). Without it the subject is
+    the location plus what is happening right now (active combat events or
+    the last narration), so the picture shows the scene, not just the place.
+    """
     try:
         from app.illustrations import generate_illustration, render_local_png
         from app.realm_service import get_service
 
         service = get_service()
         session = service._load_or_create_session(peer_id)
-        location = session.current_location
-        if location is None:
+        subject = _build_illustration_subject(session, peer_id, extra)
+        if not subject:
             send_message(peer_id, "Сначала начни приключение: /мастер осмотрись.")
             return
-        subject = f"{location.name}. {location.description}"
+        location = session.current_location
         result = generate_illustration(subject, kind="scene")
         path = str(result.get("path") or "")
         if path.endswith(".png"):
@@ -1309,7 +1376,8 @@ def handle_illustration_command(peer_id):
         else:
             image = render_local_png(subject)
         provider_note = "сгенерировано" if result.get("provider") == "ai" else "локальная стилизация"
-        send_photo(peer_id, image, f"🎨 {location.name} ({provider_note})")
+        where = location.name if location is not None else "сцена"
+        send_photo(peer_id, image, f"🎨 {where} ({provider_note})")
     except Exception as error:
         print(f"Ошибка иллюстрации: {error}")
         send_message(peer_id, "Не удалось создать иллюстрацию сцены.")
@@ -1629,6 +1697,8 @@ def handle_help_command(user_id, peer_id, text):
         "/мастер очередь — разыграть ходы, сохранённые в очередь при недоступности модели",
         "/мастер откат — вернуть состояние к снимку перед последним ходом исследования",
         "/мастер снимок [метка] — вручную сохранить снимок состояния кампании",
+        "/мастер иллюстрация [описание] — прислать фото-картинку сцены и происходящего (ещё: /мастер арт, /мастер картинка, /мастер нарисуй)",
+        "/мастер карта — прислать карту кампании",
         "/персонаж — список персонажей",
         "/персонаж карточка — лист активного персонажа",
         "/уровень — доступные улучшения характеристики; /уровень выбрать +2 СИЛ — применить (или черту)",
@@ -4008,8 +4078,9 @@ def main():
                     handle_map_command(peer_id)
                     continue
 
-                if player_message.casefold() in {"иллюстрация", "illustration"}:
-                    handle_illustration_command(peer_id)
+                illustration_extra = _illustration_extra(player_message)
+                if illustration_extra is not None:
+                    handle_illustration_command(peer_id, illustration_extra)
                     continue
 
                 if player_message.casefold() in {"откат", "undo", "назад"}:
