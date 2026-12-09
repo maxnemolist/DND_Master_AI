@@ -15,16 +15,16 @@
 ## Стек и данные
 
 - Python 3.12, `.venv`, зависимости в `requirements.txt`.
-- AI по умолчанию: локальный Ollama (`qwen3.5:4b`); также поддерживаются VEGA и OpenAI-compatible провайдеры через `data/ai_provider.json` и ключи в локальном `.env`.
+- AI по умолчанию: локальный Ollama (`qwen3.5:4b`); также поддерживаются VEGA, OpenCode Go и OpenAI-compatible провайдеры через `data/ai_provider.json` и ключи в локальном `.env`.
 - `campaign.db` — legacy/VK слой: персонажи, campaign overlay состояния, кошелёк/торговля, сообщения и факты, привязки VK↔campaign.
 - `data/realmai.db` — RealmAI: кампании, локации, NPC, exchanges/summaries, story arcs, combat state.
 - Секреты и базы в Git не трекаются; `.env`, `*.db`, `data/`, `backups/` игнорируются.
 
-## Веб-панель: выбор бесплатных моделей (2026-12-08)
+## Веб-панель: провайдер и бесплатные модели (2026-12-08/09)
 
-- Во вкладке «Провайдер и модель» появился селектор «Бесплатные модели (OpenCode)»: он собирает бесплатные чат-модели из локального конфига OpenCode (`~/.config/opencode/opencode.json`, те же записи с пометкой «бесплатная») и из живого каталога провайдера (pricing 0/0, поддержка текста). Кнопка «Выбрать и применить» сразу переключает провайдера, адрес API и модель и сохраняет настройки.
-- Добавлен провайдер `opencode` (OpenCode Zen, `https://opencode.ai/inference/openai/v1`, ключ `OPENCODE_API_KEY`). В его моделях — бесплатные модели из подписки OpenCode: Big Pickle, DeepSeek V4.1 Flash Free, Flint 40B Free, Hy4 flash Free, Iceman Free, MiMo-V2.6-Flash Free, Muse Ember 1.1 Free, Nemotron 3.5 Lightning/Super VL Free, Seaglass Alpha Free, SubQ Savant 1.4 Free, Tidepool Alpha Free, Tinsel Alpha Free. Бесплатные модели OpenCode требуют OpenCode/подписку Go; из внешнего клиента без такого ключа API отвечает 429.
-- В списке моделей есть галочка «Только бесплатные» и пометка 🆓; `/api/models` теперь отдаёт флаг `free` и счётчик, `/api/free-models` — объединённый список с источником (OpenCode / каталог).
+- Во вкладке «Провайдер и модель» есть селектор «Бесплатные модели (OpenCode)»: он собирает бесплатные чат-модели из локального конфига OpenCode (`~/.config/opencode/opencode.json`) и из живого каталога провайдера (цена 0/0, поддержка текста). Кнопка «Выбрать и применить» сразу переключает провайдера, адрес API и модель и сохраняет настройки. В списке есть галочка «Только бесплатные» и пометка 🆓; `/api/models` отдаёт флаг `free` и счётчик, `/api/free-models` — список с источником.
+- Добавлен провайдер `opencode` — **OpenCode Go (подписка)**: base URL `https://opencode.ai/inference/go/openai/v1`, ключ `OPENCODE_API_KEY`, модель по умолчанию `glm-5.3-flash`. Клиент для этого провайдера дополнительно шлёт заголовки `x-opencode-session` (стабильный id сессии) и `User-Agent`, без которых Go отклоняет внешних клиентов.
+- Важно про бесплатные модели: free-модели самого приложения OpenCode (Big Pickle, DeepSeek V4.1 Flash Free, Tidepool, Tinsel и др.) **недоступны через внешний API** — без активного сеанса OpenCode/подписки API возвращает `429 FreeUsageLimitError`. Реально рабочие бесплатные модели на эндпоинте Go: `iceman-contributor-free`, `beam-contributor`, `subq-savant-1.4-free`; часть из них может быть недоступна по региону (403 `RegionError`), а некоторые — требовать галку «Allow paid endpoints that train on request data». Детектор бесплатности понимает формат `cost` (OpenCode Zen / models.dev) и `pricing` (VEGA).
 
 ## Что исправлено в аудите 2026-12-06
 

@@ -34,9 +34,9 @@ PROVIDER_DEFAULTS = {
         "key_env": "VEGA_API_KEY",
     },
     "opencode": {
-        "label": "OpenCode (Zen)",
-        "base_url": "https://opencode.ai/inference/openai/v1",
-        "model": "deepseek-v4.1-flash-free",
+        "label": "OpenCode Go (подписка)",
+        "base_url": "https://opencode.ai/inference/go/openai/v1",
+        "model": "glm-5.3-flash",
         "key_env": "OPENCODE_API_KEY",
     },
     "openai_compatible": {

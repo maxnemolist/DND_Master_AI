@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from typing import Any, cast
 
 import httpx
@@ -22,6 +23,14 @@ DEFAULT_BASE_URL = "http://localhost:11434"
 DEFAULT_MODEL = "qwen3.5:4b"
 _THINKING_TOKEN_CAP = 4096
 _DEFAULT_KEEP_ALIVE = "10m"
+
+# OpenCode Go routes external clients by a stable session id; reuse one id per
+# process so prompt caching works across turns of the same conversation.
+_OPENCODE_SESSION_ID = "dnd-master-ai-" + uuid.uuid4().hex[:16]
+
+
+def _opencode_session_id() -> str:
+    return _OPENCODE_SESSION_ID
 
 
 class AIProviderUnavailableError(RuntimeError):
@@ -264,6 +273,20 @@ class AIClient:
                 )
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
+            if provider == "opencode":
+                # OpenCode Go rejects external clients that do not present a
+                # stable session id and an explicit user agent.
+                headers["x-opencode-session"] = _opencode_session_id()
+                headers["User-Agent"] = "dnd-master-ai/1.0"
+                if not api_key:
+                    _record_ai_failure(
+                        provider, effective_model, time.monotonic() - start,
+                        "нет OPENCODE_API_KEY",
+                    )
+                    raise AIProviderUnavailableError(
+                        "Не найден OPENCODE_API_KEY. Добавь ключ OpenCode в "
+                        "веб-панели или в .env."
+                    )
 
         cache_ttl = _cache_ttl_seconds()
         cache_key = ""

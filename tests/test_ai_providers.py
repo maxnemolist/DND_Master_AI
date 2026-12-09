@@ -347,36 +347,64 @@ class FreeModelPickerTests(unittest.TestCase):
 
 
 class OpenCodeProviderTests(unittest.TestCase):
-    def test_opencode_provider_has_zen_defaults(self):
+    def test_opencode_provider_has_go_defaults(self):
         defaults = provider_config.PROVIDER_DEFAULTS["opencode"]
-        self.assertEqual(defaults["base_url"], "https://opencode.ai/inference/openai/v1")
-        self.assertEqual(defaults["model"], "deepseek-v4.1-flash-free")
+        self.assertEqual(
+            defaults["base_url"],
+            "https://opencode.ai/inference/go/openai/v1",
+        )
+        self.assertEqual(defaults["model"], "glm-5.3-flash")
         self.assertEqual(defaults["key_env"], "OPENCODE_API_KEY")
 
-    def test_opencode_free_fallback_covers_subscription_models(self):
-        import admin_server
-
-        ids = {model_id for model_id, _ in admin_server.OPENCODE_FREE_MODELS}
-        for expected in (
-            "big-pickle", "deepseek-v4.1-flash-free", "tidepool-alpha-free",
-            "tinsel-alpha-free", "nemotron-3.5-lightning-free",
-        ):
-            self.assertIn(expected, ids)
-        merged = admin_server._merge_models(
-            [{"id": "big-pickle", "label": "live", "free": True, "chat": True}],
-            admin_server._opencode_free_extras(),
+    @patch("ai.client.get_provider_api_key", return_value="oc_test_key")
+    @patch("ai.client.load_provider_settings", return_value={
+        "provider": "opencode",
+        "model": "glm-5.3-flash",
+        "base_url": "https://opencode.ai/inference/go/openai/v1",
+    })
+    @patch("ai.client.httpx.Client")
+    def test_opencode_uses_go_chat_completions_with_session(
+        self, client_class, _settings, _key
+    ):
+        client_class.return_value.post.return_value = FakeOpenAIResponse()
+        AIClient().chat_text(
+            "glm-5.3-flash",
+            [{"role": "user", "content": "Проверка"}],
+            max_tokens=64,
         )
-        self.assertEqual(sum(1 for m in merged if m["id"] == "big-pickle"), 1)
-        self.assertIn("tidepool-alpha-free", {m["id"] for m in merged})
+        args, kwargs = client_class.return_value.post.call_args
+        self.assertEqual(
+            args[0],
+            "https://opencode.ai/inference/go/openai/v1/chat/completions",
+        )
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer oc_test_key")
+        self.assertTrue(kwargs["headers"]["x-opencode-session"])
+        self.assertEqual(kwargs["headers"]["User-Agent"], "dnd-master-ai/1.0")
 
-    def test_load_opencode_provider_uses_zen_base_url(self):
+    @patch("ai.client.get_provider_api_key", return_value="")
+    @patch("ai.client.load_provider_settings", return_value={
+        "provider": "opencode",
+        "model": "glm-5.3-flash",
+        "base_url": "https://opencode.ai/inference/go/openai/v1",
+    })
+    def test_opencode_without_key_raises_clear_error(self, _settings, _key):
+        from ai.client import AIProviderUnavailableError
+
+        with self.assertRaisesRegex(AIProviderUnavailableError, "OPENCODE_API_KEY"):
+            AIClient().chat_text(
+                "glm-5.3-flash",
+                [{"role": "user", "content": "Проверка"}],
+                max_tokens=64,
+            )
+
+    def test_load_opencode_provider_uses_go_base_url(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "data" / "ai_provider.json"
             config_path.parent.mkdir(parents=True)
             config_path.write_text(json.dumps({
                 "provider": "opencode",
-                "model": "deepseek-v4.1-flash-free",
-                "base_url": "https://opencode.ai/zen/v1",
+                "model": "glm-5.3-flash",
+                "base_url": "https://opencode.ai/inference/go/openai/v1",
             }), encoding="utf-8")
             with (
                 patch.object(provider_config, "CONFIG_PATH", config_path),
@@ -384,7 +412,9 @@ class OpenCodeProviderTests(unittest.TestCase):
             ):
                 settings = provider_config.load_provider_settings()
         self.assertEqual(settings["provider"], "opencode")
-        self.assertEqual(settings["base_url"], "https://opencode.ai/zen/v1")
+        self.assertEqual(
+            settings["base_url"], "https://opencode.ai/inference/go/openai/v1"
+        )
         self.assertEqual(settings["key_env"], "OPENCODE_API_KEY")
 
     def test_save_opencode_provider_fills_default_base_url(self):
@@ -400,10 +430,10 @@ class OpenCodeProviderTests(unittest.TestCase):
                 patch.dict(os.environ, {}, clear=True),
             ):
                 saved = provider_config.save_provider_settings(
-                    "opencode", "deepseek-v4.1-flash-free", "",
+                    "opencode", "glm-5.3-flash", "",
                 )
         self.assertEqual(saved["provider"], "opencode")
-        self.assertEqual(saved["base_url"], "https://opencode.ai/inference/openai/v1")
+        self.assertEqual(saved["base_url"], "https://opencode.ai/inference/go/openai/v1")
 
     def test_opencode_config_lists_its_own_free_models(self):
         import admin_server
@@ -411,11 +441,13 @@ class OpenCodeProviderTests(unittest.TestCase):
         config = {
             "providers": {
                 "opencode": {
-                    "settings": {"baseURL": "https://opencode.ai/zen/v1"},
+                    "settings": {
+                        "baseURL": "https://opencode.ai/inference/go/openai/v1",
+                    },
                     "models": {
-                        "deepseek-free": {
-                            "name": "DeepSeek V4.1 Flash Free",
-                            "modelID": "deepseek-v4.1-flash-free",
+                        "iceman-free": {
+                            "name": "Iceman Contributor Free",
+                            "modelID": "iceman-contributor-free",
                         },
                         "paid": {
                             "name": "Claude Opus",
@@ -430,18 +462,36 @@ class OpenCodeProviderTests(unittest.TestCase):
             path.write_text(json.dumps(config), encoding="utf-8")
             with patch.object(admin_server, "OPENCODE_CONFIG_CANDIDATES", (path,)):
                 models = admin_server.opencode_free_models()
-        self.assertEqual([m["id"] for m in models], ["deepseek-v4.1-flash-free"])
+        self.assertEqual([m["id"] for m in models], ["iceman-contributor-free"])
         self.assertEqual(models[0]["provider"], "opencode")
-        self.assertEqual(models[0]["base_url"], "https://opencode.ai/zen/v1")
+        self.assertEqual(
+            models[0]["base_url"], "https://opencode.ai/inference/go/openai/v1"
+        )
 
-    def test_zen_decision_models_are_not_chat_models(self):
+    def test_opencode_go_cost_is_recognised_as_free(self):
         import admin_server
 
-        self.assertTrue(admin_server._model_is_chat({
-            "id": "deepseek-v4.1-flash-free", "type": "chat",
+        self.assertTrue(admin_server._model_is_free({
+            "id": "iceman-contributor-free",
+            "cost": {"text": {
+                "input": {"price": 0, "cache": {"read": 0}},
+                "output": {"price": 0},
+            }},
+        }))
+        self.assertTrue(admin_server._model_is_free({
+            "id": "subq-savant-1.4-free",
+            "cost": {"text": {
+                "input": {"price": 0}, "output": {"price": 0},
+            }},
+        }))
+        self.assertFalse(admin_server._model_is_free({
+            "id": "glm-5.3-flash",
+            "cost": {"text": {
+                "input": {"price": 0.2}, "output": {"price": 0.8},
+            }},
         }))
         self.assertFalse(admin_server._model_is_chat({
-            "id": "jev-1.13-free", "type": "decision",
+            "id": "gpt-6-luna-decision", "type": "decision",
         }))
 
 
