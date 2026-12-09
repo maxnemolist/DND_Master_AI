@@ -794,7 +794,7 @@ def handle_roll_command(user_id, peer_id, text):
             "(например, движение или действие), выполни её в сцене, а не теряй."
         )
         try:
-            answer = ask_master(peer_id, user_id, outcome)
+            answer = ask_master(peer_id, user_id, outcome, skip_check_detection=True)
             if answer:
                 save_history(peer_id, "assistant", answer)
                 send_message(peer_id, answer)
@@ -812,6 +812,7 @@ def handle_roll_command(user_id, peer_id, text):
                     peer_id, user_id,
                     f"Продолжая после проверки, игрок выполняет действие: {second_action}. "
                     "Опиши выполнение именно этого действия в текущей сцене.",
+                    skip_check_detection=True,
                 )
                 if follow_up:
                     save_history(peer_id, "assistant", follow_up)
@@ -2577,7 +2578,7 @@ def handle_free_text_combat_action(user_id, peer_id, message):
     return True
 
 
-def ask_master(peer_id, user_id, player_message):
+def ask_master(peer_id, user_id, player_message, skip_check_detection=False):
     if not vk_sessions.is_session_active(peer_id):
         # The AI bot is the only game master; the first player action opens the session.
         vk_sessions.start_session(peer_id, user_id)
@@ -2594,8 +2595,14 @@ def ask_master(peer_id, user_id, player_message):
 
     # Detect skill checks BEFORE RealmAI so physical/social actions always
     # require a roll instead of automatic narration success.
-    active_for_check = characters.get_active_character(user_id, peer_id=peer_id)
-    pending = detect_required_check(user_id, peer_id, player_message)
+    # Skip this when called from handle_roll_command with the outcome text,
+    # otherwise the word "проверка" in the outcome prompt would trigger
+    # another check instead of letting the master narrate consequences.
+    if skip_check_detection:
+        pending = None
+    else:
+        active_for_check = characters.get_active_character(user_id, peer_id=peer_id)
+        pending = detect_required_check(user_id, peer_id, player_message)
     if pending:
         skill_key, dc, character_id, reason = pending
         skill_name, bonus = (
