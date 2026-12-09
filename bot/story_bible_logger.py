@@ -89,15 +89,15 @@ class StoryBibleLogger:
         are part of the frozen campaign audit trail.
         """
         lines: list[str] = []
-        lines.append(f"# Campagne : {campaign.name}")
+        lines.append(f"# Кампания: {campaign.name}")
         lines.append(f"**ID:** `{campaign.id}`")
-        lines.append(f"**Créée:** {campaign.created_at.strftime('%Y-%m-%d %H:%M')}")
+        lines.append(f"**Создана:** {campaign.created_at.strftime('%Y-%m-%d %H:%M')}")
         if characters:
             player_lines = [
                 f"{char.name} ({char.race.value} {char.char_class.value})"
                 for char in characters.values()
             ]
-            lines.append(f"**Joueurs:** {', '.join(player_lines)}")
+            lines.append(f"**Игроки:** {', '.join(player_lines)}")
         lines.append("")
 
         # Party composition — kit + motivation per player (frozen facts for
@@ -105,61 +105,61 @@ class StoryBibleLogger:
         kits = character_kits or {}
         motivations = character_motivations or {}
         if characters and (kits or motivations):
-            lines.append("## Composition du groupe")
+            lines.append("## Состав группы")
             for user_id, char in characters.items():
                 kit = kits.get(user_id, "?")
                 motivation = motivations.get(user_id, "?")
                 lines.append(
                     f"- **{char.name}** ({char.race.value} {char.char_class.value}) "
-                    f"— Kit: {kit} — Motivation: {motivation}",
+                    f"— Кит: {kit} — Мотивация: {motivation}",
                 )
             lines.append("")
 
         if story_arc is not None:
-            lines.append("## Arc narratif")
-            lines.append(f"**Thème:** {story_arc.theme}")
-            lines.append(f"**Villain:** {story_arc.villain_name}")
+            lines.append("## Сюжетная арка")
+            lines.append(f"**Тема:** {story_arc.theme}")
+            lines.append(f"**Злодей:** {story_arc.villain_name}")
             lines.append(f"> {story_arc.villain_motivation}")
             lines.append("")
-            lines.append(f"**Premise:** {story_arc.premise}")
+            lines.append(f"**Завязка:** {story_arc.premise}")
             if story_arc.situation.strip():
                 lines.append("")
-                lines.append(f"**Situation:** {story_arc.situation}")
+                lines.append(f"**Ситуация:** {story_arc.situation}")
             if story_arc.call_to_action.strip():
                 lines.append("")
-                lines.append(f"**Call to action:** {story_arc.call_to_action}")
+                lines.append(f"**Призыв к действию:** {story_arc.call_to_action}")
             lines.append("")
-            lines.append(f"### Beats ({len(story_arc.beats)})")
+            lines.append(f"### Эпизоды ({len(story_arc.beats)})")
             for beat in story_arc.beats:
-                twist = " **[twist]**" if beat.is_twist else ""
+                twist = " **[поворот]**" if beat.is_twist else ""
                 lines.append(
                     f"{beat.beat_number}. **{beat.title}** "
                     f"*({beat.encounter_type})*{twist} — {beat.description}",
                 )
                 if beat.location_hint:
-                    lines.append(f"   - Lieu suggéré: {beat.location_hint}")
+                    lines.append(f"   - Предлагаемое место: {beat.location_hint}")
                 if beat.npc_names:
-                    lines.append(f"   - PNJs: {', '.join(beat.npc_names)}")
+                    lines.append(f"   - NPC: {', '.join(beat.npc_names)}")
             lines.append("")
 
         if location is not None:
-            lines.append("## Lieu de départ")
+            lines.append("## Стартовая локация")
             lines.append(f"**{location.name}**")
             if location.description:
                 lines.append(f"> {location.description}")
             if location.arrival_hook.strip():
-                lines.append(f"*Arrivée:* {location.arrival_hook}")
+                lines.append(f"*Прибытие:* {location.arrival_hook}")
             if location.connections:
-                lines.append(f"- Sorties: {', '.join(location.connections)}")
+                lines.append(f"- Выходы: {', '.join(location.connections)}")
             if location.npcs_present:
-                lines.append(f"- PNJs présents: {', '.join(location.npcs_present)}")
+                lines.append(f"- NPC здесь: {', '.join(location.npcs_present)}")
             if location.items_available:
-                lines.append(f"- Objets visibles: {', '.join(location.items_available)}")
+                lines.append(f"- Видимые предметы: {', '.join(location.items_available)}")
             lines.append("")
 
         lines.append("---")
         lines.append("")
-        lines.append("## Journal")
+        lines.append("## Журнал")
         lines.append("")
 
         with self._lock:
@@ -189,7 +189,7 @@ class StoryBibleLogger:
         """
         beat_marker = self._format_beat_marker(story_arc)
         header = (
-            f"### Turn {turn_number} — "
+            f"### Ход {turn_number} — "
             f"[{datetime.now().strftime('%H:%M')}] `{user_name}`"
         )
         if beat_marker:
@@ -199,9 +199,9 @@ class StoryBibleLogger:
 
         lines = [
             header,
-            f"**Commande:** {command_line}",
-            f"**Mécaniques:** {mechanics}",
-            f"**Narration:** *{narrative.strip()}*",
+            f"**Команда:** {command_line}",
+            f"**Механики:** {mechanics}",
+            f"**Наррация:** *{narrative.strip()}*",
             "",
         ]
         self._append("\n".join(lines) + "\n")
@@ -224,17 +224,17 @@ class StoryBibleLogger:
     ) -> None:
         """Append the Story Director's coherence verdict to the journal."""
         lines = [
-            f"## Coherence Check — Turn {turn_number} · priority: {note.priority}",
+            f"## Проверка связности — Ход {turn_number} · приоритет: {note.priority}",
         ]
         if note.coherence_issues:
-            lines.append("**Issues détectés:**")
+            lines.append("**Замечены проблемы:**")
             for issue in note.coherence_issues:
                 lines.append(f"- {issue}")
         else:
-            lines.append("**Issues détectés:** (aucun)")
+            lines.append("**Замечены проблемы:** (нет)")
         if note.suggested_hooks:
             lines.append("")
-            lines.append("**Suggested hooks:**")
+            lines.append("**Предлагаемые зацепки:**")
             for hook in note.suggested_hooks:
                 lines.append(f"- {hook}")
         lines.append("")
@@ -248,9 +248,9 @@ class StoryBibleLogger:
 
     def log_event(self, text: str, *, turn_number: int | None = None) -> None:
         """Append a free-form world event (NPC death, faction shift, etc.)."""
-        header = "## 🎭 Événement"
+        header = "## 🎭 Событие"
         if turn_number is not None:
-            header += f" — Tour {turn_number}"
+            header += f" — Ход {turn_number}"
         self._append(f"\n{header}\n\n{text}\n\n---\n\n")
 
     # ------------------------------------------------------------------

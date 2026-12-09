@@ -78,16 +78,16 @@ def find_repetition(campaign_id: str, narrative: str) -> str | None:
     """Repeated snippet when ``narrative`` near-verbatim repeats a recent one.
 
     Returns the longest contiguous overlap (≥ REPETITION_MIN_WORDS words)
-    against either of the last 2 recorded narrations, or None when the
-    narration is fresh enough. This is the historical BLOCKING check —
-    unaffected by the core's wider 5-entry window, which only feeds
-    R2.repetition/OBSERVE via ``check_narration``.
+    against any of the last ``_RECENT_NARRATIONS_KEPT`` recorded narrations,
+    or None when the narration is fresh enough. This is the BLOCKING check —
+    widened from the last 2 to all 5 kept narrations so a slow repeat loop
+    («Пойди к Эдде» five turns running, playtest 2026-12-09) is caught.
     """
     state = _STATES.get(campaign_id)
     if state is None or not narrative or not state.recent_narrations:
         return None
     words = narrative.split()
-    for prev in list(state.recent_narrations)[-2:]:
+    for prev in list(state.recent_narrations)[-_RECENT_NARRATIONS_KEPT:]:
         matcher = SequenceMatcher(a=prev.split(), b=words, autojunk=False)
         match = matcher.find_longest_match()
         if match.size >= REPETITION_MIN_WORDS:

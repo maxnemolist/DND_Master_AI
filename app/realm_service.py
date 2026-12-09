@@ -421,6 +421,79 @@ _WALK_TO_TALK_RE = re.compile(
 )
 
 
+_MOVE_TOWARD_RE = re.compile(
+    r"\b(?:иду|идем|идём|пойду|пойдём|направляюсь|направляемся|подхожу|"
+    r"подойду|отправляюсь|отправляемся|двигаюсь|двигаемся|следую|бегу|"
+    r"возвращаюсь|возвращаемся)\b",
+    re.IGNORECASE,
+)
+
+
+def _movement_to_absent_npc_hint(session, db_factory, player_message: str) -> str | None:
+    """Where a named-but-absent NPC is, when the player heads toward them.
+
+    «иду к Эдде» at the keep (Эдда is in town) used to fall through to the
+    model, which staged a TALK with the present gatekeeper and looped
+    «пойди к Эдде» forever (playtest 2026-12-09). Returning concrete guidance —
+    where the NPC is and which exits the current location has — breaks the loop
+    without guessing a teleport.
+    """
+    text = str(player_message or "")
+    if not text.strip() or not _MOVE_TOWARD_RE.search(text):
+        return None
+    location = getattr(session, "current_location", None)
+    current = getattr(location, "name", None)
+    present = {
+        str(getattr(npc, "name", "")).casefold()
+        for npc in (getattr(session, "npcs", {}) or {}).values()
+    }
+    present |= {
+        str(x).casefold()
+        for x in (getattr(location, "npcs_present", None) or [])
+    }
+    lowered = text.casefold()
+    try:
+        with db_factory() as db:
+            npcs = NPCRepository(db).list_by_campaign(session.campaign.id)
+    except Exception:
+        return None
+    from ai.interpreter import _ru_word_stem
+
+    # Stem-based match (the entity resolver does not inflect short Russian
+    # names): «Эдде» and «Эдда» share the stem «эдд».
+    msg_stems = {
+        _ru_word_stem(w) for w in re.findall(r"[A-Za-zА-Яа-яЁё]+", lowered)
+    }
+    msg_stems = {s for s in msg_stems if len(s) >= 3}
+    matched: dict[str, Any] = {}
+    for npc in npcs:
+        name = str(getattr(npc, "name", "") or "")
+        if not name or not getattr(npc, "is_alive", True):
+            continue
+        if name.casefold() in present:
+            continue
+        for label in [name, *(getattr(npc, "aliases", None) or [])]:
+            stem = _ru_word_stem(str(label or ""))
+            if len(stem) < 3:
+                continue
+            if stem in msg_stems or any(
+                s.startswith(stem) or stem.startswith(s) for s in msg_stems
+            ):
+                matched[name] = npc
+                break
+    if len(matched) != 1:
+        return None
+    npc = next(iter(matched.values()))
+    where = str(getattr(npc, "location_name", "") or "").strip()
+    if not where or where.casefold() == str(current or "").casefold():
+        return None
+    exits = list(getattr(location, "connections", None) or [])
+    parts = [f"{npc.name} сейчас в месте «{where}», не здесь."]
+    if exits:
+        parts.append("Отсюда можно пройти: " + ", ".join(exits) + ".")
+    return " ".join(parts)
+
+
 def _address_follow_up_to_recent_npc(session, player_message: str) -> str:
     """Route an unaddressed follow-up question to the recent dialogue partner.
 
@@ -485,8 +558,11 @@ def _address_follow_up_to_recent_npc(session, player_message: str) -> str:
         ]
         if len(mentioned) == 1:
             return f"Спрашиваю {mentioned[0].name} напрямую: {text}"
-        if mentioned:
-            return text
+        # Walk-to-talk naming an NPC who is not here (or several): this is not a
+        # conversation with whoever happens to be present — leave it to
+        # MOVE/narration so the party can actually leave. Redirecting it to the
+        # present NPC looped «пойди к Эдде» forever (playtest 2026-12-09).
+        return text
     if any(_mentions(npc) for npc in npcs):
         return text
     talked = [
@@ -640,6 +716,41 @@ def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
     body = _collapse_duplicate_sentences(body)
     body = strip_explicit_content(body)
     return body or None
+
+
+_LAST_PEER_ANSWER: dict[int, str] = {}
+_LAST_ANSWER_LOCK = threading.Lock()
+
+
+def _norm_answer(text: str) -> str:
+    return re.sub(
+        r"\s+", " ", re.sub(r"[^0-9a-zа-яё]+", " ", str(text).casefold().replace("ё", "е")),
+    ).strip()
+
+
+def _break_repetition_loop(peer_id: int, answer: str, session: Any) -> str:
+    """Append a location/exits nudge when the same answer repeats verbatim.
+
+    A stuck turn (identical prose two turns running — e.g. «Пойди к Эдде»
+    forever, playtest 2026-12-09) must not be republished as-is: the player
+    needs to see WHY nothing changes and where they can actually go.
+    """
+    norm = _norm_answer(answer)
+    with _LAST_ANSWER_LOCK:
+        previous = _LAST_PEER_ANSWER.get(int(peer_id))
+        repeated = bool(previous) and previous == norm and len(norm) > 40
+        _LAST_PEER_ANSWER[int(peer_id)] = norm
+    if not repeated:
+        return answer
+    location = getattr(session, "current_location", None)
+    name = getattr(location, "name", None)
+    exits = list(getattr(location, "connections", []) or [])
+    parts = ["📍 Мастер: ситуация не изменилась."]
+    if name:
+        parts.append(f"Ты находишься в месте «{name}».")
+    if exits:
+        parts.append("Можно пройти: " + ", ".join(exits) + ".")
+    return answer + "\n\n" + " ".join(parts)
 
 
 def _movement_progress_note(session, result, player_message: str, location_names) -> str:
@@ -1663,6 +1774,15 @@ class RealmVKService:
             if session.interpreter is None or session.narrator is None:
                 return None
 
+            # Deterministic guidance when the player heads toward an NPC who is
+            # not here — breaks the «иду к Эдде» loop (2026-12-09) without a
+            # guessed teleport: name where they are and the current exits.
+            absent_hint = _movement_to_absent_npc_hint(
+                session, self.db_factory, player_message
+            )
+            if absent_hint:
+                return absent_hint
+
             # Stage 6 undo: snapshot the persisted pre-turn state so
             # `/мастер откат` can rewind this exploration turn. Best
             # effort — a snapshot failure must never break the turn.
@@ -1787,6 +1907,7 @@ class RealmVKService:
                         )
                     except Exception:
                         logger.debug("movement progress note failed", exc_info=True)
+                    answer = _break_repetition_loop(peer_id, answer, session)
                 return answer
             if isinstance(result, UnknownEntityResult):
                 # Existing VK world facts can contain entities that are not

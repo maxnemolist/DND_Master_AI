@@ -315,8 +315,18 @@ async def resolve_mechanics(
                     "MOVE change_location failed campaign=%s target=%r reason=%s",
                     campaign_id, target, exc.reason,
                 )
+                exits = list(
+                    getattr(getattr(session, "current_location", None), "connections", []) or []
+                )
+                hint = (
+                    " Отсюда можно пройти: " + ", ".join(exits) + "."
+                    if exits else ""
+                )
                 return MechanicsOutcome(
-                    summary=f"{action.actor_name} не может добраться до {exc.destination}.",
+                    summary=(
+                        f"{action.actor_name} не может добраться до {exc.destination}."
+                        + hint
+                    ),
                     player_intent=intent,
                 )
             # Caller must sync self.location / self.npcs from session after return.
