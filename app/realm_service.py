@@ -494,6 +494,99 @@ def _movement_to_absent_npc_hint(session, db_factory, player_message: str) -> st
     return " ".join(parts)
 
 
+_TALK_TOWARD_RE = re.compile(
+    r"\b(?:поговор\w*|спрош\w*|спросить|спрашива\w*|обраща\w*|заговор\w*|"
+    r"разговарива\w*|говорю\s+с)\b",
+    re.IGNORECASE,
+)
+
+
+def _talk_to_absent_npc_hint(session, db_factory, player_message: str) -> str | None:
+    """Guidance when the player addresses a named NPC who is dead or absent.
+
+    «поговорить с Мэй» after Мэй was killed used to be answered by whichever
+    present NPC the interpreter substituted — the interpreter is told to pick
+    an exact name from the scene, so a dead/absent «Мэй» became the present
+    «Мэр» (playtest 2026-12-09: the mayor answered for the dead baker).
+    Matching the player's words against the full campaign NPC registry
+    (including the dead, whose corpse is dropped from the live scene) lets us
+    answer «she is gone» instead of impersonating the wrong character.
+    """
+    text = str(player_message or "")
+    if not text.strip() or not _TALK_TOWARD_RE.search(text):
+        return None
+    location = getattr(session, "current_location", None)
+    current = getattr(location, "name", None)
+    present = {
+        str(getattr(npc, "name", "")).casefold()
+        for npc in (getattr(session, "npcs", {}) or {}).values()
+    }
+    present |= {
+        str(x).casefold()
+        for x in (getattr(location, "npcs_present", None) or [])
+    }
+    lowered = text.casefold()
+    try:
+        with db_factory() as db:
+            npcs = NPCRepository(db).list_by_campaign(session.campaign.id)
+    except Exception:
+        return None
+    from ai.interpreter import _ru_word_stem
+
+    msg_stems = {
+        _ru_word_stem(w) for w in re.findall(r"[A-Za-zА-Яа-яЁё]+", lowered)
+    }
+    msg_stems = {s for s in msg_stems if len(s) >= 3}
+
+    def _matches_message(labels) -> bool:
+        for label in labels:
+            stem = _ru_word_stem(str(label or ""))
+            if len(stem) < 3:
+                continue
+            if stem in msg_stems or any(
+                s.startswith(stem) or stem.startswith(s) for s in msg_stems
+            ):
+                return True
+        return False
+
+    # If the message also addresses a *present* NPC (e.g. «поговорить с Мэром
+    # о Мэй»), let the pipeline handle that addressee — don't hijack the turn
+    # just because an absent name is mentioned.
+    for npc in npcs:
+        name = str(getattr(npc, "name", "") or "")
+        if not name or name.casefold() not in present:
+            continue
+        if _matches_message([name, *(getattr(npc, "aliases", None) or [])]):
+            return None
+
+    matched: dict[str, Any] = {}
+    for npc in npcs:
+        name = str(getattr(npc, "name", "") or "")
+        if not name or name.casefold() in present:
+            continue
+        if _matches_message([name, *(getattr(npc, "aliases", None) or [])]):
+            matched[name] = npc
+    if len(matched) != 1:
+        return None
+    npc = next(iter(matched.values()))
+    if not getattr(npc, "is_alive", True):
+        return (
+            f"«{npc.name}» больше нет среди живых — поговорить с этим "
+            "персонажем уже не выйдет."
+        )
+    where = str(getattr(npc, "location_name", "") or "").strip()
+    if not where or where.casefold() == str(current or "").casefold():
+        return None
+    exits = list(getattr(location, "connections", None) or [])
+    parts = [
+        f"{npc.name} сейчас в месте «{where}», не здесь — сначала нужно "
+        "добраться туда.",
+    ]
+    if exits:
+        parts.append("Отсюда можно пройти: " + ", ".join(exits) + ".")
+    return " ".join(parts)
+
+
 def _address_follow_up_to_recent_npc(session, player_message: str) -> str:
     """Route an unaddressed follow-up question to the recent dialogue partner.
 
@@ -1782,6 +1875,15 @@ class RealmVKService:
             )
             if absent_hint:
                 return absent_hint
+
+            # Same idea for dialogue: addressing a named NPC who is dead or
+            # elsewhere must not be answered by whichever present NPC the
+            # interpreter substituted (playtest: «поговорить с Мэй» → Мэр).
+            talk_hint = _talk_to_absent_npc_hint(
+                session, self.db_factory, player_message
+            )
+            if talk_hint:
+                return talk_hint
 
             # Stage 6 undo: snapshot the persisted pre-turn state so
             # `/мастер откат` can rewind this exploration turn. Best
