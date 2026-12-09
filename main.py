@@ -397,6 +397,7 @@ def clear_pending_check(user_id, peer_id):
             DELETE FROM pending_checks
             WHERE vk_user_id = ? AND peer_id = ?
         """, (user_id, peer_id))
+        db.commit()
 
 
 def _processed_vk_db():
