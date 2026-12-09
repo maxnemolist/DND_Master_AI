@@ -497,11 +497,37 @@ def check_unknown_proper_noun(
     return violations
 
 
+# --- Content policy (R0) ---
+
+def check_explicit_content(
+    narration: str, snap: CoherenceSnapshot,
+) -> list[CoherenceViolation]:
+    """R0.explicit_content — erotic/sexual content is forbidden.
+
+    Project content policy (2026-12-09): the master may portray romance but
+    never generates explicit sexual content. Detection lives in
+    :mod:`ai.content_policy` so the prompt policy, this guard and the VK
+    scrub share one vocabulary.
+    """
+    from ai.content_policy import find_explicit_content
+
+    hits = find_explicit_content(narration)
+    if not hits:
+        return []
+    return [CoherenceViolation(
+        rule="R0.explicit_content", severity="hard",
+        snippet=_snippet_around(narration, hits[0]),
+        expected="No erotic/sexual content (project content policy)",
+    )]
+
+
 # --- Registry ---
 
 RuleFn = Callable[[str, CoherenceSnapshot], list[CoherenceViolation]]
 
 RULES: dict[str, tuple[RuleFn, RuleMode]] = {
+    # Project content policy — enforced from the first real session.
+    "R0.explicit_content": (check_explicit_content, RuleMode.BLOCK),
     # Day-1 BLOCK set — the two rules anchored tightly enough in engine
     # state to enforce from the first real session (user decision, supersedes
     # the spec's day-1 table).

@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import httpx
 
+from ai.content_policy import ensure_content_policy
 from ai.provider_config import get_provider_api_key, load_provider_settings
 
 logger = logging.getLogger(__name__)
@@ -214,6 +215,9 @@ class AIClient:
         provider = settings["provider"]
         base_url = settings["base_url"].rstrip("/")
         effective_model = settings["model"] or model or self._model
+        # Project content policy: every model call carries the no-erotica
+        # instruction as a system message (idempotent).
+        messages = ensure_content_policy(messages)
         request_timeout = (
             httpx.Timeout(timeout, connect=10.0) if timeout is not None else None
         )

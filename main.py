@@ -10,6 +10,7 @@ import requests
 from dotenv import load_dotenv
 from app import characters, world, party, vk_sessions, vk_combat
 from ai.client import OllamaClient
+from ai.content_policy import REFUSAL_MESSAGE_RU, contains_explicit_content
 from engine.dice import roll as roll_dice
 
 load_dotenv()
@@ -963,11 +964,37 @@ def _combat_keyboard_rows(peer_id):
     except Exception:
         return []
 
+    # "Инициатива" — разовое вступление в уже идущий бой. Кнопку показываем,
+    # только пока в партии есть кто-то, кого ещё нет в очереди инициативы; как
+    # только все вступили, она исчезает (учитывается один раз за бой).
+    initiative_button = None
+    try:
+        joined_ids = {
+            int(c.vk_user_id) for c in state.combatants if c.vk_user_id is not None
+        }
+        joined_names = {c.name.casefold() for c in state.combatants}
+        members = party.get_party(peer_id)
+        can_join = any(
+            int(member["user_id"]) not in joined_ids
+            and str(member.get("name") or "").casefold() not in joined_names
+            for member in members
+            if member.get("user_id") is not None
+        )
+    except Exception:
+        can_join = False
+    if can_join:
+        initiative_button = _text_button(
+            "🎲 Инициатива", {"action": "menu", "command": "/бой присоединиться"}
+        )
+
     rows = []
     if current.side != vk_combat.CombatSide.PLAYER:
-        return [[
+        rows.append([
             _text_button("📊 Статус боя", {"action": "menu", "command": "/бой статус"})
-        ]]
+        ])
+        if initiative_button is not None:
+            rows.append([initiative_button])
+        return rows
 
     from engine.conditions import is_incapacitated
     can_act = current.character.hp > 0 and not is_incapacitated(current.conditions)
@@ -982,6 +1009,8 @@ def _combat_keyboard_rows(peer_id):
     controls.append(
         _text_button("⏭ Пропустить", {"action": "menu", "command": "/бой пропустить"})
     )
+    if initiative_button is not None:
+        controls.append(initiative_button)
     rows.append(controls)
 
     if can_act and not current.action_budget.action_used:
@@ -1094,7 +1123,10 @@ def digital_roll_kind_from_message(message):
 _MENU_COMMAND_BY_LABEL = {label: command for label, command in MENU_BUTTONS}
 _MENU_ALLOWED_COMMANDS = {
     command for _, command in MENU_BUTTONS
-} | {"/бой защита", "/бой пропустить", "/бой заклинания", "/бой щит", "/бой пропуск-реакции"}
+} | {
+    "/бой защита", "/бой пропустить", "/бой заклинания",
+    "/бой щит", "/бой пропуск-реакции", "/бой присоединиться",
+}
 
 
 def menu_command_from_message(message, peer_id=None):
@@ -2141,6 +2173,7 @@ def handle_battle_command(user_id, peer_id, text):
             "/бой дыхание — боец: Второе дыхание бонусным действием\n"
             "/бой защита — защита до следующего хода\n"
             "/бой пропустить — закончить свой ход\n"
+            "🎲 Инициатива (кнопка) — вступить в активный бой, если не был в инициативе\n"
             "/бой завершить — попросить бота завершить бой досрочно"
         )
         return
@@ -2457,6 +2490,12 @@ def handle_battle_command(user_id, peer_id, text):
     if sub in {"пропустить", "конец_хода", "ход"}:
         try:
             send_message(peer_id, vk_combat.skip_turn(peer_id, user_id))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"присоединиться", "вступить", "join"}:
+        try:
+            send_message(peer_id, vk_combat.join_combat(peer_id, user_id))
         except Exception as error:
             send_message(peer_id, str(error))
         return
@@ -4007,6 +4046,14 @@ def main():
                         "Этот ход я только что разыграл — ответ выше. "
                         "Если нужно другое действие, напиши иначе.",
                     )
+                    continue
+
+                # Content policy: a player asking for erotica is refused
+                # deterministically here — before the turn is stored or sent
+                # to any model (the prompt policy + narrator guard are the
+                # second and third layers).
+                if contains_explicit_content(player_message):
+                    send_message(peer_id, REFUSAL_MESSAGE_RU)
                     continue
 
                 save_history(peer_id, "user", player_message)

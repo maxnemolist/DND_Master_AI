@@ -19,6 +19,7 @@ from typing import Any
 from app import characters, party
 from app.characters import DB_PATH
 from engine.character import (
+    Ability,
     AbilityScores,
     Character,
     CharacterClass,
@@ -55,6 +56,7 @@ from engine.combat import (
     consume_material_component,
     effective_max_hp,
     get_current_combatant,
+    roll_initiative,
     move_combatant_to_zone,
     resolve_spell,
     record_combat_event,
@@ -3676,6 +3678,70 @@ def skip_turn(peer_id: int, user_id: int) -> str:
     record_combat_event(state, f"{actor.name} пропускает ход.")
     return _finish_player_turn(
         peer_id, service, session, f"⏭ {actor.name} пропускает ход."
+    )
+
+
+def join_combat(peer_id: int, user_id: int) -> str:
+    """Присоединить игрока к уже активному бою.
+
+    Используется, когда бой начат, а участник партии ещё не был в
+    инициативе (например, не выбрал персонажа к моменту /бой начать).
+    Строит бойца из данных партии, кидает инициативу и вставляет в
+    порядок хода без сброса раунда.
+    """
+    service, session, state = _combat_state(peer_id)
+
+    members = party.get_party(peer_id)
+    member = next((m for m in members if int(m["user_id"]) == user_id), None)
+    if member is None:
+        return (
+            "Ты не зарегистрирован в партии. Сначала выбери персонажа: "
+            "/персонаж выбрать ID."
+        )
+
+    # Вступление разовое: если боец с этим владельцем (или, для старых записей
+    # без стабильного id, с тем же именем) уже в очереди — не дублируем.
+    member_name = str(member["name"]).casefold()
+    for c in state.combatants:
+        if c.vk_user_id == user_id or (
+            c.vk_user_id is None and c.name.casefold() == member_name
+        ):
+            return f"Ты уже участвуешь в бою: {c.name}."
+
+    char, inventory, spellcaster, weapon_name = _build_player_character(member)
+
+    combatant = Combatant(
+        name=char.name,
+        side=CombatSide.PLAYER,
+        character=char,
+        inventory=inventory,
+        spellcaster=spellcaster,
+        vk_user_id=int(member["user_id"]),
+        character_id=int(member["id"]),
+    )
+    roll_initiative(combatant)
+
+    state.combatants.append(combatant)
+    state.combatants.sort(
+        key=lambda c: (
+            c.initiative,
+            c.character.ability_scores.get(Ability.DEX),
+        ),
+        reverse=True,
+    )
+
+    # Если новый боец должен ходить до текущего — он ходит следующим.
+    for i, c in enumerate(state.combatants):
+        if c.vk_user_id == user_id:
+            if i <= state.current_turn_index:
+                state.current_turn_index = i
+            break
+
+    _persist(service, session, peer_id)
+    current = get_current_combatant(state)
+    return (
+        f"⚔️ {combatant.name} вступает в бой (инициатива {combatant.initiative}).\n"
+        f"Следующий ход: {current.name}."
     )
 
 

@@ -83,6 +83,23 @@ DEFENSIVE_CONDITIONS: frozenset[ConditionType] = frozenset({
 })
 """Conditions that make an NPC non-trivial to defeat outright."""
 
+# Russian labels for roll outcomes. Player-facing summaries are built here
+# (the narrator falls back to them verbatim when the model fails), so they
+# must not carry raw English enum values into the chat.
+_OUTCOME_LABEL_RU = {
+    "SUCCESS": "успех",
+    "FAILURE": "провал",
+    "NEAR_SUCCESS": "почти успех",
+    "NEAR_FAILURE": "почти провал",
+    "CRITICAL_SUCCESS": "критический успех",
+    "CRITICAL_FAILURE": "критический провал",
+}
+
+
+def _ru_outcome(outcome: Any) -> str:
+    raw = getattr(outcome, "value", outcome)
+    return _OUTCOME_LABEL_RU.get(str(raw).upper(), str(raw))
+
 
 # ---------------------------------------------------------------------------
 # Side-channel state
@@ -299,18 +316,18 @@ async def resolve_mechanics(
                     campaign_id, target, exc.reason,
                 )
                 return MechanicsOutcome(
-                    summary=f"{action.actor_name} cannot reach {exc.destination}.",
+                    summary=f"{action.actor_name} не может добраться до {exc.destination}.",
                     player_intent=intent,
                 )
             # Caller must sync self.location / self.npcs from session after return.
             return MechanicsOutcome(
-                summary=f"{action.actor_name} arrives at {dest.name}.",
+                summary=f"{action.actor_name} прибывает к месту «{dest.name}».",
                 player_intent=intent,
                 outcome_facts=f"{action.actor_name} moved to {dest.name}.",
                 public_effects=PublicEffects(location_change=dest.name),
             )
         return MechanicsOutcome(
-            summary=f"{action.actor_name} moves toward {action.target_name}.",
+            summary=f"{action.actor_name} направляется к {action.target_name}.",
             player_intent=intent,
         )
 
@@ -454,7 +471,7 @@ async def resolve_mechanics(
         )
 
     return MechanicsOutcome(
-        summary=f"{action.actor_name} performs {at.value}.",
+        summary=f"{action.actor_name} совершает действие.",
         player_intent=intent,
     )
 
@@ -475,14 +492,14 @@ def resolve_equip(
     from bot.pipeline.narrate import build_player_intent
     intent = build_player_intent(action)
     if combat_state is None or action.item_name is None:
-        return MechanicsOutcome(summary="Equip failed.", player_intent=intent)
+        return MechanicsOutcome(summary="Не удалось сменить снаряжение.", player_intent=intent)
 
     actor = next(
         (c for c in combat_state.combatants if c.name == action.actor_name),
         None,
     )
     if actor is None:
-        return MechanicsOutcome(summary="Equip failed.", player_intent=intent)
+        return MechanicsOutcome(summary="Не удалось сменить снаряжение.", player_intent=intent)
 
     inv = actor.inventory
 
@@ -495,7 +512,7 @@ def resolve_equip(
     actor.action_budget.weapon_swapped_this_turn = True
 
     return MechanicsOutcome(
-        summary=f"{action.actor_name} dégaine {action.item_name}.",
+        summary=f"{action.actor_name} достаёт {action.item_name}.",
         player_intent=intent,
     )
 
@@ -512,27 +529,27 @@ def resolve_use_item(
     from bot.pipeline.narrate import build_player_intent
     intent = build_player_intent(action)
     if combat_state is None or action.item_name is None:
-        return MechanicsOutcome(summary="Use item failed.", player_intent=intent)
+        return MechanicsOutcome(summary="Не удалось использовать предмет.", player_intent=intent)
 
     actor = next(
         (c for c in combat_state.combatants if c.name == action.actor_name),
         None,
     )
     if actor is None:
-        return MechanicsOutcome(summary="Use item failed.", player_intent=intent)
+        return MechanicsOutcome(summary="Не удалось использовать предмет.", player_intent=intent)
 
     # Find the potion
     matching = [i for i in actor.inventory.items if i.name == action.item_name]
     if not matching:
         return MechanicsOutcome(
-            summary=f"{action.item_name} not found.", player_intent=intent,
+            summary=f"Предмет «{action.item_name}» не найден.", player_intent=intent,
         )
 
     item = matching[0]
     heal_dice = getattr(item, "heal_dice", None)
     if not heal_dice:
         return MechanicsOutcome(
-            summary=f"{action.actor_name} uses {action.item_name}.",
+            summary=f"{action.actor_name} использует {action.item_name}.",
             player_intent=intent,
         )
 
@@ -552,8 +569,8 @@ def resolve_use_item(
     actor.action_budget.action_used = True
 
     summary = (
-        f"{action.actor_name} boit {action.item_name} "
-        f"— récupère {actual_healed} PV ({dice_result.expression}: {dice_result.total})"
+        f"{action.actor_name} пьёт {action.item_name} "
+        f"— восстанавливает {actual_healed} хитов ({dice_result.expression}: {dice_result.total})"
     )
     return MechanicsOutcome(
         summary=summary,
@@ -590,7 +607,7 @@ async def resolve_flee(
     )
     if combatant is None:
         return MechanicsOutcome(
-            summary=f"{action.actor_name} n'est pas en combat.",
+            summary=f"{action.actor_name} не в бою.",
             player_intent=build_player_intent(action),
         )
 
@@ -607,14 +624,14 @@ async def resolve_flee(
     ):
         combatant.fled = True
         outcome_desc = (
-            f"{action.actor_name} réussit à fuir "
-            f"(DEX {check.total} vs DC {check.dc}) et s'échappe du combat."
+            f"{action.actor_name} успешно отступает "
+            f"(ЛОВ {check.total} против КС {check.dc}) и покидает бой."
         )
     else:
         combatant.action_budget.action_used = True
         outcome_desc = (
-            f"{action.actor_name} échoue à fuir "
-            f"(DEX {check.total} vs DC {check.dc}) et reste bloqué en combat."
+            f"{action.actor_name} не может отступить "
+            f"(ЛОВ {check.total} против КС {check.dc}) и остаётся в бою."
         )
 
     # Store dice roll for the caller to display as an embed.
@@ -643,7 +660,7 @@ async def resolve_flee(
                     db_factory=db_factory,
                 )
                 destination_name = dest.name
-                outcome_desc += f" Le groupe s'échappe vers {dest.name}."
+                outcome_desc += f" Отряд отступает к месту «{dest.name}»."
             except LocationChangeError:
                 pass
         return MechanicsOutcome(
@@ -687,7 +704,7 @@ def resolve_talk(
         or target not in (session.npcs or {})
     ):
         return MechanicsOutcome(
-            summary=f"{action.actor_name} approaches {target} to speak.",
+            summary=f"{action.actor_name} подходит к {target}, чтобы поговорить.",
             player_intent=intent,
         )
 
@@ -735,7 +752,7 @@ def resolve_talk(
 
     if agent is None or not callable(getattr(agent, "respond", None)):
         return MechanicsOutcome(
-            summary=f"{action.actor_name} speaks with {npc.name}.",
+            summary=f"{action.actor_name} говорит с {npc.name}.",
             player_intent=intent,
         )
 
@@ -819,7 +836,7 @@ def resolve_talk(
     except Exception:
         logger.exception("NPC agent failed for %s", npc.name)
         return MechanicsOutcome(
-            summary=f"{action.actor_name} speaks with {npc.name}.",
+            summary=f"{action.actor_name} говорит с {npc.name}.",
             player_intent=intent,
         )
 
@@ -875,14 +892,14 @@ def resolve_talk(
     # NPC dialogue is passed separately so the narrator only describes
     # framing (body language, atmosphere) — the spoken words appear in
     # a dedicated embed field on Discord.
-    facts_lines = [f"{npc.name} responds to the player."]
+    facts_lines = [f"{npc.name} отвечает игроку."]
     if response.revealed_info:
         facts_lines.append(
-            "Reveals: " + " ; ".join(response.revealed_info),
+            "Раскрывает: " + " ; ".join(response.revealed_info),
         )
     if response.disposition_change:
         facts_lines.append(
-            f"Disposition shift: {response.disposition_change:+d}",
+            f"Сдвиг отношения: {response.disposition_change:+d}",
         )
     if romance_facts:
         facts_lines.append(romance_facts)
@@ -894,7 +911,7 @@ def resolve_talk(
             f"→ {romance_verdict}"
         )
     else:
-        summary = f"{action.actor_name} speaks with {npc.name}."
+        summary = f"{action.actor_name} говорит с {npc.name}."
 
     return MechanicsOutcome(
         summary=summary,
@@ -943,8 +960,8 @@ def resolve_talk_in_combat(
     if actor is None or target is None:
         return MechanicsOutcome(
             summary=(
-                f"{action.actor_name} tente de parler, mais la cible "
-                "est introuvable."
+                f"{action.actor_name} пытается заговорить, но цель "
+                "не найдена."
             ),
             player_intent=intent,
         )
@@ -994,7 +1011,7 @@ def resolve_pc_attack(
 
     if state is None:
         return MechanicsOutcome(
-            summary=f"{action.actor_name} performs Attack.",
+            summary=f"{action.actor_name} атакует.",
             player_intent=intent,
         )
 
@@ -1008,7 +1025,7 @@ def resolve_pc_attack(
     )
     if attacker is None or target is None:
         return MechanicsOutcome(
-            summary=f"{action.actor_name} performs Attack.",
+            summary=f"{action.actor_name} атакует.",
             player_intent=intent,
         )
 
@@ -1021,7 +1038,7 @@ def resolve_pc_attack(
 
     if weapon is None:
         return MechanicsOutcome(
-            summary=f"{action.actor_name} performs Attack.",
+            summary=f"{action.actor_name} атакует.",
             player_intent=intent,
         )
 
@@ -1032,12 +1049,12 @@ def resolve_pc_attack(
 
     if result.hit:
         summary = (
-            f"{action.actor_name} touche {target.name} avec {weapon.name}"
-            f" — {result.damage} dégâts"
+            f"{action.actor_name} попадает по {target.name} оружием «{weapon.name}»"
+            f" — {result.damage} урона"
         )
         facts = (
-            f"{target.name} subit {result.damage} dégâts ({result.damage_type.value})."
-            + (f" {target.name} est vaincu." if not target.is_alive else "")
+            f"{target.name} получает {result.damage} урона."
+            + (f" {target.name} повержен." if not target.is_alive else "")
         )
         public = PublicEffects(hp_delta={target.name: -result.damage})
     else:
@@ -1093,7 +1110,7 @@ def resolve_cast_spell(
 
     intent = build_player_intent(action)
     fallback = MechanicsOutcome(
-        summary=f"{action.actor_name} performs Cast Spell.",
+        summary=f"{action.actor_name} применяет заклинание.",
         player_intent=intent,
     )
     if combat_state is None or not action.spell_name:
@@ -1126,7 +1143,7 @@ def resolve_cast_spell(
         # should have caught this; report without mutating anything.
         return MechanicsOutcome(
             summary=(
-                f"{action.actor_name} ne parvient pas à lancer "
+                f"{action.actor_name} не может применить "
                 f"{spell.name} ({exc})."
             ),
             player_intent=intent,
@@ -1142,7 +1159,7 @@ def resolve_cast_spell(
 
     side.pending_dice_embeds.append(("spell_cast", result, action.actor_name))
 
-    target_label = f" sur {target.name}" if target is not None else ""
+    target_label = f" по {target.name}" if target is not None else ""
     effects: list[str] = []
     target_defeated: str | None = None
 
@@ -1159,39 +1176,39 @@ def resolve_cast_spell(
             hp_delta[caster.name] = caster_delta
 
     if result.damage > 0 and target is not None:
-        effects.append(f"{result.damage} dégâts")
+        effects.append(f"{result.damage} урона")
         if not target.is_alive:
             target_defeated = target.name
     if result.healing > 0:
         heal_recipient = target if target is not None else caster
         actual_healed = max(0, hp_delta.get(heal_recipient.name, 0))
-        effects.append(f"{actual_healed} PV rendus")
+        effects.append(f"{actual_healed} хитов восстановлено")
     if result.condition_applied and target is not None:
-        effects.append(f"{target.name} est {result.condition_applied}")
+        effects.append(f"{target.name}: {result.condition_applied}")
 
-    summary = f"{action.actor_name} lance {spell.name}{target_label}"
+    summary = f"{action.actor_name} применяет {spell.name}{target_label}"
     if effects:
         summary += " — " + ", ".join(effects)
     summary += "."
 
     if result.negated_by_counterspell:
         summary = (
-            f"{action.actor_name} lance {spell.name}{target_label}, mais "
-            f"{result.counterspelled_by} contresorte (Counterspell) — "
-            "sort annulé, aucun emplacement consommé."
+            f"{action.actor_name} применяет {spell.name}{target_label}, но "
+            f"{result.counterspelled_by} отвечает контрзаклинанием (Counterspell) — "
+            "заклинание отменено, ячейка не потрачена."
         )
     facts_lines = [summary]
     if result.save_outcome is not None and not result.target_failed_save:
         facts_lines.append(
-            f"{target.name if target else 'La cible'} réussit son jet de "
-            "sauvegarde — effet réduit."
+            f"{target.name if target else 'Цель'} проходит спасбросок — "
+            "эффект снижен."
         )
     if result.slot_used is not None:
         facts_lines.append(
-            f"Emplacement de sort niveau {result.slot_used} consommé."
+            f"Потрачена ячейка заклинания уровня {result.slot_used}."
         )
     if target_defeated:
-        facts_lines.append(f"{target_defeated} est vaincu.")
+        facts_lines.append(f"{target_defeated} повержен.")
 
     return MechanicsOutcome(
         summary=summary,
@@ -1219,7 +1236,7 @@ def resolve_defend(
 
     intent = build_player_intent(action)
     fallback = MechanicsOutcome(
-        summary=f"{action.actor_name} performs Defend.",
+        summary=f"{action.actor_name} защищается.",
         player_intent=intent,
     )
     if combat_state is None:
@@ -1238,8 +1255,8 @@ def resolve_defend(
         ActiveCondition(condition_type=ConditionType.DODGING, source="defend"),
     )
     summary = (
-        f"{action.actor_name} se met en garde (Esquive) — les attaques "
-        "contre lui ont un désavantage jusqu'à son prochain tour."
+        f"{action.actor_name} встаёт в защиту (Уклонение) — атаки по нему "
+        "совершаются с помехой до его следующего хода."
     )
     return MechanicsOutcome(
         summary=summary,
@@ -1265,7 +1282,7 @@ def resolve_disengage(
 
     intent = build_player_intent(action)
     fallback = MechanicsOutcome(
-        summary=f"{action.actor_name} performs Disengage.",
+        summary=f"{action.actor_name} отходит (Отход).",
         player_intent=intent,
     )
     if combat_state is None:
@@ -1280,8 +1297,8 @@ def resolve_disengage(
         return MechanicsOutcome(summary=str(exc), player_intent=intent)
 
     summary = (
-        f"{action.actor_name} se désengage — ses déplacements ne "
-        "provoquent plus d'attaques d'opportunité ce tour."
+        f"{action.actor_name} отходит (Отход) — его перемещения не "
+        "провоцируют атак по возможности в этот ход."
     )
     return MechanicsOutcome(
         summary=summary,
@@ -1422,7 +1439,7 @@ def resolve_improvise(
     )
 
     legacy_summary = (
-        f"{action.actor_name} attempts an improvised action: {description}"
+        f"{action.actor_name} импровизирует: {description}"
     )
 
     if skill is None:
@@ -1462,18 +1479,18 @@ def resolve_improvise(
 
     sign = "+" if modifier >= 0 else ""
     contest_note = (
-        f" (contesté par {target_npc.name})" if target_npc is not None else ""
+        f" (против {target_npc.name})" if target_npc is not None else ""
     )
     summary = (
-        f"{action.actor_name} tente {description} — "
-        f"{skill.value} ({ability.value}) {check.total} vs DC {check.dc}"
-        f"{contest_note} → {check.outcome.value}"
+        f"{action.actor_name} пробует: {description} — "
+        f"{skill.value} ({ability.value}) {check.total} против КС {check.dc}"
+        f"{contest_note} → {_ru_outcome(check.outcome)}"
     )
     facts = (
-        f"Skill check: {skill.value} ({ability.value}{sign}{modifier}) — "
-        f"d20={check.rolls[0]}, total={check.total}, DC={check.dc}"
-        f"{contest_note}, outcome={check.outcome.value}, "
-        f"margin={check.margin:+d}."
+        f"Проверка навыка: {skill.value} ({ability.value}{sign}{modifier}) — "
+        f"d20={check.rolls[0]}, итог={check.total}, КС={check.dc}"
+        f"{contest_note}, результат={_ru_outcome(check.outcome)}, "
+        f"разница={check.margin:+d}."
     )
     logger.info(
         "IMPROVISE skill_check actor=%s skill=%s ability=%s mod=%d "

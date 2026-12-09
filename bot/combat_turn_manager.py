@@ -168,6 +168,12 @@ class TurnManager:
         next successful checkpoint clears it — ``persist_session`` always
         writes the full session snapshot, so the retry is implicit."""
         self._checkpoint_warned = False
+        # Consecutive non-consuming actions (QUESTION / LOOK / free actions)
+        # from the same combatant. After two in a row the turn is forced to
+        # advance so a single player cannot soft-lock the combat by spamming
+        # non-turn-ending actions.
+        self._non_consuming_streak: int = 0
+        self._non_consuming_actor: str | None = None
 
     # ------------------------------------------------------------------
     # Public entry points
@@ -217,13 +223,18 @@ class TurnManager:
                 await self._finalize()
                 return
 
-            if not self._turn_was_consumed(result, state):
-                # No turn consumed — keep the rotation in place and make
-                # sure the reminder net is back up (rearm_timeout no-ops
-                # when a live watcher exists, e.g. off-turn chatter that
-                # never paused the current PC's watcher).
-                self.rearm_timeout()
-                return
+            consumed = self._turn_was_consumed(result, state)
+            if consumed:
+                self._reset_non_consuming_streak()
+            else:
+                actor = get_current_combatant(state).name
+                if self._non_consuming_streak_reached(actor):
+                    # Two non-consuming actions in a row from the same actor —
+                    # force turn advancement so the combat cannot soft-lock.
+                    consumed = True
+                else:
+                    self.rearm_timeout()
+                    return
 
             self._cancel_timeout()
             advance_turn(state)
@@ -330,9 +341,24 @@ class TurnManager:
             and state.is_active
             and not self._turn_was_consumed(result, state)
         ):
+            actor = get_current_combatant(state).name
+            if self._non_consuming_streak_reached(actor):
+                # Two non-consuming actions in a row from the same actor —
+                # force turn advancement so the combat cannot soft-lock.
+                self._cancel_timeout()
+                advance_turn(state)
+                await self._flush_pending_cues(state)
+                if check_combat_end(state) is not None or not state.is_active:
+                    await self._finalize()
+                    return
+                await self._persist_state()
+                current = get_current_combatant(state)
+                await self._prompt_turn(current)
+                return
             await self._prompt_turn(get_current_combatant(state))
             return
 
+        self._reset_non_consuming_streak()
         await self.on_action_resolved(result)
 
     # ------------------------------------------------------------------
@@ -873,6 +899,29 @@ class TurnManager:
         self.pending_timeout = asyncio.create_task(
             self._timeout_watcher(current.name),
         )
+
+    def _non_consuming_streak_reached(self, actor_name: str) -> bool:
+        """Track consecutive non-consuming actions by the same combatant.
+
+        Returns ``True`` when the same actor has produced two non-consuming
+        actions in a row; in that case the streak is reset and the caller
+        should force ``advance_turn``. Returns ``False`` otherwise and
+        increments the streak.
+        """
+        if self._non_consuming_actor != actor_name:
+            self._non_consuming_actor = actor_name
+            self._non_consuming_streak = 1
+            return False
+        self._non_consuming_streak += 1
+        if self._non_consuming_streak >= 2:
+            self._non_consuming_streak = 0
+            self._non_consuming_actor = None
+            return True
+        return False
+
+    def _reset_non_consuming_streak(self) -> None:
+        self._non_consuming_streak = 0
+        self._non_consuming_actor = None
 
     # ------------------------------------------------------------------
     # Finalize

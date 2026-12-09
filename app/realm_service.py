@@ -16,6 +16,7 @@ import threading
 from typing import Any
 
 from ai.client import OllamaClient
+from ai.content_policy import strip_explicit_content
 from ai.interpreter import Interpreter
 from ai.narrator import Narrator
 from bot.action_pipeline import (
@@ -44,17 +45,50 @@ logger = logging.getLogger(__name__)
 
 
 # Reflexive «поднимаюсь» (climbing up to a place) must not read as
-# «поднимаю [предмет]»: the lookahead excludes поднимаюсь/поднимается.
+# «поднимаю [предмет]»: the lookahead rejects any reflexive verb form
+# (…ся/…сь — поднимаюсь, поднимается, поднималась, поднимаемся…).
 _PICKUP_INTENT_RE = re.compile(
     r"\b(?:забира\w*|забрат\w*|беру|взять|возьму|подбира\w*|"
-    r"подбер\w*|снима\w*|поднима(?!юсь|ется|лась|лся)\w*|подним(?!аюсь|ается)\w*|хвата\w*|pick\s+up|take)\b",
+    r"подбер\w*|снима\w*|поднима(?!\w*с[яь])\w*|подним(?!\w*с[яь])\w*|хвата\w*|pick\s+up|take)\b",
     re.IGNORECASE,
 )
 _PICKUP_NEGATION_RE = re.compile(
     r"\bне\s+(?:забира\w*|забрат\w*|беру|взять|возьму|"
-    r"подбира\w*|подбер\w*|снима\w*|поднима(?!юсь|ется)\w*|подним(?!аюсь|ается)\w*|хвата\w*)\b",
+    r"подбира\w*|подбер\w*|снима\w*|поднима(?!\w*с[яь])\w*|подним(?!\w*с[яь])\w*|хвата\w*)\b",
     re.IGNORECASE,
 )
+
+# Location features that read as «предметы» only because the world generator
+# dumped the scene's fixtures into ``items_available``. A door, a well or a
+# staircase is not loot — exclude them from pickup candidates (a playtest let
+# a player pocket «сторожевая будка Лудвига у ворот» and «круг певчих мест»).
+_SCENE_FIXTURE_RE = re.compile(
+    r"ворота|ворот\b|будк|колокол|колодц|колодец|колодез|двер|лестниц|ступен|"
+    r"развалин|печн|печь|башн|сторожев|засов|решётк|решетк|калитк|мост\b|"
+    r"круг\s+певч|певческ|стату|алтар|фонтан|колонн|столб\b|очаг|окн|окош|"
+    r"потолок|крыш|перил|\bстен|\bпол\b|земл|руин|обломк|основани|фундамент",
+    re.IGNORECASE,
+)
+
+
+def _is_portable_item(name: Any) -> bool:
+    """Whether a scene ``items_available`` entry is something a player can carry."""
+    return bool(str(name or "").strip()) and not _SCENE_FIXTURE_RE.search(str(name))
+
+
+def _is_direct_pickup(player_message: str) -> bool:
+    """A short «беру …» is a real pickup; a long compound sentence is not.
+
+    «Беру масло и мажу им всё», «поднимаюсь по лестнице и …», «допиваю виски,
+    снимаю очки…» all tripped the pickup matcher and dead-ended on «уточни
+    предмет». Only treat terse references as a pickup attempt.
+    """
+    words = re.findall(r"[0-9A-Za-zА-Яа-яЁё]+", str(player_message or ""))
+    if len(words) > 4:
+        return False
+    if len(words) > 2 and re.search(r"[,;]|\bи\b", str(player_message or ""), re.IGNORECASE):
+        return False
+    return True
 _ITEM_WORD_STOPLIST = {
     "ржавый", "ржавая", "ржавое", "старый", "старая", "старое",
     "шестигранный", "шестигранная", "кусок", "обломок", "обломки",
@@ -505,8 +539,76 @@ def _fix_mixed_script(text: str) -> str:
 
 def _clean_narrator_text(text: str) -> str:
     cleaned = _META_LEAK_RE.sub("", str(text or "")).strip()
+    cleaned = _strip_internal_leaks(cleaned)
     cleaned = _fix_mixed_script(cleaned)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+# Internal mechanic facts that upstream resolvers (bot/pipeline/resolve.py)
+# put into ``summary`` / ``outcome_facts`` for the narrator — English/French
+# phrasing and raw enum dumps. A small model sometimes echoes them verbatim
+# into the player-facing framing; a leaked directive must never reach the
+# chat, so drop any sentence carrying one of these markers.
+_INTERNAL_LEAK_MARKERS_RE = re.compile(
+    r"speaks with|responds to the player|attempts an improvised action|"
+    r"\bmoves toward\b|\barrives at\b|\bcannot reach\b|\bperforms\b|"
+    r"\bdégaine\b|\bn'est pas en combat\b|\bréussit à fuir\b|"
+    r"\béchoue à fuir\b|\bs'échappe du combat\b|\breste bloqué en combat\b|"
+    r"\bLe groupe s'échappe\b|\best vaincu\b|\btente\b|"
+    r"Reveals:|Disposition shift:|Romantic overture check:|Skill check:|"
+    r"outcome\s*=|Описать последствия|"
+    r"→\s*(?:SUCCESS|FAILURE|NEAR_SUCCESS|CRITICAL_SUCCESS|CRITICAL_FAILURE)|"
+    r"\bvs DC \d+[^\n]*\b(?:success|failure)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_internal_leaks(text: str) -> str:
+    """Drop sentences that echo internal mechanic facts or directives.
+
+    Also collapses duplicated sentences so a doubled check prompt is not shown
+    twice. Line structure (paragraphs) is preserved.
+    """
+    if not text:
+        return text
+    seen: set[str] = set()
+    out_lines: list[str] = []
+    for line in text.split("\n"):
+        kept: list[str] = []
+        for part in re.split(r"(?<=[.!?])\s+", line):
+            sentence = part.strip()
+            if not sentence:
+                continue
+            if _INTERNAL_LEAK_MARKERS_RE.search(sentence):
+                continue
+            key = sentence.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(sentence)
+        out_lines.append(" ".join(kept))
+    return "\n".join(out_lines).strip()
+
+
+def _collapse_duplicate_sentences(text: str) -> str:
+    """Remove exact duplicate sentences (e.g. a twice-appended check prompt)."""
+    if not text:
+        return text
+    seen: set[str] = set()
+    out_lines: list[str] = []
+    for line in text.split("\n"):
+        kept: list[str] = []
+        for part in re.split(r"(?<=[.!?])\s+", line):
+            sentence = part.strip()
+            if not sentence:
+                continue
+            key = sentence.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(sentence)
+        out_lines.append(" ".join(kept))
+    return "\n".join(out_lines).strip()
 
 
 def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
@@ -535,6 +637,8 @@ def _format_vk_pipeline_answer(result: ActionPipelineResult) -> str | None:
     if mechanics and mechanics not in body:
         body = f"🎲 {mechanics}\n\n{body}" if body else f"🎲 {mechanics}"
 
+    body = _collapse_duplicate_sentences(body)
+    body = strip_explicit_content(body)
     return body or None
 
 
@@ -581,7 +685,10 @@ def _movement_progress_note(session, result, player_message: str, location_names
 
 def _find_visible_item(location: Any, player_message: str) -> str | None:
     """Resolve a spoken item reference only against items in the current scene."""
-    items = list(getattr(location, "items_available", []) or [])
+    items = [
+        item for item in (getattr(location, "items_available", []) or [])
+        if _is_portable_item(item)
+    ]
     if not items:
         return None
     message = re.sub(
@@ -639,7 +746,16 @@ def _handle_vk_scene_pickup(
         return "Сейчас не удалось определить локацию и доступные в ней предметы."
     item_name = _find_visible_item(location, player_message)
     if item_name is None:
-        visible = list(getattr(location, "items_available", []) or [])
+        # A compound sentence («беру масло и мажу…», «беру того, кто… и веду…»,
+        # «допиваю виски, снимаю очки…») is not a pickup attempt. Only a terse
+        # «беру X» that failed to resolve gets the disambiguation hint; anything
+        # longer falls through to the narrator instead of dead-ending here.
+        if not _is_direct_pickup(player_message):
+            return None
+        visible = [
+            item for item in (getattr(location, "items_available", []) or [])
+            if _is_portable_item(item)
+        ]
         if visible:
             return (
                 "Не удалось однозначно определить предмет. Уточни, что именно забираешь: "
