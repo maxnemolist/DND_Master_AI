@@ -79,6 +79,7 @@ class NPCRepository:
         row.is_alive = npc.is_alive
         row.description = npc.description
         row.personality = npc.personality
+        row.goal = getattr(npc, "goal", "") or ""
         row.location_name = npc.location_name
         row.aliases = list(npc.aliases)
         row.secrets = list(npc.secrets)
@@ -109,6 +110,7 @@ class NPCRepository:
         row.is_alive = npc.is_alive
         row.description = npc.description
         row.personality = npc.personality
+        row.goal = getattr(npc, "goal", "") or ""
         row.location_name = npc.location_name
         row.aliases = list(npc.aliases)
         row.secrets = list(npc.secrets)
