@@ -2604,6 +2604,10 @@ def ask_master(peer_id, user_id, player_message):
             party_context=party_context,
         )
         if realm_answer:
+            active = characters.get_active_character(user_id, peer_id=peer_id)
+            realm_answer, _ = _apply_pending_check_from_answer(
+                realm_answer, user_id, peer_id, active
+            )
             return realm_answer
     except Exception as error:
         print(f"RealmAI недоступен, используется резервный мастер: {error}")
