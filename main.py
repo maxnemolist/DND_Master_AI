@@ -2591,6 +2591,56 @@ def ask_master(peer_id, user_id, player_message):
     # actions are still handled conversationally and do not start engine combat.
     party_context = party.format_party_context(peer_id)
 
+    # Detect skill checks BEFORE RealmAI so physical/social actions always
+    # require a roll instead of automatic narration success.
+    active_for_check = characters.get_active_character(user_id, peer_id=peer_id)
+    pending = detect_required_check(user_id, peer_id, player_message)
+    if pending:
+        skill_key, dc, character_id, reason = pending
+        skill_name, bonus = (
+            _check_label_and_bonus(active_for_check, skill_key)
+            if active_for_check is not None else (None, None)
+        )
+        if active_for_check is None or character_id is None:
+            check_label = skill_name or "проверка"
+            send_message(
+                peer_id,
+                f"🎲 Для проверки «{check_label}» нужен выбранный персонаж. "
+                "Сначала отправь /персонаж и выбери карточку командой "
+                "/персонаж выбрать ID. Я не буду засчитывать такую попытку "
+                "без бонуса из карточки персонажа.",
+            )
+            return
+        if skill_name is None:
+            send_message(peer_id, "Не удалось определить тип проверки.")
+            return
+        if bonus is None:
+            is_save = isinstance(skill_key, str) and skill_key.startswith("save:")
+            detail = (
+                f"В карточке «{active_for_check['name']}» не найден бонус {skill_name.lower()}. "
+                "Добавь или исправь бонус спасброска в листе персонажа."
+                if is_save
+                else f"В карточке «{active_for_check['name']}» не найден бонус навыка «{skill_name}». "
+                     "Проверь, что импорт завершён корректно, и при необходимости уточни значение."
+            )
+            send_message(peer_id, detail)
+            return
+        save_pending_check(user_id, peer_id, skill_key, dc, character_id, reason)
+        keyboard = make_digital_roll_keyboard("skill", {
+            "skill_key": skill_key,
+            "dc": dc,
+            "character_id": character_id,
+        }, peer_id)
+        send_message(
+            peer_id,
+            f"🎲 Проверка: {skill_name} (бонус {bonus:+d}, КС {dc}).\n{reason}.\n"
+            "Брось физический d20 и отправь: /бросок <число> или нажми кнопку, "
+            "чтобы бросить цифровой кубик.",
+            keyboard=keyboard,
+        )
+        _record_answered_turn(peer_id, user_id, player_message)
+        return
+
     realm_service = None
     try:
         from app.realm_service import get_service
