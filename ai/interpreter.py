@@ -29,6 +29,15 @@ _RUSSIAN_MOVE_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Person references that cannot be "picked up" as objects.
+_LOOKS_PERSON_RE = re.compile(
+    r"\b(?:человек|человека|человеку|парень|девушка|мужчина|женщина|"
+    r"человеком|человеке|парня|девушке|мужчину|женщину|"
+    r"того\s+кто|этого\s+кто|которого\s+зажигает|которая\s+зажигает|"
+    r"кто\s+зажигает|кто\s+светит|кто\s+играет|кто\s+поёт|кто\s+поет)\b",
+    re.IGNORECASE,
+)
+
 
 def _parse_pending_intents(raw: object) -> list[str]:
     """Ne garde que les entrées string non vides, tronque à _MAX_PENDING_INTENTS."""
@@ -250,6 +259,45 @@ class Interpreter:
                     player_text, recovered,
                 )
                 action = action.model_copy(update={"target_name": recovered})
+
+        # Safety net — a person cannot be "picked up" like an object. If the
+        # model classified PICK UP but the target/raw text refers to a
+        # person («беру того, кто зажигает окно», «беру человека»), reclassify
+        # as IMPROVISE so the entity resolver does not dead-end with
+        # «Не удалось однозначно определить предмет».
+        if (
+            action.action_type == ActionType.PICKUP
+            and action.target_name
+            and _LOOKS_PERSON_RE.search(str(action.target_name))
+        ):
+            logger.info(
+                "INTERPRET pickup-of-person reclassified raw=%r → IMPROVISE",
+                player_text,
+            )
+            action = action.model_copy(update={
+                "action_type": ActionType.IMPROVISE,
+                "improvise_description": player_text,
+                "confidence": max(action.confidence, 0.85),
+            })
+            action.target_name = None
+
+        # Also guard the raw input itself (target_name may be None when the
+        # model emitted PICK_UP without resolving a target).
+        if (
+            action.action_type == ActionType.PICKUP
+            and not action.target_name
+            and _LOOKS_PERSON_RE.search(player_text)
+        ):
+            logger.info(
+                "INTERPRET pickup-of-person(raw) reclassified raw=%r → IMPROVISE",
+                player_text,
+            )
+            action = action.model_copy(update={
+                "action_type": ActionType.IMPROVISE,
+                "improvise_description": player_text,
+                "confidence": max(action.confidence, 0.85),
+                "target_name": None,
+            })
 
         logger.info(
             "INTERPRET result action=%s target=%s confidence=%.2f",

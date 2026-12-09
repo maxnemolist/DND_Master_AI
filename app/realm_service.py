@@ -1678,7 +1678,7 @@ class RealmVKService:
                 # answer rather than treating an incomplete model as canon.
                 return None
             if isinstance(result, AmbiguityResult):
-                names = [c.name for c in result.candidates]
+                names = [c.label for c in result.candidates]
                 if names:
                     return "Уточни, кого или что ты имеешь в виду: " + ", ".join(names)
                 return "Не удалось однозначно определить цель. Уточни действие."
