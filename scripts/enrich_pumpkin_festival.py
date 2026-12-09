@@ -44,6 +44,7 @@ from world.story_arc import (  # noqa: E402
     BeatObjective,
     BeatEffects,
     GateKind,
+    LockedFact,
     ObjectiveGate,
     ObjectiveKind,
     StoryArc,
@@ -144,6 +145,7 @@ LOCATIONS: dict[str, dict] = {
         "npcs_present": ["Мэр", "Фреда", "Гаррик", "Лира Ветреная"],
         "items_available": ["Последняя Тыква", "чаша ритуала"],
         "item_descriptions": {
+            "Последняя Тыква": "Гигантская тыква-фонарь на помосте; её вырезанное лицо смеётся, а внутри, если приложить ухо, слышен женский напев и треск воска.",
             "чаша ритуала": "Бронзовая чаша, вросшая в помост; на дне — чёрная вода и одиннадцать зарубок.",
         },
         "combat_zones": [
@@ -1200,10 +1202,408 @@ def build_arc() -> StoryArc:
             "могущество и наконец стать тем, кем не стал. Что сосуд, скорее всего, "
             "сгорит — Бен убеждает себя, что ещё успеет выторговать себе место."
         ),
+        villain_stat_block=VILLAIN_STAT_BLOCK,
+        locked_facts=list(SETUP_LOCKED_FACTS),
         beats=beats,
         current_beat_index=0,
         archetype="mystery",
     )
+
+
+# =====================================================================
+# SECOND PASS — fill the structural fields the first pass left empty
+# =====================================================================
+#
+# The first pass gave every location prose, items, traps and (for the
+# scripted combat sites) zones, and gave every enemy a stat block. This
+# second pass closes the remaining gaps so the bot never has to invent
+# structure mid-scene:
+#
+#   * ``exit_aliases`` — natural Russian phrases for every exit, used by
+#     ``ai.entity_resolver`` when a player says "иду к мельнице" instead of
+#     the exact location name.
+#   * ``npc_roles`` — a library-archetype hint per present NPC so scene
+#     hydration dispatches the right stat block for any NPC added later.
+#   * ``combat_zones`` — a symmetric zone graph for the ten locations that
+#     had none, so a brawl can break out anywhere, not only on the grounds.
+#   * ``stat_block`` — a combat stat block for every townsfolk NPC, so the
+#     party can fight (or defend) anyone, not just the scripted enemies.
+#   * ``villain_stat_block`` — the possessed-villain boss block on the arc.
+#
+# Data is keyed by the exact names used above and merged in ``apply_details``.
+
+EXIT_ALIASES: dict[str, dict[str, list[str]]] = {
+    "Тыквенный Холлоу": {
+        "Площадь": ["площадь", "на площадь", "к площади", "центр города"],
+        "Таверна": ["таверна", "в таверну", "к таверне", "медный ковш", "ковш"],
+        "Ратуша": ["ратуша", "в ратушу", "к ратуше", "мэрия"],
+        "Часовня Святого Пламени": ["часовня", "в часовню", "к часовне", "храм"],
+        "Старая часть города": ["старая часть", "старый квартал", "к старому дубу", "к дубу"],
+        "Тыквенное поле": ["поле", "тыквенное поле", "на поле", "к полю"],
+        "Склад мэра": ["склад", "склад мэра", "на склад", "к складу"],
+        "Старая мельница": ["мельница", "старая мельница", "на мельницу", "к мельнице"],
+        "Дом Бена": ["дом бена", "к бену", "дом краеведа", "к дому бена"],
+        "Шатёр Торн": ["шатёр", "шатер", "шатёр торн", "к гадалке", "к торн"],
+        "Кладбище Тыквенного Холлоу": ["кладбище", "на кладбище", "к кладбищу", "погост"],
+    },
+    "Площадь": {
+        "Тыквенный Холлоу": ["город", "в город", "к воротам", "холлоу", "тыквенный холлоу", "назад"],
+        "Ратуша": ["ратуша", "в ратушу", "к ратуше", "мэрия"],
+        "Фестиваль последней тыквы": ["фестиваль", "на фестиваль", "к помосту", "помост", "последняя тыква"],
+    },
+    "Фестиваль последней тыквы": {
+        "Площадь": ["площадь", "на площадь", "от помоста", "назад"],
+    },
+    "Ратуша": {
+        "Площадь": ["площадь", "на площадь", "выход"],
+        "Тыквенный Холлоу": ["город", "в город", "на улицу", "холлоу"],
+        "Подвал ратуши": ["подвал", "в подвал", "вниз", "люк", "подвал ратуши"],
+    },
+    "Подвал ратуши": {
+        "Ратуша": ["ратуша", "наверх", "в ратушу", "вверх"],
+        "Склад мэра": ["склад", "склад мэра", "к складу", "проход"],
+    },
+    "Склад мэра": {
+        "Тыквенный Холлоу": ["город", "в город", "на улицу", "холлоу"],
+        "Подвал ратуши": ["подвал", "люк", "вниз", "подвал ратуши"],
+    },
+    "Дом Бена": {
+        "Тыквенный Холлоу": ["город", "в город", "на улицу", "холлоу", "наружу"],
+    },
+    "Шатёр Торн": {
+        "Тыквенный Холлоу": ["город", "в город", "наружу", "холлоу"],
+    },
+    "Таверна": {
+        "Тыквенный Холлоу": ["город", "в город", "на улицу", "холлоу", "наружу"],
+        "Сарай": ["сарай", "в сарай", "к сараю", "амбар"],
+    },
+    "Сарай": {
+        "Таверна": ["таверна", "в таверну", "медный ковш", "назад"],
+    },
+    "Старая часть города": {
+        "Тыквенный Холлоу": ["город", "в город", "холлоу", "назад"],
+        "Сундук под корнями старого дуба": ["сундук", "к дубу", "к корням", "яма", "схрон"],
+        "Кладбище Тыквенного Холлоу": ["кладбище", "на кладбище", "погост", "к кладбищу"],
+    },
+    "Сундук под корнями старого дуба": {
+        "Старая часть города": ["старая часть", "наверх", "к городу", "назад"],
+    },
+    "Кладбище Тыквенного Холлоу": {
+        "Старая часть города": ["старая часть", "в город", "к дубу", "назад"],
+        "Часовня Святого Пламени": ["часовня", "в часовню", "храм", "к часовне"],
+    },
+    "Часовня Святого Пламени": {
+        "Тыквенный Холлоу": ["город", "в город", "холлоу", "наружу"],
+        "Кладбище Тыквенного Холлоу": ["кладбище", "на кладбище", "погост"],
+    },
+    "Тыквенное поле": {
+        "Тыквенный Холлоу": ["город", "в город", "холлоу", "назад"],
+        "Старая мельница": ["мельница", "на мельницу", "к мельнице"],
+    },
+    "Старая мельница": {
+        "Тыквенный Холлоу": ["город", "в город", "холлоу", "назад"],
+        "Тыквенное поле": ["поле", "тыквенное поле", "к полю"],
+        "Мельничный пруд": ["пруд", "к пруду", "запруда", "к воде"],
+    },
+    "Мельничный пруд": {
+        "Старая мельница": ["мельница", "на мельницу", "к мельнице", "назад"],
+    },
+}
+
+NPC_ROLES: dict[str, dict[str, str]] = {
+    "Тыквенный Холлоу": {
+        "Мэр": "commoner", "Мэй": "commoner", "Гаррик": "soldier",
+        "Тим и Тэм": "commoner", "Лира Ветреная": "mage",
+    },
+    "Площадь": {"Мэр": "commoner", "Пибоди": "commoner"},
+    "Ратуша": {"Пибоди": "commoner"},
+    "Склад мэра": {"Мэр": "commoner"},
+    "Дом Бена": {"Бен Рэйвенкрофт": "mage"},
+    "Шатёр Торн": {"Торн": "mage"},
+    "Таверна": {"Фреда": "brute", "Мэй": "commoner", "Лира Ветреная": "mage"},
+    "Кладбище Тыквенного Холлоу": {"Старик Йорн": "commoner"},
+    "Часовня Святого Пламени": {"Отец Лазарь": "mage"},
+    "Фестиваль последней тыквы": {
+        "Мэр": "commoner", "Фреда": "brute", "Гаррик": "soldier",
+        "Лира Ветреная": "mage",
+    },
+}
+
+EXTRA_ZONES: dict[str, list[Zone]] = {
+    "Тыквенный Холлоу": [
+        Zone(name="Ворота", description="Створки городских ворот и сторожка.",
+             adjacent_zone_names=["Улица"], tags=[ZoneTag.COVER]),
+        Zone(name="Улица", description="Булыжная улица между гирляндами домов.",
+             adjacent_zone_names=["Ворота", "Рынок"], tags=[]),
+        Zone(name="Рынок", description="Прилавки и возы с тыквами.",
+             adjacent_zone_names=["Улица"], tags=[ZoneTag.COVER, ZoneTag.OBSCURED]),
+    ],
+    "Ратуша": [
+        Zone(name="Крыльцо", description="Каменное крыльцо под часами.",
+             adjacent_zone_names=["Зал заседаний"], tags=[]),
+        Zone(name="Зал заседаний", description="Гулкий зал с портретами мэров.",
+             adjacent_zone_names=["Крыльцо", "Лестница"], tags=[ZoneTag.COVER]),
+        Zone(name="Лестница", description="Винтовая лестница на второй этаж.",
+             adjacent_zone_names=["Зал заседаний"], tags=[ZoneTag.ELEVATED]),
+    ],
+    "Подвал ратуши": [
+        Zone(name="Лестница", description="Сырые ступени вниз.",
+             adjacent_zone_names=["Круг"], tags=[ZoneTag.DIFFICULT_TERRAIN]),
+        Zone(name="Круг", description="Круг с одиннадцатью лучами и чашей-жёлобом.",
+             adjacent_zone_names=["Лестница", "Ниши"], tags=[ZoneTag.HAZARD]),
+        Zone(name="Ниши", description="Могильные плиты и ниши в стенах.",
+             adjacent_zone_names=["Круг"], tags=[ZoneTag.OBSCURED]),
+    ],
+    "Склад мэра": [
+        Zone(name="Проход", description="Узкий проход между ящиками.",
+             adjacent_zone_names=["Поленница"], tags=[]),
+        Zone(name="Поленница", description="Штабель дров у люка.",
+             adjacent_zone_names=["Проход", "Люк"], tags=[ZoneTag.COVER]),
+        Zone(name="Люк", description="Открытый люк в подвал ратуши.",
+             adjacent_zone_names=["Поленница"], tags=[ZoneTag.OBSCURED]),
+    ],
+    "Шатёр Торн": [
+        Zone(name="Вход", description="Полог шатра.",
+             adjacent_zone_names=["Стол гадалки"], tags=[]),
+        Zone(name="Стол гадалки", description="Стол с картами и амулетами.",
+             adjacent_zone_names=["Вход"], tags=[ZoneTag.COVER]),
+    ],
+    "Таверна": [
+        Zone(name="Зал", description="Столы и скамьи посреди зала.",
+             adjacent_zone_names=["Стойка", "Очаг"], tags=[]),
+        Zone(name="Стойка", description="Полированная стойка с выжженным кругом.",
+             adjacent_zone_names=["Зал", "Очаг"], tags=[ZoneTag.COVER]),
+        Zone(name="Очаг", description="Открытый очаг с котлом.",
+             adjacent_zone_names=["Зал", "Стойка"], tags=[ZoneTag.HAZARD]),
+    ],
+    "Старая часть города": [
+        Zone(name="Тропа", description="Заросшая тропа между домами без крыш.",
+             adjacent_zone_names=["Дуб"], tags=[]),
+        Zone(name="Дуб", description="Пень старого дуба и круг камней.",
+             adjacent_zone_names=["Тропа", "Развалины"], tags=[ZoneTag.COVER]),
+        Zone(name="Развалины", description="Кривые заборы и провалы фундаментов.",
+             adjacent_zone_names=["Дуб"], tags=[ZoneTag.DIFFICULT_TERRAIN]),
+    ],
+    "Сундук под корнями старого дуба": [
+        Zone(name="Корни", description="Переплетение корней над ямой.",
+             adjacent_zone_names=["Яма"], tags=[ZoneTag.COVER]),
+        Zone(name="Яма", description="Сырая яма с окованным сундуком.",
+             adjacent_zone_names=["Корни"], tags=[ZoneTag.DIFFICULT_TERRAIN]),
+    ],
+    "Часовня Святого Пламени": [
+        Zone(name="Неф", description="Проход между скамьями.",
+             adjacent_zone_names=["Алтарь", "Хоры"], tags=[]),
+        Zone(name="Алтарь", description="Старый алтарь с лампадами.",
+             adjacent_zone_names=["Неф"], tags=[ZoneTag.COVER]),
+        Zone(name="Хоры", description="Балкон над нефом.",
+             adjacent_zone_names=["Неф"], tags=[ZoneTag.ELEVATED]),
+    ],
+    "Мельничный пруд": [
+        Zone(name="Берег", description="Топкий берег у воды.",
+             adjacent_zone_names=["Мостки"], tags=[]),
+        Zone(name="Мостки", description="Гнилые мостки над чёрной водой.",
+             adjacent_zone_names=["Берег", "Сваи"], tags=[ZoneTag.HAZARD]),
+        Zone(name="Сваи", description="Сырые сваи, торчащие из воды.",
+             adjacent_zone_names=["Мостки"], tags=[ZoneTag.COVER]),
+    ],
+}
+
+NPC_STATBLOCKS: dict[str, NPCStatBlock] = {
+    "Мэр": NPCStatBlock(
+        tier=NPCTier.MINION, archetype="mayor", multiattack_count=1,
+        behavior_profile=BehaviorProfile.DEFENSIVE, aggression_threshold=12,
+        armor_class=12, hit_points=20, speed_ft=30, challenge_rating="1/8",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 11, "DEX": 10, "CON": 12, "INT": 12, "WIS": 9, "CHA": 15},
+        attacks=[_atk("трость с набалдашником", "1d4+1", DamageType.BLUDGEONING, to_hit=2)],
+    ),
+    "Пибоди": NPCStatBlock(
+        tier=NPCTier.MINION, archetype="clerk", multiattack_count=1,
+        behavior_profile=BehaviorProfile.DEFENSIVE, aggression_threshold=25,
+        armor_class=10, hit_points=6, speed_ft=30, challenge_rating="0",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 8, "DEX": 10, "CON": 9, "INT": 13, "WIS": 11, "CHA": 8},
+        attacks=[_atk("чернильница", "1d4", DamageType.BLUDGEONING, to_hit=2, rng="ranged", rval=20)],
+    ),
+    "Фреда": NPCStatBlock(
+        tier=NPCTier.ELITE, archetype="tavern_keeper", multiattack_count=1,
+        behavior_profile=BehaviorProfile.AGGRESSIVE, aggression_threshold=8,
+        armor_class=13, hit_points=39, speed_ft=30, challenge_rating="2",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 15, "DEX": 12, "CON": 14, "INT": 10, "WIS": 12, "CHA": 13},
+        attacks=[
+            _atk("кулак", "1d4+3", DamageType.BLUDGEONING, to_hit=4),
+            _atk("дубовая скамья", "1d6+3", DamageType.BLUDGEONING, to_hit=4),
+        ],
+    ),
+    "Мэй": NPCStatBlock(
+        tier=NPCTier.MINION, archetype="baker", multiattack_count=1,
+        behavior_profile=BehaviorProfile.DEFENSIVE, aggression_threshold=25,
+        armor_class=10, hit_points=6, speed_ft=30, challenge_rating="0",
+        creature_type="humanoid", size="Small",
+        ability_scores={"STR": 9, "DEX": 11, "CON": 10, "INT": 11, "WIS": 11, "CHA": 14},
+        attacks=[_atk("скалка", "1d4", DamageType.BLUDGEONING, to_hit=2)],
+    ),
+    "Гаррик": NPCStatBlock(
+        tier=NPCTier.ELITE, archetype="blacksmith", multiattack_count=1,
+        behavior_profile=BehaviorProfile.AGGRESSIVE, aggression_threshold=10,
+        armor_class=16, hit_points=44, speed_ft=25, challenge_rating="2",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 16, "DEX": 10, "CON": 15, "INT": 10, "WIS": 11, "CHA": 9},
+        attacks=[_atk("кузнечный молот", "1d8+3", DamageType.BLUDGEONING, to_hit=5)],
+    ),
+    "Старик Йорн": NPCStatBlock(
+        tier=NPCTier.MINION, archetype="gravedigger", multiattack_count=1,
+        behavior_profile=BehaviorProfile.DEFENSIVE, aggression_threshold=20,
+        armor_class=11, hit_points=11, speed_ft=30, challenge_rating="1/8",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 12, "DEX": 9, "CON": 12, "INT": 9, "WIS": 13, "CHA": 8},
+        attacks=[_atk("лопата", "1d6+1", DamageType.SLASHING, to_hit=3)],
+    ),
+    "Тим и Тэм": NPCStatBlock(
+        tier=NPCTier.MINION, archetype="urchin", multiattack_count=1,
+        behavior_profile=BehaviorProfile.DEFENSIVE, aggression_threshold=30,
+        armor_class=12, hit_points=5, speed_ft=25, challenge_rating="0",
+        creature_type="humanoid", size="Small",
+        ability_scores={"STR": 7, "DEX": 14, "CON": 9, "INT": 10, "WIS": 10, "CHA": 12},
+        attacks=[_atk("горсть камней", "1d4", DamageType.BLUDGEONING, to_hit=4, rng="ranged", rval=20)],
+    ),
+    "Отец Лазарь": NPCStatBlock(
+        tier=NPCTier.ELITE, archetype="priest", multiattack_count=1,
+        behavior_profile=BehaviorProfile.SUPPORT, aggression_threshold=12,
+        armor_class=14, hit_points=27, speed_ft=30, challenge_rating="2",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 11, "DEX": 10, "CON": 12, "INT": 12, "WIS": 16, "CHA": 13},
+        attacks=[_atk("посох", "1d6+1", DamageType.BLUDGEONING, to_hit=3)],
+        signature_abilities=[
+            SignatureAbility(
+                name="Свет Пламени", usage="per_combat", uses_remaining=2,
+                description="Лазарь воздевает кропильницу: святая вода жжёт нежить и врачует живых.",
+                effects=[
+                    SignatureAbilityEffect(
+                        kind="damage", dice="2d6", damage_type=DamageType.RADIANT,
+                        target_scope="single", save_ability="DEX", save_dc=13,
+                    ),
+                    SignatureAbilityEffect(
+                        kind="heal", dice="1d8+3", target_scope="all_allies_in_zone",
+                    ),
+                ],
+            ),
+        ],
+    ),
+    "Лира Ветреная": NPCStatBlock(
+        tier=NPCTier.ELITE, archetype="bard", multiattack_count=1,
+        behavior_profile=BehaviorProfile.TACTICAL, aggression_threshold=12,
+        armor_class=13, hit_points=27, speed_ft=30, challenge_rating="2",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 10, "DEX": 14, "CON": 12, "INT": 12, "WIS": 10, "CHA": 16},
+        attacks=[_atk("рапира", "1d8+2", DamageType.PIERCING, to_hit=4)],
+        signature_abilities=[
+            SignatureAbility(
+                name="Звонкая струна", usage="per_combat", uses_remaining=2,
+                description="Лира бьёт по струнам — и воздух лопается звуком.",
+                effects=[SignatureAbilityEffect(
+                    kind="damage", dice="2d6", damage_type=DamageType.THUNDER,
+                    target_scope="single", save_ability="CON", save_dc=13,
+                )],
+            ),
+        ],
+    ),
+    "Торн": NPCStatBlock(
+        tier=NPCTier.ELITE, archetype="witch", multiattack_count=1,
+        behavior_profile=BehaviorProfile.TACTICAL, aggression_threshold=10,
+        armor_class=13, hit_points=33, speed_ft=30, challenge_rating="3",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 9, "DEX": 12, "CON": 12, "INT": 13, "WIS": 15, "CHA": 16},
+        attacks=[_atk("лунное проклятие", "1d8+2", DamageType.NECROTIC, to_hit=5, rng="ranged", rval=30)],
+        signature_abilities=[
+            SignatureAbility(
+                name="Серебряный полумесяц", usage="per_combat", uses_remaining=1,
+                description="Амулет вспыхивает — нежить и одержимых жжёт лунный свет.",
+                effects=[SignatureAbilityEffect(
+                    kind="damage", dice="2d6", damage_type=DamageType.RADIANT,
+                    target_scope="single", save_ability="WIS", save_dc=13,
+                )],
+            ),
+        ],
+    ),
+    "Бен Рэйвенкрофт": NPCStatBlock(
+        tier=NPCTier.ELITE, archetype="ravencroft_scholar", multiattack_count=1,
+        behavior_profile=BehaviorProfile.TACTICAL, aggression_threshold=10,
+        armor_class=12, hit_points=33, speed_ft=30, challenge_rating="3",
+        creature_type="humanoid", size="Medium",
+        ability_scores={"STR": 8, "DEX": 11, "CON": 11, "INT": 16, "WIS": 12, "CHA": 13},
+        attacks=[_atk("чернильный росчерк", "2d6", DamageType.NECROTIC, to_hit=5, rng="ranged", rval=30)],
+        signature_abilities=[
+            SignatureAbility(
+                name="Слово рода", usage="per_combat", uses_remaining=1,
+                description="Бен выкрикивает имя Сары — и тень на миг оживает, сковывая волю.",
+                effects=[SignatureAbilityEffect(
+                    kind="condition", condition_name="Frightened",
+                    condition_duration_rounds=1, save_ability="WIS", save_dc=13,
+                    target_scope="single",
+                )],
+            ),
+        ],
+    ),
+}
+
+# The arc's villain is Бен, but the finale is the possessed body — reuse the
+# boss block already authored for «Сара-в-Бене» so the arc carries a real
+# villain stat block instead of falling back to ``generic_boss``.
+VILLAIN_STAT_BLOCK: NPCStatBlock = next(
+    spec["stat_block"] for spec in ENEMIES if spec["name"] == "Сара-в-Бене"
+)
+
+# Setup-level canon the narrator must never contradict. Deliberately limited
+# to facts the players can learn in the first beats, so the guard hardens the
+# opening without leaking the twist. Beat completions append their own facts
+# on top (``append_beat_locked_facts``).
+SETUP_LOCKED_FACTS: list[LockedFact] = [
+    LockedFact(
+        id="canon:festival",
+        text=(
+            "В Тыквенном Холлоу идёт подготовка к Фестивалю Последней Тыквы; "
+            "город празднует, но напуган пропажей мельника прошлой ночью."
+        ),
+    ),
+    LockedFact(
+        id="canon:old_oak",
+        text=(
+            "В старой части города стоит старый дуб, к которому местные «не "
+            "ходят»; под его корнями зарыт окованный сундук."
+        ),
+    ),
+    LockedFact(
+        id="canon:circle",
+        text=(
+            "Круг с одиннадцатью лучами повторяется по всему городу — на "
+            "стойке таверны, на помосте, в подвале ратуши; это не совпадение."
+        ),
+    ),
+    LockedFact(
+        id="canon:ben",
+        text=(
+            "Бен Рэйвенкрофт — тихий краевед с чернильными пальцами и дальний "
+            "родич мэра; он знает о прошлом рода Рэйвенкрофтов больше, чем "
+            "говорит."
+        ),
+    ),
+]
+
+
+def apply_details() -> None:
+    """Merge the second-pass details into LOCATIONS / NPCS before upsert."""
+    for name, aliases in EXIT_ALIASES.items():
+        LOCATIONS[name].setdefault("exit_aliases", {}).update(aliases)
+    for name, roles in NPC_ROLES.items():
+        LOCATIONS[name].setdefault("npc_roles", {}).update(roles)
+    for name, zones in EXTRA_ZONES.items():
+        LOCATIONS[name]["combat_zones"] = zones
+    for spec in NPCS:
+        block = NPC_STATBLOCKS.get(spec["name"])
+        if block is not None:
+            spec["stat_block"] = block
 
 
 # =====================================================================
@@ -1212,6 +1612,7 @@ def build_arc() -> StoryArc:
 
 
 def main() -> int:
+    apply_details()
     init_db()
     Session = get_session_factory()
     created_locs = updated_locs = 0
