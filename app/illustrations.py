@@ -60,7 +60,7 @@ def _image_provider() -> str:
     configured stays ``local``.
     """
     explicit = os.getenv("REALM_IMAGE_PROVIDER", "").strip().casefold()
-    if explicit in {"vega", "openai", "local"}:
+    if explicit in {"vega", "openai", "comfyui", "local"}:
         return explicit
     if os.getenv("REALM_IMAGE_API_KEY", "").strip():
         return "openai"
@@ -92,6 +92,14 @@ def _vega_image_config() -> dict[str, str]:
 def illustration_available() -> dict[str, Any]:
     """Describe the active illustration backend."""
     provider = _image_provider()
+    if provider == "comfyui":
+        config = _comfy_config()
+        return {
+            "external_configured": True,
+            "provider": "comfyui",
+            "base_url": config["base_url"],
+            "model": config["model"],
+        }
     if provider == "vega":
         config = _vega_image_config()
         configured = bool(config["api_key"])
@@ -343,6 +351,116 @@ def _generate_vega(prompt: str) -> bytes | None:
     return None
 
 
+_COMFY_NEGATIVE = (
+    "blurry, deformed hands, extra fingers, missing fingers, bad anatomy, "
+    "low quality, oversaturated, watermark, text, logo"
+)
+
+_COMFY_DEFAULT_MODEL = "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors"
+
+
+def _comfy_config() -> dict[str, str]:
+    """Local ComfyUI settings (free, offline)."""
+    return {
+        "base_url": (
+            os.getenv("COMFY_BASE_URL", "").strip().rstrip("/")
+            or os.getenv("REALM_IMAGE_BASE_URL", "").strip().rstrip("/")
+            or "http://127.0.0.1:8188"
+        ),
+        "model": (
+            os.getenv("COMFY_MODEL", "").strip()
+            or os.getenv("REALM_IMAGE_MODEL", "").strip()
+            or _COMFY_DEFAULT_MODEL
+        ),
+    }
+
+
+def _generate_comfyui(prompt: str, *, kind: str = "scene") -> bytes | None:
+    """Local ComfyUI SDXL text-to-image; None when unavailable or on failure.
+
+    Submits a minimal txt2img workflow to ``/prompt``, polls ``/history``
+    and downloads the result from ``/view``. Free and offline — the local
+    counterpart of the VEGA/OpenAI backends.
+    """
+    import random
+    import time
+    import uuid
+
+    import httpx
+
+    config = _comfy_config()
+    base = config["base_url"]
+    if str(kind).casefold() == "portrait":
+        width, height = 832, 1216
+    else:
+        width, height = 1216, 832
+    workflow = {
+        "1": {"class_type": "CheckpointLoaderSimple",
+              "inputs": {"ckpt_name": config["model"]}},
+        "2": {"class_type": "CLIPTextEncode",
+              "inputs": {"text": prompt, "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode",
+              "inputs": {"text": _COMFY_NEGATIVE, "clip": ["1", 1]}},
+        "4": {"class_type": "EmptyLatentImage",
+              "inputs": {"width": width, "height": height, "batch_size": 1}},
+        "5": {"class_type": "KSampler",
+              "inputs": {
+                  "seed": random.randrange(0, 2**63 - 1),
+                  "steps": 28, "cfg": 7.0, "sampler_name": "dpmpp_2m",
+                  "scheduler": "karras", "denoise": 1.0,
+                  "model": ["1", 0], "positive": ["2", 0],
+                  "negative": ["3", 0], "latent_image": ["4", 0],
+              }},
+        "6": {"class_type": "VAEDecode",
+              "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
+        "7": {"class_type": "SaveImage",
+              "inputs": {"filename_prefix": "dnd", "images": ["6", 0]}},
+    }
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(600.0, connect=30.0), trust_env=False
+        ) as client:
+            submitted = client.post(
+                f"{base}/prompt",
+                json={"prompt": workflow, "client_id": uuid.uuid4().hex},
+            )
+            submitted.raise_for_status()
+            prompt_id = submitted.json().get("prompt_id")
+            if not prompt_id:
+                return None
+            image_info: dict[str, Any] | None = None
+            for _ in range(300):
+                history = client.get(
+                    f"{base}/history/{prompt_id}", timeout=httpx.Timeout(30.0)
+                )
+                history.raise_for_status()
+                entry = (history.json() or {}).get(prompt_id)
+                if isinstance(entry, dict):
+                    for node_output in (entry.get("outputs") or {}).values():
+                        images = (node_output or {}).get("images") or []
+                        if images and images[0].get("filename"):
+                            image_info = images[0]
+                            break
+                if image_info:
+                    break
+                time.sleep(2.0)
+            if not image_info:
+                return None
+            view = client.get(
+                f"{base}/view",
+                params={
+                    "filename": image_info.get("filename", ""),
+                    "subfolder": image_info.get("subfolder", ""),
+                    "type": image_info.get("type", "output"),
+                },
+                timeout=httpx.Timeout(180.0),
+            )
+            view.raise_for_status()
+            return _ensure_png(view.content)
+    except Exception:
+        return None
+
+
 def generate_illustration(
     subject: str,
     *,
@@ -372,6 +490,8 @@ def generate_illustration(
     provider_choice = _image_provider()
     if provider_choice == "vega":
         raw = _generate_vega(prompt)
+    elif provider_choice == "comfyui":
+        raw = _generate_comfyui(prompt, kind=kind)
     elif provider_choice == "openai":
         raw = _generate_external(prompt)
     else:

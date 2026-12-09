@@ -285,6 +285,29 @@ class IllustrationTests(unittest.TestCase):
                     )
             self.assertEqual(meta["provider"], "local")
 
+    def test_comfyui_provider_uses_local_backend(self):
+        png = illustrations.render_local_png("Тыква")
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(illustrations, "_image_provider", return_value="comfyui"):
+                with patch.object(illustrations, "_generate_comfyui", return_value=png) as comfy:
+                    with patch.object(illustrations, "_generate_vega", return_value=None) as vega:
+                        meta = illustrations.generate_illustration(
+                            "Тыква", kind="scene", directory=Path(tmp)
+                        )
+            self.assertEqual(meta["provider"], "ai")
+            self.assertTrue((Path(tmp) / meta["filename"]).is_file())
+            comfy.assert_called_once()
+            vega.assert_not_called()
+
+    def test_comfyui_failure_falls_back_to_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(illustrations, "_image_provider", return_value="comfyui"):
+                with patch.object(illustrations, "_generate_comfyui", return_value=None):
+                    meta = illustrations.generate_illustration(
+                        "Тыква", kind="scene", directory=Path(tmp)
+                    )
+            self.assertEqual(meta["provider"], "local")
+
     def test_illustration_available_reports_provider(self):
         with patch.dict(
             os.environ,
@@ -293,6 +316,14 @@ class IllustrationTests(unittest.TestCase):
         ):
             info = illustrations.illustration_available()
             self.assertEqual(info["provider"], "vega")
+            self.assertTrue(info["external_configured"])
+        with patch.dict(
+            os.environ,
+            {"REALM_IMAGE_PROVIDER": "comfyui"},
+            clear=False,
+        ):
+            info = illustrations.illustration_available()
+            self.assertEqual(info["provider"], "comfyui")
             self.assertTrue(info["external_configured"])
         with patch.dict(
             os.environ,
