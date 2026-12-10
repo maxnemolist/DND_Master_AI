@@ -9,7 +9,7 @@ This version keeps the existing VK Long Poll bot and PDF character-card workflow
 - RealmAI SQLite stores the persistent game world and interaction memory in `data/realmai.db`.
 - A small mapping in the existing `campaign.db` links each VK `peer_id` to its RealmAI campaign.
 - Existing characters, PDF imports, `/персонаж`, `/факт`, `/бросок` and physical d20 flow are preserved.
-- Persistent VK reply keyboard provides quick access to the character, character card, status, combat, scene inspection and help; a contextual digital-roll button joins the same keyboard only while a roll is pending.
+- Persistent VK reply keyboard provides quick access to the character, character card, status, combat, scene inspection and help; a contextual digital-roll button joins the same keyboard only while a roll is pending. During combat, players not yet in the encounter see **Join combat** and roll initiative only when they opt in.
 - VK combat is connected to the existing RealmAI combat engine through a text-command adapter. Players roll physical attack and damage dice; the bot controls initiative, NPC turns, damage and combat state. Full spellcasting and some class features are not yet exposed in VK.
 
 ## Requirements
@@ -121,6 +121,7 @@ The panel stores non-secret model settings in ignored \`data/ai_provider.json\`.
 - `/мастер <действие>` — send an action to the AI game master; the first action opens a session automatically. If the model is unavailable, the turn is saved to a persistent queue instead of being lost
 - `/мастер очередь` — replay turns queued during a model outage (older queued turns also replay automatically before a new `/мастер` action)
 - `/бой начать NPC1, NPC2` — ask the bot to start an encounter
+- **Присоединиться к бою** — a contextual keyboard button for other party members; pressing it rolls initiative and adds only that character to the active encounter
 - `/бой статус` — show initiative, HP and AC
 - `/бой атака ИМЯ_NPC` — request an attack with the equipped main-hand weapon
 - `/бросок атака 15` — submit the physical d20 result (two values when advantage/disadvantage applies)
@@ -144,7 +145,7 @@ Players cannot directly set HP, maximum HP, gold, merchant prices or confirmed w
 
 ## VK combat adapter
 
-VK combat uses the existing RealmAI `CombatState`, initiative, turn advancement, weapon modifiers, conditions, HP/death handling, NPC AI and combat finalisation. The interface uses text commands plus an always-visible persistent VK reply keyboard. A contextual digital-roll button is added to that keyboard while a skill check, attack or damage roll is pending. Players can use physical attack and damage dice as the default, or explicitly press the digital-roll fallback button when they do not have dice available. Digital rolls use the same dice expressions and combat resolution path as physical results; attack advantage/disadvantage rolls two d20s when required, and damage rolls use the weapon's actual damage expression. A digital roll is never generated until the player presses its button. NPCs use the engine's automated dice and NPC turn logic.
+VK combat uses the existing RealmAI `CombatState`, initiative, turn advancement, weapon modifiers, conditions, HP/death handling, NPC AI and combat finalisation. The player who starts an encounter is included automatically; other party members are not pulled into combat and may join using the contextual **Присоединиться к бою** keyboard button. Joining rolls initiative and inserts that character into the active order without interrupting an attack or damage roll already in progress. The interface uses text commands plus an always-visible persistent VK reply keyboard. A contextual digital-roll button is added to that keyboard while a skill check, attack or damage roll is pending. Players can use physical attack and damage dice as the default, or explicitly press the digital-roll fallback button when they do not have dice available. Digital rolls use the same dice expressions and combat resolution path as physical results; attack advantage/disadvantage rolls two d20s when required, and damage rolls use all applicable damage expressions. A digital roll is never generated until the player presses its button. NPCs use the engine's automated dice and NPC turn logic.
 
 The first VK adapter supports initiative, main-hand weapon attacks, damage, Dodge/Defend, skipping a turn, NPC turns, death saves, HP synchronisation and combat end. It reads race, class and ability scores from the imported PDF and recognises the complete current race/class index on dnd.su, including setting-specific and Homebrew entries.
 

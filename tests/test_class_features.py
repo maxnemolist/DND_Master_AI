@@ -384,7 +384,7 @@ class VkClassFeatureTests(unittest.TestCase):
             vk_combat, "_require_current_player", return_value=rogue
         ), patch.object(vk_combat, "_set_pending") as set_pending:
             answer = vk_combat.process_attack_roll(1, 2, [15])
-        self.assertIn("Sneak Attack 2d6", answer)
+        self.assertIn("Скрытая атака 2d6", answer)
         damage_payload = set_pending.call_args.args[3]
         self.assertTrue(damage_payload["include_sneak_attack"])
         self.assertEqual(damage_payload["sneak_damage_expr"], "2d6")
@@ -398,7 +398,7 @@ class VkClassFeatureTests(unittest.TestCase):
             vk_combat, "_finish_player_turn", side_effect=lambda *a: a[-1]
         ):
             final = vk_combat.process_damage_roll(1, 2, 6)
-        self.assertIn("Sneak Attack", final)
+        self.assertIn("Скрытая атака", final)
         # Combined roll 6 (weapon 1d6 + sneak 2d6) + STR 3 = 9 damage.
         self.assertEqual(goblin.character.hp, 11)
 

@@ -81,6 +81,63 @@ def _member(user_id: int = 100, char_id: int = 6) -> dict:
 
 
 class JoinCombatTests(unittest.TestCase):
+    def test_combat_session_loads_only_the_requested_player(self):
+        first = _member(user_id=100, char_id=6)
+        second = _member(user_id=200, char_id=7)
+        session = SimpleNamespace()
+        with patch.object(
+            vk_combat.party, "get_party", return_value=[first, second]
+        ), patch.object(
+            vk_combat,
+            "_build_player_character",
+            return_value=(_character("Фея-Варвар"), create_inventory(), None, "Меч"),
+        ) as build:
+            members, character_ids = vk_combat._load_party_into_session(
+                1000, session, user_ids={200}
+            )
+        self.assertEqual([member["user_id"] for member in members], [200])
+        self.assertEqual(character_ids, {200: 7})
+        self.assertEqual(list(session.characters), [200])
+        build.assert_called_once_with(second)
+
+    def test_party_hydration_restores_campaign_inventory_after_restart(self):
+        member = _member(user_id=100, char_id=6)
+        session = SimpleNamespace(
+            campaign=SimpleNamespace(id="campaign-test"),
+        )
+        stored_inventory = (
+            '{"items":[{"name":"связка тыкв","item_type":"Adventuring Gear",'
+            '"weight":0.5,"description":"Ramassé dans Сарай."}],'
+            '"equipped":{},"attuned":[],"gold":0}'
+        )
+
+        class FakeDb:
+            def execute(self, _statement):
+                return SimpleNamespace(
+                    scalar_one_or_none=lambda: SimpleNamespace(
+                        inventory_json=stored_inventory,
+                    )
+                )
+
+            def close(self):
+                pass
+
+        with patch.object(
+            vk_combat.party, "get_party", return_value=[member]
+        ), patch.object(
+            vk_combat,
+            "_build_player_character",
+            return_value=(_character("Фея-Варвар"), create_inventory(), None, "Меч"),
+        ):
+            vk_combat._load_party_into_session(
+                1000, session, db_factory=FakeDb,
+            )
+
+        self.assertEqual(
+            [item.name for item in session.inventories[100].items],
+            ["связка тыкв"],
+        )
+
     def _run_join(self, state, member, initiative):
         service = SimpleNamespace()
         session = SimpleNamespace(combat_state=state, current_location=None)
@@ -174,6 +231,26 @@ class JoinCombatTests(unittest.TestCase):
         self.assertEqual(joiner.initiative, 5)
         self.assertEqual(state.round_number, 3)
 
+    def test_join_does_not_interrupt_a_pending_roll(self):
+        enemy = _enemy("Гоблин", 10)
+        current = _player("Другой герой", 8)
+        current.vk_user_id = 101
+        state = CombatState(combatants=[enemy, current], current_turn_index=1)
+        member = _member()
+        service = SimpleNamespace()
+        session = SimpleNamespace(combat_state=state, current_location=None)
+        with patch.object(vk_combat, "_combat_state", return_value=(service, session, state)), \
+                patch.object(vk_combat.party, "get_party", return_value=[member]), \
+                patch.object(vk_combat.characters, "get_game_state",
+                             return_value=member["data"]["game_state"]), \
+                patch.object(vk_combat.characters, "update_character_data"), \
+                patch.object(vk_combat, "roll_initiative",
+                             side_effect=lambda c: setattr(c, "initiative", 25) or c), \
+                patch.object(vk_combat, "_get_pending", return_value=(101, "attack", {})), \
+                patch.object(vk_combat, "_persist"):
+            vk_combat.join_combat(1000, int(member["user_id"]))
+        self.assertIs(vk_combat.get_current_combatant(state), current)
+
 
 class BattleCommandRoutingTests(unittest.TestCase):
     """``/бой присоединиться`` must reach the VK adapter through ``main``."""
@@ -199,13 +276,25 @@ class BattleCommandRoutingTests(unittest.TestCase):
             join.assert_called_once_with(1000, 100)
             self.assertEqual(sent, ["OK"])
 
+    def test_start_command_passes_only_the_starter_identity(self):
+        import main
+
+        with patch("main.vk_sessions.is_session_active", return_value=True), \
+                patch.object(vk_combat, "start_combat", return_value="Started") as start, \
+                patch("main.send_message") as send:
+            main.handle_battle_command(100, 1000, "/бой начать Гоблин")
+        start.assert_called_once_with(
+            1000, ["Гоблин"], user_id=100
+        )
+        send.assert_called_once_with(1000, "Started")
+
     def test_help_mentions_initiative_button(self):
         import main
 
         sent: list[str] = []
         with patch("main.send_message", side_effect=lambda peer, text: sent.append(text)):
             main.handle_battle_command(100, 1000, "/бой помощь")
-        self.assertTrue(any("Инициатива" in text for text in sent))
+        self.assertTrue(any("инициативу" in text for text in sent))
 
     def test_active_combat_keyboard_exposes_initiative_button(self):
         import json
@@ -222,11 +311,11 @@ class BattleCommandRoutingTests(unittest.TestCase):
             keyboard = main.make_navigation_keyboard(peer_id=123)
         buttons = [button for row in keyboard["buttons"] for button in row]
         labels = [button["action"]["label"] for button in buttons]
-        self.assertIn("🎲 Инициатива", labels)
+        self.assertIn("⚔️ Присоединиться к бою", labels)
         init_payload = next(
             json.loads(button["action"]["payload"])
             for button in buttons
-            if button["action"]["label"] == "🎲 Инициатива"
+            if button["action"]["label"] == "⚔️ Присоединиться к бою"
         )
         self.assertEqual(init_payload.get("command"), "/бой присоединиться")
         # The button payload resolves back to the backend command.
@@ -251,7 +340,7 @@ class BattleCommandRoutingTests(unittest.TestCase):
             button["action"]["label"]
             for row in keyboard["buttons"] for button in row
         ]
-        self.assertIn("🎲 Инициатива", labels)
+        self.assertIn("⚔️ Присоединиться к бою", labels)
 
     def test_initiative_button_hidden_when_everyone_joined(self):
         import main
@@ -268,7 +357,22 @@ class BattleCommandRoutingTests(unittest.TestCase):
             button["action"]["label"]
             for row in keyboard["buttons"] for button in row
         ]
-        self.assertNotIn("🎲 Инициатива", labels)
+        self.assertNotIn("⚔️ Присоединиться к бою", labels)
+
+    def test_initiative_button_uses_stable_ids_not_duplicate_names(self):
+        import main
+
+        hero = _player("Same Name", 20)
+        state = CombatState(combatants=[hero], current_turn_index=0)
+        waiting = [{"user_id": 200, "name": "Same Name"}]
+        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
+                patch.object(main.party, "get_party", return_value=waiting):
+            keyboard = main.make_navigation_keyboard(peer_id=123)
+        labels = [
+            button["action"]["label"]
+            for row in keyboard["buttons"] for button in row
+        ]
+        self.assertIn("⚔️ Присоединиться к бою", labels)
 
     def test_initiative_hidden_without_combat(self):
         import main
@@ -280,7 +384,7 @@ class BattleCommandRoutingTests(unittest.TestCase):
                 for row in main.make_navigation_keyboard(peer_id=123)["buttons"]
                 for button in row
             ]
-        self.assertNotIn("🎲 Инициатива", labels)
+        self.assertNotIn("⚔️ Присоединиться к бою", labels)
 
 
 class NonConsumingStreakTests(unittest.TestCase):

@@ -77,7 +77,12 @@ class QuestTests(unittest.TestCase):
         ), patch.object(
             main.characters, "adjust_experience", return_value=(True, "+50 XP")
         ) as adjust:
+            # Первый вызов — ставит флаг подтверждения, не начисляет награду
             main.handle_quest_command(42, 9001, f"/квест выполнить {quest_id}")
+            self.assertEqual(get_quest(quest_id)["status"], "active")
+            adjust.assert_not_called()
+            # Второй вызов — подтверждает и начисляет награду
+            main.handle_quest_command(42, 9001, f"/квест подтвердить {quest_id}")
         self.assertEqual(get_quest(quest_id)["status"], "completed")
         adjust.assert_called_once()
         self.assertTrue(any("выполнено" in text for text in sent))

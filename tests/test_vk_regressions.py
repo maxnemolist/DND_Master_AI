@@ -4,7 +4,7 @@ import asyncio
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from ai.interpreter import _recover_declared_russian_move
 from app.characters import get_saving_throw_bonus
@@ -381,6 +381,61 @@ class DigitalDiceButtonTests(unittest.TestCase):
         dice.assert_called_once_with("2d8")
         handle_roll.assert_called_once_with(100, 200, "/бросок урон 8")
         self.assertIn("3 + 5 = 8", send.call_args.args[1])
+
+    def test_digital_damage_button_rolls_sneak_attack_dice_too(self):
+        weapon_result = type("Dice", (), {
+            "rolls": [4], "modifier": 0, "total": 4,
+        })()
+        sneak_result = type("Dice", (), {
+            "rolls": [6, 2, 5, 3], "modifier": 0, "total": 16,
+        })()
+        pending = (100, "damage", {
+            "attacker": "Rogue",
+            "target": "Goblin",
+            "weapon": "Dagger",
+            "damage_expr": "1d4",
+            "sneak_damage_expr": "4d6",
+            "colossus_damage_expr": None,
+        })
+        with (
+            patch("main.vk_combat._get_pending", return_value=pending),
+            patch("main.roll_dice", side_effect=[weapon_result, sneak_result]) as dice,
+            patch("main.send_message") as send,
+            patch("main.handle_roll_command") as handle_roll,
+        ):
+            handle_digital_roll_command(100, 200, "damage")
+        self.assertEqual(
+            dice.call_args_list,
+            [call("1d4"), call("4d6")],
+        )
+        handle_roll.assert_called_once_with(100, 200, "/бросок урон 20")
+        message = send.call_args.args[1]
+        self.assertIn("1d4 + 4d6", message)
+        self.assertIn("Итого: 20", message)
+
+    def test_stale_damage_button_rejected_when_sneak_attack_appeared(self):
+        pending = (100, "damage", {
+            "attacker": "Rogue",
+            "target": "Goblin",
+            "weapon": "Dagger",
+            "damage_expr": "1d4",
+            "sneak_damage_expr": "4d6",
+        })
+        with (
+            patch("main.vk_combat._get_pending", return_value=pending),
+            patch("main.roll_dice") as dice,
+            patch("main.handle_roll_command") as handle_roll,
+            patch("main.send_message") as send,
+        ):
+            handle_digital_roll_command(
+                100, 200, "damage",
+                {"action": "digital_roll", "kind": "damage",
+                 "attacker": "Rogue", "target": "Goblin", "weapon": "Dagger",
+                 "damage_expr": "1d4", "sneak_damage_expr": None},
+            )
+        dice.assert_not_called()
+        handle_roll.assert_not_called()
+        self.assertIn("предыдущей атаке", send.call_args.args[1])
 
 
 class VKHistoryContextTests(unittest.TestCase):

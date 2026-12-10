@@ -45,7 +45,9 @@ class VKSessionLifecycleTests(unittest.TestCase):
             ):
                 handle_battle_command(888, 2000000003, "/бой начать Гоблин")
                 self.assertTrue(vk_sessions.is_session_active(2000000003))
-                start.assert_called_once_with(2000000003, ["Гоблин"])
+                start.assert_called_once_with(
+                    2000000003, ["Гоблин"], user_id=888
+                )
 
     def test_help_shows_the_bot_as_the_only_game_master(self) -> None:
         with patch("main.send_message") as send:

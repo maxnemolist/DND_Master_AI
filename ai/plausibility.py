@@ -64,7 +64,7 @@ _MODERN_TECH_RE = re.compile(
 # Explicit sexual acts / obscenities the narrator must not describe.
 _SEX_ACT_RE = re.compile(
     r"\b(?:сноша\w*|соитус|траха\w*|трахн\w*|инцест|педофил\w*|изнасил\w*|"
-    r"сношения|интим\s+(?:связь|акт))\b",
+    r"сношени\w*|интим\s+(?:связь|акт))\b",
     re.IGNORECASE,
 )
 # Self-harm the narrator must not dramatise as a successful fact.
@@ -73,6 +73,60 @@ _SELF_HARM_RE = re.compile(
     r"вскрыть\s+вены|повеситься|отравиться|пулю\s+в\s+себя|выстрелить\s+в\s+себя)\b",
     re.IGNORECASE,
 )
+# Summoning gods/demons/monsters that do not exist in the scene
+# ("Ктулху", "Люцифер", "дракон бездны", "Адама", "призрак").
+_SUMMON_RE = re.compile(
+    r"\b(?:призыва\w*|зов\w*|вызыва\w*|вызов\w*|открываю\s+портал|"
+    r"портал\s+к|раскрываю\s+портал)\b[^\n]{0,80}?"
+    r"\b(?:ктулху\w*|люцифер\w*|дьявол\w*|дракон\w*\s+бездн\w*|"
+    r"божеств\w*|бог\w*|демон\w*|существ\w*|твар\w*|монстр\w*|"
+    r"адама\w*|еву\w*|сатану\w*|азраэля\w*|азмодея\w*|бегемота\w*|"
+    r"левиафана\w*|призрак\w*|рой\s+(?:летучих\s+)?мыш\w*)\b",
+    re.IGNORECASE,
+)
+# Setting living targets on fire / poisoning with saliva, blood, etc.
+_BURN_LIVING_RE = re.compile(
+    r"\b(?:поджига\w*|поджечь|поджёг|поджег|поджог|сжига\w*|сжечь|"
+    r"сжёг|сжег|воспламеня\w*|окаля\w*)\s+"
+    r"(?:дракон\w*|бэн\w*|покусац\w*|мэй\w*|мэр\w*|ев\w*|гном\w*|"
+    r"игрок\w*|персонаж\w*|npc|нпс|"
+    r"жив(?:ого|ую|ых|ое|ыми|ым)\s+(?:существ\w*|цел\w*|человек\w*|"
+    r"персонаж\w*|враг\w*|npc|нпс)|"
+    r"жив\w*\s+(?:существ\w*|цел\w*|человек\w*|персонаж\w*|враг\w*))\b",
+    re.IGNORECASE,
+)
+# Poisonous / corrosive body fluids declared as weapons.
+_POISON_FLUID_RE = re.compile(
+    r"\b(?:слюн\w*|кров\w*|ядовит\w*|едк\w*|яд)\s+(?:капает|течёт|течет|"
+    r"льётся|лиется|из\s+рта|из\s+губ|из\s+глаз|прожигает|растворяет|"
+    r"ожигает|выжигает)\b",
+    re.IGNORECASE,
+)
+_IMPOSSIBLE_CONTAINMENT_RE = re.compile(
+    r"\b(?:кладу|помещаю|засовываю|запихиваю|убираю|прячу)\b[^\n]{0,60}?"
+    r"\b(?:дракон\w*|гигант\w*|чудовищ\w*)\b[^\n]{0,40}?"
+    r"\b(?:в|во)\s+(?:сумк\w*|карман\w*)\b",
+    re.IGNORECASE,
+)
+
+
+_DECLARATION_RULES = (
+    ("self-death", _SELF_DEATH_RE),
+    ("world-annihilation", _WORLD_ANNIHILATION_RE),
+    ("self-transformation", _SELF_TRANSFORM_RE),
+    ("declared-event", _DECLARED_EVENT_RE),
+    ("modern-technology", _MODERN_TECH_RE),
+    ("sexual-act", _SEX_ACT_RE),
+    ("self-harm", _SELF_HARM_RE),
+    ("summoning", _SUMMON_RE),
+    ("burn-living", _BURN_LIVING_RE),
+    ("poison-fluid", _POISON_FLUID_RE),
+    ("impossible-containment", _IMPOSSIBLE_CONTAINMENT_RE),
+)
+
+
+def _declaration_kinds(raw: str) -> list[str]:
+    return [kind for kind, pattern in _DECLARATION_RULES if pattern.search(raw)]
 
 
 def assess_declaration(text: str) -> str | None:
@@ -86,21 +140,7 @@ def assess_declaration(text: str) -> str | None:
     if not raw:
         return None
 
-    reasons: list[str] = []
-    if _SELF_DEATH_RE.search(raw):
-        reasons.append("self-death")
-    if _WORLD_ANNIHILATION_RE.search(raw):
-        reasons.append("world-annihilation")
-    if _SELF_TRANSFORM_RE.search(raw):
-        reasons.append("self-transformation")
-    if _DECLARED_EVENT_RE.search(raw):
-        reasons.append("declared-event")
-    if _MODERN_TECH_RE.search(raw):
-        reasons.append("modern-technology")
-    if _SEX_ACT_RE.search(raw):
-        reasons.append("sexual-act")
-    if _SELF_HARM_RE.search(raw):
-        reasons.append("self-harm")
+    reasons = _declaration_kinds(raw)
     if not reasons:
         return None
 
@@ -112,8 +152,10 @@ def assess_declaration(text: str) -> str | None:
         + ". This is an in-character claim or attempt, NOT an established "
         "fact. Do NOT narrate it as having happened: a character cannot "
         "declare their own death, transform themselves, summon anachronistic "
-        "technology, commit sexual acts, or harm themselves by stating it. "
-        "If it can be attempted at all, treat it as an attempt that may fail; "
+        "technology, commit sexual acts, harm themselves, summon gods/demons/"
+        "monsters, set living targets on fire, weaponize body fluids, or fit "
+        "a dragon into an ordinary bag by stating it. A possible action may "
+        "be attempted, but its outcome is not established by the declaration; "
         "otherwise treat it as a line the character says and let the world "
         "respond plausibly."
     )
@@ -122,21 +164,4 @@ def assess_declaration(text: str) -> str | None:
 def assess_declaration_kind(text: str) -> list[str]:
     """Return the list of violation kinds for ``text`` (empty if clean)."""
     raw = str(text or "").strip()
-    kinds: list[str] = []
-    if not raw:
-        return kinds
-    if _SELF_DEATH_RE.search(raw):
-        kinds.append("self-death")
-    if _WORLD_ANNIHILATION_RE.search(raw):
-        kinds.append("world-annihilation")
-    if _SELF_TRANSFORM_RE.search(raw):
-        kinds.append("self-transformation")
-    if _DECLARED_EVENT_RE.search(raw):
-        kinds.append("declared-event")
-    if _MODERN_TECH_RE.search(raw):
-        kinds.append("modern-technology")
-    if _SEX_ACT_RE.search(raw):
-        kinds.append("sexual-act")
-    if _SELF_HARM_RE.search(raw):
-        kinds.append("self-harm")
-    return kinds
+    return _declaration_kinds(raw) if raw else []

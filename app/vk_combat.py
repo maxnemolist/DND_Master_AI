@@ -106,6 +106,7 @@ from engine.inventory import (
     ITEM_CATALOG,
     DamageType,
     EquipmentSlot,
+    Inventory,
     Weapon,
     WeaponCategory,
     WeaponProperty,
@@ -195,6 +196,8 @@ _RACE_ALIASES = {
     "шадар-кай": Race.SHADAR_KAI, "shadar-kai": Race.SHADAR_KAI,
     "эладрин": Race.ELADRIN, "eladrin": Race.ELADRIN,
     "ведьмовская кровь": Race.HEXBLOOD, "hexblood": Race.HEXBLOOD,
+    "волколак": Race.WEREWOLF, "волколаки": Race.WEREWOLF, "werewolf": Race.WEREWOLF,
+    "ликантроп": Race.WEREWOLF, "lycanthrope": Race.WEREWOLF,
     "возрожденный": Race.REBORN, "возрождённый": Race.REBORN, "reborn": Race.REBORN,
     "дампир": Race.DHAMPIR, "dhampir": Race.DHAMPIR,
     "свое происхождение": Race.CUSTOM_LINEAGE, "своё происхождение": Race.CUSTOM_LINEAGE, "custom lineage": Race.CUSTOM_LINEAGE,
@@ -640,6 +643,36 @@ def _equipped_weapon_names(equipment_text: str) -> list[str]:
     return names
 
 
+def _catalog_weapon_for_sheet_attack(name: str, sheet_dice: str) -> Weapon | None:
+    """Catalog profile for a standard sheet weapon, guarded by dice equality.
+
+    Only an exact key/alias match whose catalog dice equal the sheet's dice is
+    accepted: standard weapons (кинжал, короткий меч, двуручный меч, …) then
+    get their full SRD profile back (Finesse/Light/Thrown, category, range,
+    mastery), while homebrew or mis-mapped weapons (боевой топор 1d8 vs
+    handaxe 1d6) keep the sheet-built profile.
+    """
+    key = str(name or "").strip()
+    if not key:
+        return None
+    candidate: Any = None
+    if isinstance(ITEM_CATALOG.get(key), Weapon):
+        candidate = ITEM_CATALOG[key]
+    else:
+        folded = key.casefold()
+        for phrase, catalog_name in sorted(
+            _RUSSIAN_WEAPON_ALIASES, key=lambda pair: len(pair[0]), reverse=True
+        ):
+            if phrase in folded:
+                candidate = ITEM_CATALOG.get(catalog_name)
+                break
+    if not isinstance(candidate, Weapon):
+        return None
+    if candidate.damage_dice != sheet_dice:
+        return None
+    return candidate
+
+
 def _weapon_from_sheet_attacks(data: dict, equipment_text: str) -> Weapon | None:
     """Build the main-hand weapon from the sheet's own attack list.
 
@@ -673,7 +706,10 @@ def _weapon_from_sheet_attacks(data: dict, equipment_text: str) -> Weapon | None
         )
     ]
     for attack in ordered:
-        raw_damage = str(attack.get("damage") or "").casefold().replace("к", "d").replace("х", "d")
+        original_damage = str(attack.get("damage") or "")
+        # к→d/х→d переводит русскую кубовую нотацию («2к6» → «2d6»), но
+        # ломает русские слова, поэтому тип урона ищем в исходной строке.
+        raw_damage = original_damage.casefold().replace("к", "d").replace("х", "d")
         match = re.search(r"(\d+)\s*d\s*(\d+)", raw_damage)
         if not match:
             continue
@@ -681,6 +717,13 @@ def _weapon_from_sheet_attacks(data: dict, equipment_text: str) -> Weapon | None
         notes = str(attack.get("notes") or "").casefold()
         identity = f"{name} {notes}".casefold()
         damage_key = str(attack.get("damage_type") or "").strip().casefold()
+        if not damage_key:
+            # Sheets often embed the type inside the damage line
+            # («1к4+3 колющий»); scan the whole expression for it.
+            damage_scan = original_damage.casefold()
+            damage_key = next(
+                (word for word in _RUSSIAN_DAMAGE_TYPES if word in damage_scan), ""
+            )
         try:
             damage_type = DamageType(damage_key.title()) if damage_key else DamageType.SLASHING
         except ValueError:
@@ -692,11 +735,32 @@ def _weapon_from_sheet_attacks(data: dict, equipment_text: str) -> Weapon | None
             properties.append(WeaponProperty.HEAVY)
         if "досягаем" in identity or "reach" in identity:
             properties.append(WeaponProperty.REACH)
+        if "финес" in identity or "фехтовальн" in identity or "finesse" in identity:
+            properties.append(WeaponProperty.FINESSE)
+        if "лёгк" in identity or "легк" in identity:
+            properties.append(WeaponProperty.LIGHT)
+        if "метательн" in identity or "thrown" in identity:
+            properties.append(WeaponProperty.THROWN)
+        sheet_dice = f"{match.group(1)}d{match.group(2)}"
+        catalog_weapon = _catalog_weapon_for_sheet_attack(name, sheet_dice)
+        if catalog_weapon is not None:
+            # Standard weapon: keep the sheet's name and dice, but restore
+            # the full SRD profile (Finesse, Light, Thrown, range, category)
+            # so finesse weapons use DEX and Sneak Attack works again.
+            weapon = catalog_weapon.model_copy()
+            weapon.name = name
+            if damage_key:
+                # The sheet names the type explicitly — it wins over catalog.
+                weapon.damage_type = damage_type
+            for prop in properties:
+                if prop not in weapon.properties:
+                    weapon.properties.append(prop)
+            return weapon
         return Weapon(
             name=name,
             weight=0.0,
             value_gp=0,
-            damage_dice=f"{match.group(1)}d{match.group(2)}",
+            damage_dice=sheet_dice,
             damage_type=damage_type,
             weapon_category=WeaponCategory.MARTIAL_MELEE,
             properties=properties,
@@ -911,12 +975,27 @@ def _service_session(peer_id: int):
     return service, session
 
 
-def _load_party_into_session(peer_id: int, session) -> tuple[list[dict[str, Any]], dict[int, int]]:
-    members = party.get_party(peer_id)
-    if not members:
+def _load_party_into_session(
+    peer_id: int,
+    session,
+    *,
+    user_ids: set[int] | None = None,
+    db_factory=None,
+) -> tuple[list[dict[str, Any]], dict[int, int]]:
+    party_members = party.get_party(peer_id)
+    if not party_members:
         raise ValueError(
             "В партии нет игроков с выбранными персонажами. Каждый участник должен "
             "загрузить PDF, подтвердить его и выполнить /персонаж выбрать ID."
+        )
+    members = (
+        [member for member in party_members if int(member["user_id"]) in user_ids]
+        if user_ids is not None
+        else party_members
+    )
+    if not members:
+        raise ValueError(
+            "Для начала боя выбери персонажа командой /персонаж выбрать ID."
         )
     duplicate_names: set[str] = set()
     seen: set[str] = set()
@@ -941,6 +1020,41 @@ def _load_party_into_session(peer_id: int, session) -> tuple[list[dict[str, Any]
         character_ids[user_id] = int(member["id"])
         weapon_notes.append(f"{char.name}: {weapon_name}")
     session.vk_character_ids = character_ids
+
+    # Scene pickups and other realm items are persisted in PlayerCharacterRow,
+    # not the VK character-sheet table. Restore that campaign inventory after
+    # constructing the baseline inventory from the sheet, or a session reload
+    # makes a successfully picked-up item disappear from play.
+    if db_factory is not None:
+        db = db_factory()
+        try:
+            from db.models import PlayerCharacterRow
+            from sqlalchemy import select
+
+            campaign_id = str(session.campaign.id)
+            for member in members:
+                user_id = int(member["user_id"])
+                row = db.execute(
+                    select(PlayerCharacterRow).where(
+                        PlayerCharacterRow.discord_user_id == user_id,
+                        PlayerCharacterRow.campaign_id == campaign_id,
+                    )
+                ).scalar_one_or_none()
+                if row is None or not row.inventory_json:
+                    continue
+                try:
+                    session.inventories[user_id] = Inventory.model_validate_json(
+                        row.inventory_json
+                    )
+                except Exception:
+                    logger.warning(
+                        "Could not restore campaign inventory user=%s campaign=%s",
+                        user_id,
+                        campaign_id,
+                        exc_info=True,
+                    )
+        finally:
+            db.close()
     return members, character_ids
 
 
@@ -1300,11 +1414,31 @@ def _build_companion_combatants(members: list[dict[str, Any]]) -> list[Combatant
 
 
 
-def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
+def start_combat(
+    peer_id: int,
+    enemy_names: list[str] | None = None,
+    *,
+    user_id: int | None = None,
+) -> str:
     service, session = _service_session(peer_id)
     if session.combat_state is not None and session.combat_state.is_active:
         raise ValueError("Бой уже идёт. Используй /бой статус.")
-    members, _ = _load_party_into_session(peer_id, session)
+    party_members = party.get_party(peer_id)
+    if not party_members:
+        raise ValueError(
+            "В партии нет игроков с выбранными персонажами. Каждый участник должен "
+            "загрузить PDF, подтвердить его и выполнить /персонаж выбрать ID."
+        )
+    # Only the player who opens the encounter joins automatically. Everyone
+    # else can opt in from the combat keyboard and rolls initiative then.
+    starter_id = (
+        int(user_id)
+        if user_id is not None
+        else int(party_members[0]["user_id"])
+    )
+    members, _ = _load_party_into_session(
+        peer_id, session, user_ids={starter_id}, db_factory=service.db_factory
+    )
 
     available_npcs = [
         npc for npc in session.npcs.values()
@@ -1424,7 +1558,9 @@ def start_combat(peer_id: int, enemy_names: list[str] | None = None) -> str:
         + npc_block
         + "\nОружие персонажей:\n"
         + weapon_line
-        + "\n\nИгрок текущего хода объявляет действие: /бой атака ИМЯ_ПРОТИВНИКА"
+        + "\n\nОстальные игроки могут нажать «⚔️ Присоединиться к бою» — "
+        "для них будет брошена инициатива."
+        + "\nИгрок текущего хода объявляет действие: /бой атака ИМЯ_ПРОТИВНИКА"
     )
 
 
@@ -1594,12 +1730,18 @@ def _sync_player_hp(peer_id: int, session) -> None:
             resources=dict(getattr(combatant, "class_resources_used", {}) or {}),
             effective_maximum=effective_max_hp(combatant),
             exhaustion=exhaustion_level(getattr(combatant, "conditions", []) or []),
+            death_saves=getattr(combatant, "death_saves", None),
         ) -> None:
             game_state["current_hp"] = max(0, min(int(current), int(effective_maximum)))
             game_state["max_hp"] = int(maximum)
             game_state["exhaustion"] = int(exhaustion)
             game_state["temporary_hp"] = max(0, int(temporary))
             game_state.pop("temp_hp", None)
+            if death_saves is not None:
+                game_state["death_saves"] = {
+                    "successes": max(0, int(death_saves.successes)),
+                    "failures": max(0, int(death_saves.failures)),
+                }
             if resources:
                 game_state["class_resources"] = resources
             game_state["experience"] = max(0, int(getattr(character, "xp", 0) or 0))
@@ -2178,16 +2320,8 @@ def prepare_attack(peer_id: int, user_id: int, target_name: str, weapon_name: st
         _clear_pending(peer_id)
     if attacker.action_budget.action_used:
         raise ValueError("Действие уже потрачено в этом ходу.")
-    target = next(
-        (
-            item for item in state.combatants
-            if item.name.casefold() == target_name.casefold()
-            and item.side == CombatSide.ENEMY and item.is_alive
-        ),
-        None,
-    )
-    if target is None:
-        raise ValueError(f"Живой противник «{target_name}» не найден в этом бою.")
+    # Partial names are allowed here too («чучело» → «Тыквенное чучело»).
+    target = _find_enemy_target(state, target_name)
     equipped = attacker.inventory.equipped.get(EquipmentSlot.MAIN_HAND)
     if weapon_name:
         weapon = next(
@@ -2391,9 +2525,9 @@ def _damage_pending_after_hit(
         campaign_id=str(session.campaign.id),
         combat_id=str(state.combat_id),
     )
-    sneak_hint = f" + Sneak Attack {sneak_expr}" if sneak_expr else ""
+    sneak_hint = f" + Скрытая атака {sneak_expr}" if sneak_expr else ""
     if colossus_expr:
-        sneak_hint += f" + Colossus Slayer {colossus_expr}"
+        sneak_hint += f" + Убийца гигантов {colossus_expr}"
     bardic_hint = f" (с Bardic Inspiration: {result.attack_total})" if result.bardic_die else ""
     return (
         f"🎯 Попадание по {defender.name}! "
@@ -2726,9 +2860,9 @@ def process_damage_roll(peer_id: int, user_id: int, total: int) -> str:
         consume_action(attacker)
     notes = ""
     if result.sneak_attack_applied:
-        notes += " (Sneak Attack)"
+        notes += " (Скрытая атака)"
     if result.colossus_slayer_applied:
-        notes += " (Colossus Slayer)"
+        notes += " (Убийца гигантов)"
     if result.rage_damage:
         notes += f" (+{result.rage_damage} ярость)"
     if result.giant_damage:
@@ -3410,16 +3544,7 @@ def prepare_nick_attack(peer_id: int, user_id: int, target_name: str) -> str:
             "Nick работает только с лёгким оружием со свойством Nick "
             "(кинжал, короткий меч…): экипируй его в основную руку."
         )
-    target = next(
-        (
-            item for item in state.combatants
-            if item.name.casefold() == target_name.casefold()
-            and item.side == CombatSide.ENEMY and item.is_alive
-        ),
-        None,
-    )
-    if target is None:
-        raise ValueError(f"Живой противник «{target_name}» не найден в этом бою.")
+    target = _find_enemy_target(state, target_name)
     consume_bonus_action(attacker)
     _set_pending(
         peer_id, user_id, "attack",
@@ -3733,6 +3858,12 @@ def join_combat(peer_id: int, user_id: int) -> str:
             return f"Ты уже участвуешь в бою: {c.name}."
 
     char, inventory, spellcaster, weapon_name = _build_player_character(member)
+    # Session hydration already restored this player's campaign inventory;
+    # keep it when joining instead of replacing it with the sheet baseline.
+    inventories = getattr(session, "inventories", {}) or {}
+    spellcasters = getattr(session, "spellcasters", {}) or {}
+    inventory = inventories.get(int(user_id), inventory)
+    spellcaster = spellcasters.get(int(user_id), spellcaster)
 
     combatant = Combatant(
         name=char.name,
@@ -3744,7 +3875,41 @@ def join_combat(peer_id: int, user_id: int) -> str:
         character_id=int(member["id"]),
     )
     roll_initiative(combatant)
+    combatant.action_budget.reset_for_new_turn(combatant.character.speed)
+    try:
+        from engine.combat import get_feature_effects as _gfe
 
+        combatant.flying = bool(_gfe(combatant.character, "flight"))
+    except Exception:
+        combatant.flying = False
+    try:
+        game_state = characters.get_game_state({"data": member.get("data") or {}})
+        exhaustion = int(game_state.get("exhaustion") or 0)
+    except Exception:
+        exhaustion = 0
+    if exhaustion > 0:
+        combatant.conditions.append(
+            ActiveCondition(
+                condition_type=ConditionType.EXHAUSTION,
+                source="sheet",
+                exhaustion_level=min(6, exhaustion),
+            )
+        )
+
+    # Keep the campaign session's character registries in sync with late
+    # joiners; combat state remains the authoritative source for initiative.
+    for attribute in ("characters", "inventories", "spellcasters"):
+        if not isinstance(getattr(session, attribute, None), dict):
+            setattr(session, attribute, {})
+    session.characters[int(user_id)] = char
+    session.inventories[int(user_id)] = inventory
+    session.spellcasters[int(user_id)] = spellcaster
+    character_ids = dict(getattr(session, "vk_character_ids", {}) or {})
+    character_ids[int(user_id)] = int(member["id"])
+    session.vk_character_ids = character_ids
+
+    current_combatant = get_current_combatant(state)
+    pending_roll = _get_pending(peer_id)
     state.combatants.append(combatant)
     state.combatants.sort(
         key=lambda c: (
@@ -3754,12 +3919,20 @@ def join_combat(peer_id: int, user_id: int) -> str:
         reverse=True,
     )
 
-    # Если новый боец должен ходить до текущего — он ходит следующим.
-    for i, c in enumerate(state.combatants):
-        if c.vk_user_id == user_id:
-            if i <= state.current_turn_index:
-                state.current_turn_index = i
-            break
+    if pending_roll:
+        # Do not interrupt an attack/damage roll already in progress. Preserve
+        # the current actor's index; a higher-initiative late joiner can act
+        # once the pending action is resolved / on the next pass.
+        state.current_turn_index = next(
+            i for i, c in enumerate(state.combatants) if c is current_combatant
+        )
+    else:
+        # If the new combatant rolled ahead of the current actor, they act next.
+        for i, c in enumerate(state.combatants):
+            if c.vk_user_id == user_id:
+                if i <= state.current_turn_index:
+                    state.current_turn_index = i
+                break
 
     _persist(service, session, peer_id)
     current = get_current_combatant(state)

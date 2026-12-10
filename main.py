@@ -1,4 +1,5 @@
 import os
+import sqlite3
 from pathlib import Path
 import time
 import concurrent.futures
@@ -28,6 +29,7 @@ except ValueError:
 VERSION = "5.199"
 
 API_URL = "https://api.vk.com/method"
+MEDIA_API_URL = "https://api.vk.ru/method"
 DIGITAL_ROLL_LABELS = {
     "skill": "🎲 Автобросок d20",
     "attack": "🎲 Автобросок атаки",
@@ -660,6 +662,8 @@ def handle_roll_command(user_id, peer_id, text):
                     "target": pending_after[2].get("target"),
                     "weapon": pending_after[2].get("weapon"),
                     "damage_expr": pending_after[2].get("damage_expr"),
+                    "sneak_damage_expr": pending_after[2].get("sneak_damage_expr"),
+                    "colossus_damage_expr": pending_after[2].get("colossus_damage_expr"),
                 }, peer_id=peer_id)
                 if pending_after
                 and pending_after[0] == int(user_id)
@@ -872,7 +876,14 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
 
     if kind == "attack":
         if stage not in {"attack", "spell_attack"}:
-            send_message(peer_id, "Бросок атаки уже обработан. Используй актуальную кнопку урона, если она появилась.")
+            if stage in {"damage", "spell_damage"}:
+                send_message(
+                    peer_id,
+                    "Сейчас ожидается бросок УРОНА, а не атаки. Нажми «🎲 Автобросок урона» "
+                    "в сообщении с попадением — или отправь /бросок урон СУММА вручную.",
+                )
+            else:
+                send_message(peer_id, "Бросок атаки уже обработан. Используй актуальную кнопку урона, если она появилась.")
             return
         if button_payload and any(
             button_payload.get(key) != payload.get(key)
@@ -890,36 +901,70 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
 
     if kind == "damage":
         if stage not in {"damage", "spell_damage"}:
-            send_message(peer_id, "Сейчас нет ожидающего цифрового броска урона.")
+            if stage in {"attack", "spell_attack"}:
+                send_message(
+                    peer_id,
+                    "Сейчас ожидается бросок АТАКИ, а не урона — эта кнопка устарела. "
+                    "Нажми «🎲 Автобросок атаки» в сообщении с объявлением атаки "
+                    "или отправь /бросок атака РЕЗУЛЬТАТ(Ы) вручную.",
+                )
+            else:
+                send_message(peer_id, "Сейчас нет ожидающего цифрового броска урона.")
             return
         if button_payload and any(
             button_payload.get(key) != payload.get(key)
-            for key in ("attacker", "target", "weapon", "damage_expr")
+            for key in (
+                "attacker", "target", "weapon", "damage_expr",
+                "sneak_damage_expr", "colossus_damage_expr",
+            )
         ):
             send_message(peer_id, "Эта кнопка относится к предыдущей атаке. Используй кнопку из последнего сообщения.")
             return
-        expression = str(payload.get("damage_expr") or "")
+        # Adapt to the situation: when Sneak Attack / Colossus Slayer dice are
+        # pending, roll them together with the weapon dice in one click.
+        expressions = [str(payload.get("damage_expr") or "")]
+        for extra_key in ("sneak_damage_expr", "colossus_damage_expr"):
+            extra_expr = str(payload.get(extra_key) or "").strip()
+            if extra_expr:
+                expressions.append(extra_expr)
+        expressions = [expr for expr in expressions if expr]
         try:
-            result = roll_dice(expression)
+            results = [roll_dice(expr) for expr in expressions]
         except ValueError:
             send_message(peer_id, "Не удалось прочитать формулу урона. Сообщи результат физического броска.")
             return
-        rolls_text = " + ".join(str(value) for value in result.rolls)
-        if result.modifier:
-            rolls_text += f" {result.modifier:+d}"
-        send_message(
-            peer_id,
-            f"🎲 Цифровой бросок урона {expression}: {rolls_text} = {result.total}.",
-        )
-        handle_roll_command(user_id, peer_id, f"/бросок урон {result.total}")
+        total = sum(result.total for result in results)
+        if len(results) == 1:
+            result = results[0]
+            rolls_text = " + ".join(str(value) for value in result.rolls)
+            if result.modifier:
+                rolls_text += f" {result.modifier:+d}"
+            send_message(
+                peer_id,
+                f"🎲 Цифровой бросок урона {expressions[0]}: {rolls_text} = {total}.",
+            )
+        else:
+            segments = []
+            for expr, result in zip(expressions, results):
+                segment = " + ".join(str(value) for value in result.rolls)
+                if result.modifier:
+                    segment += f" {result.modifier:+d}"
+                segments.append(f"{expr}: {segment} = {result.total}")
+            send_message(
+                peer_id,
+                f"🎲 Цифровой бросок урона ({' + '.join(expressions)}): "
+                + "; ".join(segments)
+                + f". Итого: {total}.",
+            )
+        handle_roll_command(user_id, peer_id, f"/бросок урон {total}")
         return
 
     send_message(peer_id, "Неизвестный тип цифрового броска.")
 
 
-def vk_api(method, token=None, **params):
+def vk_api(method, token=None, api_url=None, **params):
     response = requests.post(
-        f"{API_URL}/{method}",
+        f"{(api_url or API_URL).rstrip('/')}/{method}",
         data={**params, "access_token": token or TOKEN, "v": VERSION},
         timeout=30
     )
@@ -969,19 +1014,20 @@ def _combat_keyboard_rows(peer_id):
     except Exception:
         return []
 
-    # "Инициатива" — разовое вступление в уже идущий бой. Кнопку показываем,
-    # только пока в партии есть кто-то, кого ещё нет в очереди инициативы; как
-    # только все вступили, она исчезает (учитывается один раз за бой).
+    # Joining is opt-in. Show the button while any party member is not yet in
+    # the initiative order; joining rolls their initiative exactly once.
     initiative_button = None
     try:
         joined_ids = {
             int(c.vk_user_id) for c in state.combatants if c.vk_user_id is not None
         }
-        joined_names = {c.name.casefold() for c in state.combatants}
+        legacy_joined_names = {
+            c.name.casefold() for c in state.combatants if c.vk_user_id is None
+        }
         members = party.get_party(peer_id)
         can_join = any(
             int(member["user_id"]) not in joined_ids
-            and str(member.get("name") or "").casefold() not in joined_names
+            and str(member.get("name") or "").casefold() not in legacy_joined_names
             for member in members
             if member.get("user_id") is not None
         )
@@ -989,7 +1035,8 @@ def _combat_keyboard_rows(peer_id):
         can_join = False
     if can_join:
         initiative_button = _text_button(
-            "🎲 Инициатива", {"action": "menu", "command": "/бой присоединиться"}
+            "⚔️ Присоединиться к бою",
+            {"action": "menu", "command": "/бой присоединиться"},
         )
 
     rows = []
@@ -1205,7 +1252,10 @@ def send_message(peer_id, message, keyboard=None):
 def send_photo(peer_id, image_bytes, caption=""):
     """Upload a PNG to the chat as a photo attachment and send it."""
     upload_server = vk_api(
-        "photos.getMessagesUploadServer", token=UPLOAD_TOKEN, peer_id=peer_id
+        "photos.getMessagesUploadServer",
+        token=UPLOAD_TOKEN,
+        api_url=MEDIA_API_URL,
+        peer_id=peer_id,
     )
     upload_url = upload_server["upload_url"]
     uploaded = requests.post(
@@ -1218,6 +1268,7 @@ def send_photo(peer_id, image_bytes, caption=""):
     saved = vk_api(
         "photos.saveMessagesPhoto",
         token=UPLOAD_TOKEN,
+        api_url=MEDIA_API_URL,
         photo=parsed["photo"],
         server=parsed["server"],
         hash=parsed["hash"],
@@ -1258,11 +1309,40 @@ def _campaign_locations(peer_id):
     return locations, current_name
 
 
+_PUMPKIN_FESTIVAL_LOCATION_MAPS = {
+    "тыквенный холлоу": "town_map_orig.jpeg",
+    "таверна": "tavern_map.png",
+}
+
+
 def _send_campaign_map(peer_id, caption=None):
-    """Render and send the campaign world map photo (best-effort)."""
+    """Send a location map if available; otherwise render the campaign route map."""
     from app.map_image import render_campaign_map
 
     locations, current_name = _campaign_locations(peer_id)
+    from app.realm_service import get_service
+
+    session = get_service()._load_or_create_session(peer_id)
+    campaign_name = str(
+        getattr(getattr(session, "campaign", None), "name", "") or ""
+    ).casefold()
+    if "фестиваль последней тыквы" in campaign_name:
+        location_name = str(
+            getattr(getattr(session, "current_location", None), "name", "") or ""
+        ).casefold()
+        filename = _PUMPKIN_FESTIVAL_LOCATION_MAPS.get(location_name)
+        festival_map = (
+            Path("data") / "adventures" / "pumpkin_festival" / filename
+            if filename else None
+        )
+        if festival_map is not None and festival_map.is_file():
+            send_photo(
+                peer_id,
+                festival_map.read_bytes(),
+                caption or f"🗺️ Карта: {session.current_location.name}",
+            )
+            return current_name
+
     image = render_campaign_map(locations, current_name)
     send_photo(peer_id, image, caption or "")
     return current_name
@@ -1310,6 +1390,15 @@ def _illustration_extra(player_message: str) -> str | None:
         if low.startswith(prefix) and low[len(prefix)] in " :—-–\t":
             return cleaned[len(prefix) + 1:].lstrip(" :—-–\t").strip()
     return None
+
+
+def _dispatch_illustration_request(peer_id, player_message: str) -> bool:
+    """Dispatch an illustration request using the scene-handler signature."""
+    extra = _illustration_extra(player_message)
+    if extra is None:
+        return False
+    handle_illustration_command(peer_id, extra)
+    return True
 
 
 def _characters_on_scene(session) -> str:
@@ -1640,6 +1729,47 @@ def drain_turn_queue(user_id, peer_id) -> int:
     return flushed
 
 
+def _quest_confirmation_key(user_id, peer_id, quest_id):
+    return (int(user_id), int(peer_id), int(quest_id))
+
+
+def _set_quest_confirmation(user_id, peer_id, quest_id, value: bool):
+    """Установить или удалить ожидание подтверждения выполнения квеста."""
+    with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS pending_quest_confirmations ("
+            "user_id INTEGER NOT NULL, peer_id INTEGER NOT NULL, quest_id INTEGER NOT NULL,"
+            " created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
+            " PRIMARY KEY (user_id, peer_id, quest_id))"
+        )
+        if value:
+            db.execute(
+                "INSERT OR REPLACE INTO pending_quest_confirmations (user_id, peer_id, quest_id) VALUES (?, ?, ?)",
+                (int(user_id), int(peer_id), int(quest_id)),
+            )
+        else:
+            db.execute(
+                "DELETE FROM pending_quest_confirmations WHERE user_id=? AND peer_id=? AND quest_id=?",
+                (int(user_id), int(peer_id), int(quest_id)),
+            )
+        db.commit()
+
+
+def _get_quest_confirmation(user_id, peer_id, quest_id) -> bool:
+    with sqlite3.connect(characters.DB_PATH) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS pending_quest_confirmations ("
+            "user_id INTEGER NOT NULL, peer_id INTEGER NOT NULL, quest_id INTEGER NOT NULL,"
+            " created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
+            " PRIMARY KEY (user_id, peer_id, quest_id))"
+        )
+        row = db.execute(
+            "SELECT 1 FROM pending_quest_confirmations WHERE user_id=? AND peer_id=? AND quest_id=?",
+            (int(user_id), int(peer_id), int(quest_id)),
+        ).fetchone()
+    return row is not None
+
+
 def handle_quest_command(user_id, peer_id, text):
     from app.campaign_memory import (
         add_journal_entry,
@@ -1672,65 +1802,158 @@ def handle_quest_command(user_id, peer_id, text):
             )
         send_message(peer_id, "\n".join(lines))
         return
-    if sub in {"выполнить", "готово", "complete", "провалить", "провал", "fail"}:
+    if sub in {"выполнить", "готово", "complete"}:
         if len(parts) < 3 or not parts[2].isdigit():
-            send_message(peer_id, "Формат: /квест выполнить ID или /квест провал ID (ID — из списка /квест).")
+            send_message(peer_id, "Формат: /квест выполнить ID (ID — из списка /квест).")
             return
         quest_id = int(parts[2])
         quest = get_quest(quest_id)
         if quest is None or quest["campaign_id"] != campaign_id:
             send_message(peer_id, "Задание с таким ID в этой кампании не найдено.")
             return
-        completed = sub in {"выполнить", "готово", "complete"}
-        set_quest_status(quest_id, "completed" if completed else "failed")
-        notes = []
-        if completed:
-            active = characters.get_active_character(user_id, peer_id=peer_id)
-            if active and quest["reward_xp"] > 0:
-                ok, message = characters.adjust_experience(
-                    user_id, active["id"], quest["reward_xp"], peer_id=peer_id
-                )
-                notes.append(f"Опыт: {message}" if ok else f"Опыт не начислен: {message}")
-            if active and quest["reward_gold"] > 0:
-                from app import economy
-
-                ok, message = economy.adjust_balance(
-                    user_id, active["id"], quest["reward_gold"], peer_id=peer_id
-                )
-                notes.append(f"Золото: {message}" if ok else f"Золото не начислено: {message}")
+        if quest["status"] != "active":
+            send_message(peer_id, f"Задание [{quest_id}] «{quest['title']}» уже не активно.")
+            return
+        # Квесты с наградой требуют двухэтапного подтверждения, чтобы награда
+        # не начислялась за простое ввод команды без реального выполнения.
+        if quest["reward_xp"] or quest["reward_gold"]:
+            if _get_quest_confirmation(user_id, peer_id, quest_id):
+                _complete_quest_with_reward(user_id, peer_id, quest)
+                _set_quest_confirmation(user_id, peer_id, quest_id, False)
+                return
+            _set_quest_confirmation(user_id, peer_id, quest_id, True)
+            reward_parts = []
+            if quest["reward_xp"]:
+                reward_parts.append(f"{quest['reward_xp']} XP")
+            if quest["reward_gold"]:
+                reward_parts.append(f"{quest['reward_gold']} зм")
+            send_message(
+                peer_id,
+                f"Подтвердите выполнение квеста [{quest_id}] «{quest['title']}» "
+                f"(награда: {', '.join(reward_parts)}). "
+                f"Напишите /квест подтвердить {quest_id}, чтобы получить награду, "
+                f"или /квест отменить {quest_id}, чтобы отказаться.",
+            )
+            return
+        # Без награды — завершаем сразу.
+        set_quest_status(quest_id, "completed")
+        try:
+            add_journal_entry(peer_id, "квест", f"Квест выполнен: {quest['title']}")
+        except Exception:
+            pass
+        if quest.get("giver_name"):
             try:
-                add_journal_entry(peer_id, "квест", f"Квест выполнен: {quest['title']}")
-            except Exception:
-                pass
-            if active and quest.get("giver_name"):
-                try:
-                    from app.relationships import adjust_relationship, init_relationships
+                from app.relationships import adjust_relationship, init_relationships
 
-                    init_relationships()
+                init_relationships()
+                active = characters.get_active_character(user_id, peer_id=peer_id)
+                if active:
                     adjust_relationship(
                         user_id, int(active["id"]), quest["giver_name"], 10,
                         reason="выполнено задание", peer_id=peer_id,
                     )
-                except Exception:
-                    pass
-        elif quest.get("giver_name"):
-            failed_active = characters.get_active_character(user_id, peer_id=peer_id)
-            if failed_active:
-                try:
-                    from app.relationships import adjust_relationship, init_relationships
+            except Exception:
+                pass
+        send_message(peer_id, f"Задание [{quest_id}] «{quest['title']}» — выполнено.")
+        return
+    if sub in {"подтвердить", "confirm"}:
+        if len(parts) < 3 or not parts[2].isdigit():
+            send_message(peer_id, "Формат: /квест подтвердить ID.")
+            return
+        quest_id = int(parts[2])
+        quest = get_quest(quest_id)
+        if quest is None or quest["campaign_id"] != campaign_id:
+            send_message(peer_id, "Задание с таким ID в этой кампании не найдено.")
+            return
+        if not _get_quest_confirmation(user_id, peer_id, quest_id):
+            send_message(
+                peer_id,
+                f"Для квеста [{quest_id}] «{quest['title']}» не ожидается подтверждения. "
+                f"Напишите /квест выполнить {quest_id}, чтобы начать подтверждение.",
+            )
+            return
+        _complete_quest_with_reward(user_id, peer_id, quest)
+        _set_quest_confirmation(user_id, peer_id, quest_id, False)
+        return
+    if sub in {"отменить", "cancel"}:
+        if len(parts) < 3 or not parts[2].isdigit():
+            send_message(peer_id, "Формат: /квест отменить ID.")
+            return
+        quest_id = int(parts[2])
+        quest = get_quest(quest_id)
+        if quest is None or quest["campaign_id"] != campaign_id:
+            send_message(peer_id, "Задание с таким ID в этой кампании не найдено.")
+            return
+        _set_quest_confirmation(user_id, peer_id, quest_id, False)
+        send_message(peer_id, f"Подтверждение квеста [{quest_id}] «{quest['title']}» отменено.")
+        return
+    if sub in {"провалить", "провал", "fail"}:
+        if len(parts) < 3 or not parts[2].isdigit():
+            send_message(peer_id, "Формат: /квест провал ID (ID — из списка /квест).")
+            return
+        quest_id = int(parts[2])
+        quest = get_quest(quest_id)
+        if quest is None or quest["campaign_id"] != campaign_id:
+            send_message(peer_id, "Задание с таким ID в этой кампании не найдено.")
+            return
+        set_quest_status(quest_id, "failed")
+        if quest.get("giver_name"):
+            try:
+                from app.relationships import adjust_relationship, init_relationships
 
-                    init_relationships()
+                init_relationships()
+                failed_active = characters.get_active_character(user_id, peer_id=peer_id)
+                if failed_active:
                     adjust_relationship(
                         user_id, int(failed_active["id"]), quest["giver_name"], -10,
                         reason="провалено задание", peer_id=peer_id,
                     )
-                except Exception:
-                    pass
-        verdict = "выполнено" if completed else "провалено"
-        suffix = ("\n" + "\n".join(notes)) if notes else ""
-        send_message(peer_id, f"Задание [{quest_id}] «{quest['title']}» — {verdict}.{suffix}")
+            except Exception:
+                pass
+        send_message(peer_id, f"Задание [{quest_id}] «{quest['title']}» — провалено.")
         return
-    send_message(peer_id, "Команды заданий: /квест — список, /квест выполнить ID, /квест провал ID.")
+    send_message(peer_id, "Команды заданий: /квест — список, /квест выполнить ID, /квест подтвердить ID, /квест отменить ID, /квест провал ID.")
+
+
+def _complete_quest_with_reward(user_id, peer_id, quest):
+    """Начислить награду за квест и записать в журнал. Вызывается только после подтверждения."""
+    from app.campaign_memory import set_quest_status
+
+    set_quest_status(quest["id"], "completed")
+    notes = []
+    active = characters.get_active_character(user_id, peer_id=peer_id)
+    if active and quest["reward_xp"] > 0:
+        ok, message = characters.adjust_experience(
+            user_id, active["id"], quest["reward_xp"], peer_id=peer_id
+        )
+        notes.append(f"Опыт: {message}" if ok else f"Опыт не начислен: {message}")
+    if active and quest["reward_gold"] > 0:
+        from app import economy
+
+        ok, message = economy.adjust_balance(
+            user_id, active["id"], quest["reward_gold"], peer_id=peer_id
+        )
+        notes.append(f"Золото: {message}" if ok else f"Золото не начислено: {message}")
+    try:
+        add_journal_entry(peer_id, "квест", f"Квест выполнен: {quest['title']}")
+    except Exception:
+        pass
+    if active and quest.get("giver_name"):
+        try:
+            from app.relationships import adjust_relationship, init_relationships
+
+            init_relationships()
+            adjust_relationship(
+                user_id, int(active["id"]), quest["giver_name"], 10,
+                reason="выполнено задание", peer_id=peer_id,
+            )
+        except Exception:
+            pass
+    verdict_notes = ("\n" + "\n".join(notes)) if notes else ""
+    send_message(
+        peer_id,
+        f"Задание [{quest['id']}] «{quest['title']}» — выполнено.{verdict_notes}",
+    )
 
 
 def handle_relationship_command(user_id, peer_id, text):
@@ -2355,7 +2578,7 @@ def handle_battle_command(user_id, peer_id, text):
             "/бой дыхание — боец: Второе дыхание бонусным действием\n"
             "/бой защита — защита до следующего хода\n"
             "/бой пропустить — закончить свой ход\n"
-            "🎲 Инициатива (кнопка) — вступить в активный бой, если не был в инициативе\n"
+            "⚔️ Присоединиться к бою — вступить в активный бой и бросить инициативу\n"
             "/бой завершить — попросить бота завершить бой досрочно"
         )
         return
@@ -2367,7 +2590,12 @@ def handle_battle_command(user_id, peer_id, text):
         if argument:
             enemy_names = [name.strip() for name in re.split(r"[,;]", argument) if name.strip()]
         try:
-            send_message(peer_id, vk_combat.start_combat(peer_id, enemy_names or None))
+            send_message(
+                peer_id,
+                vk_combat.start_combat(
+                    peer_id, enemy_names or None, user_id=user_id
+                ),
+            )
         except Exception as error:
             print(f"Ошибка начала боя: {error}")
             send_message(peer_id, f"Не удалось начать бой: {error}")
@@ -2417,7 +2645,10 @@ def handle_battle_command(user_id, peer_id, text):
                     "target": pending_roll[2].get("target"),
                     "weapon": pending_roll[2].get("weapon"),
                 }
-                answer += "\nМожно бросить физический d20 или нажать кнопку цифрового броска."
+                if pending_roll[2].get("needs_two_rolls"):
+                    answer += "\nМожно бросить физические кубики или нажать кнопку цифрового броска (2d20)."
+                else:
+                    answer += "\nМожно бросить физический d20 или нажать кнопку цифрового броска."
             send_message(
                 peer_id,
                 answer,
@@ -2786,7 +3017,10 @@ def handle_free_text_combat_action(user_id, peer_id, message):
                 "target": pending[2].get("target"),
                 "weapon": pending[2].get("weapon"),
             }
-            answer += "\nМожно бросить физический d20 или нажать кнопку цифрового броска."
+            if pending[2].get("needs_two_rolls"):
+                answer += "\nМожно бросить физические кубики или нажать кнопку цифрового броска (2d20)."
+            else:
+                answer += "\nМожно бросить физический d20 или нажать кнопку цифрового броска."
         save_history(peer_id, "assistant", answer)
         send_message(
             peer_id, answer,
@@ -3376,6 +3610,32 @@ def handle_potion_command(user_id, peer_id, text):
     send_message(peer_id, result)
 
 
+def _realm_inventory_lines(user_id, peer_id) -> list[str]:
+    """Items stored in the campaign combat inventory for this character."""
+    try:
+        from app.realm_service import get_service
+
+        session = get_service()._load_or_create_session(peer_id)
+        inventories = getattr(session, "inventories", None) or {}
+        inventory = inventories.get(int(user_id))
+        items = getattr(inventory, "items", None) or []
+    except Exception:
+        return []
+
+    lines = []
+    for item in items:
+        name = str(getattr(item, "name", "") or "").strip()
+        if not name:
+            continue
+        try:
+            quantity = int(getattr(item, "quantity", 1) or 1)
+        except (TypeError, ValueError):
+            quantity = 1
+        suffix = f" × {quantity}" if quantity > 1 else ""
+        lines.append(f"- {name}{suffix}")
+    return lines
+
+
 def handle_character_command(user_id, peer_id, text):
     parts = text.strip().split()
     command = parts[1].lower() if len(parts) > 1 else ""
@@ -3439,7 +3699,13 @@ def handle_character_command(user_id, peer_id, text):
 
         import json
         character = {"id": row[0], "name": row[1], "data": json.loads(row[2])}
-        send_message(peer_id, characters.format_character(character, full=True))
+        # Приложить фото аватара персонажа, если оно есть
+        portrait_path = Path("data") / "character_portraits" / f"{row[0]}.webp"
+        if portrait_path.is_file():
+            caption = characters.format_character(character, full=True)
+            send_photo(peer_id, portrait_path.read_bytes(), caption=caption[:4000])
+        else:
+            send_message(peer_id, characters.format_character(character, full=True))
         return
 
     if command == "выбрать":
@@ -3584,6 +3850,9 @@ def handle_character_command(user_id, peer_id, text):
             state_text += "\n\n🛍 Купленные предметы:\n" + "\n".join(
                 f"- {name} × {quantity}" for name, quantity in purchased_items
             )
+        realm_items = _realm_inventory_lines(user_id, peer_id)
+        if realm_items:
+            state_text += "\n\n🎒 В инвентаре кампании:\n" + "\n".join(realm_items)
         send_message(peer_id, state_text)
         return
 
@@ -4183,13 +4452,7 @@ def main():
                     handle_map_command(peer_id)
                     continue
 
-                illustration_extra = _illustration_extra(player_message)
-                if illustration_extra is not None:
-                    active = characters.get_active_character(user_id, peer_id=peer_id)
-                    character_id = int(active["id"]) if active else None
-                    handle_illustration_command(
-                        peer_id, user_id, character_id, illustration_extra
-                    )
+                if _dispatch_illustration_request(peer_id, player_message):
                     continue
 
                 if player_message.casefold() in {"откат", "undo", "назад"}:

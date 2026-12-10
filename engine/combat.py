@@ -1983,7 +1983,7 @@ def resolve_attack_with_rolls(
     damage actually lands.
     """
     if any(not isinstance(value, int) or value < 1 or value > 20 for value in attack_rolls):
-        raise ValueError("Attack d20 results must be between 1 and 20.")
+        raise ValueError("Результаты атаки d20 должны быть целыми числами от 1 до 20.")
 
     caller_advantage = advantage
     if has_disadvantage_on_attacks(attacker.conditions):
@@ -2016,7 +2016,8 @@ def resolve_attack_with_rolls(
     required_rolls = 2 if advantage or disadvantage else 1
     if len(attack_rolls) != required_rolls:
         raise ValueError(
-            f"This attack requires exactly {required_rolls} physical d20 result(s)."
+            f"Эта атака требует ровно {required_rolls} результат(ов) броска d20: "
+            "отправь их через /бросок атака РЕЗУЛЬТАТ(Ы)."
         )
 
     attack_mod = compute_attack_modifier(attacker, weapon)
@@ -2033,12 +2034,12 @@ def resolve_attack_with_rolls(
     if bardic_roll_total is not None:
         bardic_expr = bardic_inspiration_die_expr(attacker.conditions)
         if bardic_expr is None:
-            raise ValueError(f"{attacker.name} has no Bardic Inspiration to spend")
+            raise ValueError(f"У {attacker.name} нет Bardic Inspiration для траты.")
         b_count, b_sides, b_modifier = parse_dice(bardic_expr)
         if not (b_count + b_modifier <= int(bardic_roll_total) <= b_count * b_sides + b_modifier):
             raise ValueError(
-                f"Bardic Inspiration total must be between {b_count + b_modifier} "
-                f"and {b_count * b_sides + b_modifier} for {bardic_expr}."
+                f"Сумма Bardic Inspiration должна быть между {b_count + b_modifier} "
+                f"и {b_count * b_sides + b_modifier} для {bardic_expr}."
             )
         bardic_die = int(bardic_roll_total)
         consume_bardic_inspiration(attacker.conditions)
@@ -2102,7 +2103,7 @@ def resolve_attack_with_rolls(
             if not _sneak_eligible(
                 state, attacker, defender, weapon, advantage, disadvantage
             ):
-                raise ValueError("Sneak Attack is not available for this attack.")
+                raise ValueError("Скрытая атака (Sneak Attack) недоступна для этой атаки.")
             sneak_applied = True
             sneak_expr = sneak_attack_dice(attacker.character, critical)
             s_count, s_sides, s_modifier = parse_dice(sneak_expr)

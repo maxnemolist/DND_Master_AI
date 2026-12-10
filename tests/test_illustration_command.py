@@ -33,6 +33,22 @@ class IllustrationTriggerTests(unittest.TestCase):
             with self.subTest(msg=msg):
                 self.assertIsNone(main._illustration_extra(msg))
 
+    def test_dispatch_uses_scene_handler_signature(self):
+        with patch.object(main, "handle_illustration_command") as handle:
+            dispatched = main._dispatch_illustration_request(
+                2000000002, "иллюстрация: чучела в сарае"
+            )
+
+        self.assertTrue(dispatched)
+        handle.assert_called_once_with(2000000002, "чучела в сарае")
+
+    def test_dispatch_leaves_non_illustration_messages_alone(self):
+        with patch.object(main, "handle_illustration_command") as handle:
+            dispatched = main._dispatch_illustration_request(2000000002, "осмотрись")
+
+        self.assertFalse(dispatched)
+        handle.assert_not_called()
+
 
 class IllustrationSubjectTests(unittest.TestCase):
     def _session(self, *, location, combat=None):
@@ -86,6 +102,47 @@ class IllustrationSubjectTests(unittest.TestCase):
                 self._session(location=loc), 1, "дракон над воротами",
             )
         self.assertTrue(subject.startswith("дракон над воротами"))
+
+
+class IllustrationHandlerTests(unittest.TestCase):
+    def test_scene_handler_generates_and_sends_image(self):
+        from world.location import Location
+
+        session = SimpleNamespace(
+            current_location=Location(
+                name="Сарай",
+                description="Старый сарай у кладбища.",
+                items_available=["тыквы", "сено"],
+            ),
+            combat_state=None,
+            characters={},
+            npcs={},
+        )
+        service = SimpleNamespace(
+            _load_or_create_session=lambda _peer_id: session,
+        )
+        with (
+            patch("app.realm_service.get_service", return_value=service),
+            patch("app.campaign_memory.get_history", return_value=[]),
+            patch(
+                "app.illustrations.generate_illustration",
+                return_value={"provider": "fallback", "path": ""},
+            ) as generate,
+            patch(
+                "app.illustrations.render_local_png",
+                return_value=b"image-bytes",
+            ) as render,
+            patch.object(main, "send_photo") as send_photo,
+        ):
+            main.handle_illustration_command(2000000002, "чучело у люка")
+
+        subject = generate.call_args.args[0]
+        self.assertIn("чучело у люка", subject)
+        self.assertIn("Сарай", subject)
+        render.assert_called_once_with(subject)
+        send_photo.assert_called_once_with(
+            2000000002, b"image-bytes", "🎨 Сарай (локальная стилизация)"
+        )
 
 
 if __name__ == "__main__":

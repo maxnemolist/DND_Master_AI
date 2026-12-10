@@ -205,6 +205,26 @@ RACIAL_FEATURES: dict[Race, list[Feature]] = {
 }
 
 
+# Werewolf lineage (Van Richten's Guide to Ravenloft / homebrew).
+RACIAL_FEATURES[Race.WEREWOLF] = [
+    Feature(
+        name="Darkvision",
+        source=_RS,
+        source_name="Werewolf",
+        description="You can see in dim light within 60 feet as if bright light.",
+        effects=[MechanicalEffect(effect_type="darkvision", value=60)],
+    ),
+    Feature(
+        name="Keen Smell",
+        source=_RS,
+        source_name="Werewolf",
+        description="You have advantage on Wisdom (Perception) checks that rely on smell.",
+        effects=[
+            MechanicalEffect(effect_type="save_advantage", value="perception_smell")
+        ],
+    ),
+]
+
 # Fairy (MPMM) racial traits. Flight is descriptive here: the engine's
 # single ground-speed field stays 30 ft (see the note at the end of this
 # module), while the trait is recorded for the sheet/combat narration.

@@ -1704,7 +1704,9 @@ class RealmVKService:
             try:
                 from app.vk_combat import _load_party_into_session
 
-                _load_party_into_session(peer_id, session)
+                _load_party_into_session(
+                    peer_id, session, db_factory=self.db_factory
+                )
             except Exception:
                 logger.debug(
                     "VK party hydration skipped peer=%s (no selected party?)",

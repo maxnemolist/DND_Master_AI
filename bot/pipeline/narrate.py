@@ -411,6 +411,21 @@ async def call_narrator(
     OBSERVE-mode violations never trigger a retry; they are only logged by
     ``check_narration``.
     """
+    # Impossible player declarations have already been adjudicated and given
+    # a deterministic, player-facing response by resolve_improvise. Letting
+    # the narrator LLM rewrite them was causing it to turn claims such as
+    # "I summon a dragon" into established events, so publish that response
+    # verbatim and skip both the LLM and its retry path.
+    if outcome.outcome_facts.startswith("PLAYER DECLARED:"):
+        sensitive = any(
+            kind in outcome.outcome_facts
+            for kind in ("self-harm", "self-death", "sexual-act")
+        )
+        return NarrativeResult(
+            narrative=outcome.summary,
+            tone="somber" if sensitive else "humorous",
+        )
+
     def _do(action_text: str) -> NarrativeResult:
         return narrator.narrate(
             action_result_text=action_text,

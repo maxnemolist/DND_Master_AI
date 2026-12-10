@@ -21,9 +21,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ai.plausibility import assess_declaration
+from ai.models import MechanicsOutcome
 from app import characters, factions, relationships
 from bot import combat_end
 from bot.combat_end import _classify_innocents, _compute_summary, finalize_combat
+from bot.pipeline.narrate import call_narrator
+from bot.pipeline.resolve import _declaration_response
 from bot.world_consequences import (
     ALARM_CLOCK_NAME,
     MURDER_RELATIONSHIP_DELTA,
@@ -82,6 +85,13 @@ class DeclarationGuardTests(unittest.TestCase):
             "город уничтожен",
             "запускаю Лудвига в космос",
             "наблюдаю как тыквенные чучела уничтожают город и убивают людей",
+            "я вызываю и другого мира дракона бездны и приказываю ему спалить город",
+            "я кладу дракона в сумку",
+            "слюна капает из моего рта прожигая пространство и время",
+            "я поджигаю живое существо",
+            "я поджигаю дракона, Бэна и Покусаца священным маслом",
+            "я втыкаю нож себе в ногу",
+            "я участвую в сношениях с Бэном",
         ):
             with self.subTest(text=text):
                 self.assertIsNotNone(assess_declaration(text), text)
@@ -94,9 +104,68 @@ class DeclarationGuardTests(unittest.TestCase):
             "иду к Эдде",
             "я атакую стражника",
             "заказать пиццу пеперони",
+            "я кладу ключ в сумку",
+            "я поджигаю факел",
         ):
             with self.subTest(text=text):
                 self.assertIsNone(assess_declaration(text), text)
+
+    def test_sensitive_declarations_get_non_mocking_responses(self):
+        self_harm = _declaration_response("Мефисто", "self-harm")
+        sexual = _declaration_response("Мефисто", "sexual-act")
+
+        self.assertIn("не буду описывать самоповреждение", self_harm)
+        self.assertNotIn("ради эффекта", self_harm)
+        self.assertIn("не будет разыгрываться", sexual)
+        self.assertNotIn("королём", sexual)
+
+
+class DeterministicDeclarationNarrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_declared_outcome_bypasses_narrator_llm(self):
+        class NarratorMustNotRun:
+            def narrate(self, **_kwargs):
+                raise AssertionError("declaration response must remain deterministic")
+
+        outcome = MechanicsOutcome(
+            summary="Мефисто: «Имя прозвучало, эхо ответило.»",
+            player_intent="я призываю дракона",
+            outcome_facts=(
+                "PLAYER DECLARED: «я призываю дракона» "
+                "(types: summoning). Do not establish the outcome."
+            ),
+        )
+
+        result = await call_narrator(
+            narrator=NarratorMustNotRun(),
+            outcome=outcome,
+            context_prompt="",
+            language="ru",
+            campaign_id="test",
+        )
+
+        self.assertEqual(result.narrative, outcome.summary)
+        self.assertEqual(result.tone, "humorous")
+
+    async def test_sensitive_declaration_uses_somber_tone(self):
+        class NarratorMustNotRun:
+            def narrate(self, **_kwargs):
+                raise AssertionError("sensitive declaration must remain deterministic")
+
+        outcome = MechanicsOutcome(
+            summary="Мефисто: Я не буду описывать самоповреждение.",
+            outcome_facts="PLAYER DECLARED: (types: self-harm).",
+        )
+
+        result = await call_narrator(
+            narrator=NarratorMustNotRun(),
+            outcome=outcome,
+            context_prompt="",
+            language="ru",
+            campaign_id="test",
+        )
+
+        self.assertEqual(result.narrative, outcome.summary)
+        self.assertEqual(result.tone, "somber")
 
 
 class InnocentClassificationTests(unittest.TestCase):

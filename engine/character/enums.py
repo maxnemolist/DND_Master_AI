@@ -95,6 +95,7 @@ class Race(StrEnum):
     SHADOW_FEY = "Shadow Fey"
     TROLLKIN = "Trollkin"
     ACCURSED_TIEFLING = "Accursed Tiefling"
+    WEREWOLF = "Werewolf"
     ELKIAN = "Elkian"
     VEGEPYGMY = "Vegepygmy"
     DEEP_ONE_DWARF = "Deep One Dwarf"

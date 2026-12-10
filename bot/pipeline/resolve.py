@@ -1436,59 +1436,65 @@ def resolve_search_action(
 
 _SARCASTIC_REJECTIONS: dict[str, str] = {
     "self-death": (
-        "О, конечно, ты просто объявил себя мёртвым — и мир всёмилостиво "
-        "подчинился твоему желанию. Труп на месте, сочувствуем."
+        "Заявление услышано, но состояние персонажа не меняется от одной фразы. "
+        "Ты всё ещё здесь. Что делаешь?"
     ),
     "world-annihilation": (
-        "Город разрушил твой один крик? Какое неожиданное развитие сюжета. "
-        "Развалины уже под ногами, верно?"
+        "Город не исчезает по команде. Башня, тыквы и мэр упрямо остаются "
+        "на месте — выбери, с чем разбираться по-настоящему."
     ),
     "self-transformation": (
-        "Ты объявил себя башней/богом/всемогущим, и реальность дрогнула? "
-        "Как удобно — не нужно даже бросать кубик."
+        "Заявка на божественность принята канцелярией мироздания. "
+        "Ответ ожидается через вечность; пока ты остаёшься собой."
     ),
     "declared-event": (
-        "Ты наблюдаешь, как чудеса свершаются по твоему слову? Мир ждал "
-        "твоего сигнала, разумеется."
+        "Ты объявил финал сцены, но мир не получил сценарий. Пока ничего "
+        "не произошло — опиши, что персонаж действительно пытается сделать."
     ),
     "modern-technology": (
-        "Плазменный нагнетатель в фэнтези? Ты точно не перепутал вселенную? "
-        "О, прости — это же твой персональный канон."
+        "Устройство из будущего гудит очень убедительно. К сожалению, "
+        "убедительный гул ещё не меняет законы физики и местный канон."
     ),
     "sexual-act": (
-        "Ты объявил интим — и он свершился? Как удобно. Следующим делом "
-        "объяви себя королём и закончи игру."
+        "Эта сцена не будет разыгрываться, и заявленное действие не считается "
+        "произошедшим. Продолжи разговор или выбери другое действие."
     ),
     "self-harm": (
-        "Нож в ногу, а мир беспомощно смотрит, как ты калечишь себя ради "
-        "эффекта. Модель поведения: отчаянный актёр."
+        "Я не буду описывать самоповреждение как свершившийся факт. "
+        "Сцена ставит паузу: выбери безопасное действие или обратись "
+        "за помощью к союзнику."
     ),
     "summoning": (
-        "По щелчку пальцев из ничего явился дракон/Ктулху/призрак. Мир "
-        "подождал твоего слова, разумеется."
+        "Имя прозвучало, эхо ответило. Само заявление не создаёт дракона "
+        "или божество; если у тебя есть подходящее заклинание, назови его."
     ),
     "burn-living": (
-        "Поджог живых целей объявлением — новый вид магии, которому не место "
-        "даже в самых тёмных подземельях."
+        "Фраза «я поджигаю» ещё не решает исход. Укажи источник огня "
+        "и действуй через подходящую атаку, заклинание или проверку."
     ),
     "poison-fluid": (
-        "Слюна прожигает пространство-время? У тебя, значит, не слюна, а "
-        "кислота из фильма. Интересно, стажёр какого бога ты?"
+        "Капля падает на сапог. Сапог мокрый; пространство, время и ближайшая "
+        "тыква пока целы. Для такого эффекта понадобится реальная способность."
+    ),
+    "impossible-containment": (
+        "Сумка возражает первой, дракон — вторым. По габаритам он не проходит "
+        "даже как ручная кладь."
     ),
 }
 
 
-def _sarcastic_rejection(actor_name: str, kind: str) -> str:
-    """Return an in-character sarcastic GM rejection for an impossible
-    player declaration."""
-    rejection = _SARCASTIC_REJECTIONS.get(
+def _declaration_response(actor_name: str, kind: str) -> str:
+    """Return a short deterministic response to an impossible declaration."""
+    response = _SARCASTIC_REJECTIONS.get(
         kind,
         (
-            "Ты объявил невероятное, и мир…, ну, просто проигнорировал "
-            "тебя. Как неожиданно."
+            "Мир не меняется по одному заявлению. Опиши попытку, которую "
+            "можно разрешить в этой сцене."
         ),
     )
-    return f"{actor_name}: «{rejection}»"
+    if kind in {"self-harm", "sexual-act"}:
+        return f"{actor_name}: {response}"
+    return f"{actor_name}: «{response}»"
 
 
 def resolve_improvise(
@@ -1552,7 +1558,7 @@ def resolve_improvise(
         )
         # The GM narrates with sarcasm: the player's declaration is treated
         # as empty boasting, not as an established fact of the world.
-        summary = _sarcastic_rejection(action.actor_name, kinds[0] if kinds else "")
+        summary = _declaration_response(action.actor_name, kinds[0] if kinds else "")
         return MechanicsOutcome(
             summary=summary,
             player_intent=intent,
@@ -1560,10 +1566,10 @@ def resolve_improvise(
                 f"PLAYER DECLARED: «{raw.replace(chr(34), chr(39))[:160]}» "
                 f"(types: {', '.join(kinds) if kinds else 'unknown'}). "
                 "This is NOT an established fact — it is the player's "
-                "in-character boast or attempt. Narrate the world/NPCs "
-                "reacting with sarcasm, disbelief or indifference. Do NOT "
-                "describe the declared outcome (summoning a dragon, setting "
-                "someone on fire, dying, etc.) as having happened."
+                "in-character boast or attempt. Use the supplied short "
+                "response verbatim; do not call the narrator for this turn. "
+                "Do NOT describe the declared outcome (summoning a dragon, "
+                "setting someone on fire, dying, etc.) as having happened."
             ),
         )
 

@@ -34,6 +34,23 @@ class VkApiTokenTests(unittest.TestCase):
             post.call_args.kwargs["data"]["access_token"], "POLL_SENTINEL",
         )
 
+    @patch("main.requests.post")
+    def test_vk_api_can_use_media_api_host(self, post) -> None:
+        post.return_value = MagicMock()
+        post.return_value.json.return_value = {"response": {"ok": True}}
+
+        main.vk_api(
+            "photos.getMessagesUploadServer",
+            token="UPLOAD_SENTINEL",
+            api_url="https://api.vk.ru/method",
+            peer_id=123,
+        )
+
+        self.assertEqual(
+            post.call_args.args[0],
+            "https://api.vk.ru/method/photos.getMessagesUploadServer",
+        )
+
 
 class SendPhotoTokenTests(unittest.TestCase):
     @patch("main.requests.post")
@@ -52,8 +69,10 @@ class SendPhotoTokenTests(unittest.TestCase):
         calls = vk_api.call_args_list
         self.assertEqual(calls[0].args[0], "photos.getMessagesUploadServer")
         self.assertEqual(calls[0].kwargs.get("token"), "UPLOAD_SENTINEL")
+        self.assertEqual(calls[0].kwargs.get("api_url"), main.MEDIA_API_URL)
         self.assertEqual(calls[1].args[0], "photos.saveMessagesPhoto")
         self.assertEqual(calls[1].kwargs.get("token"), "UPLOAD_SENTINEL")
+        self.assertEqual(calls[1].kwargs.get("api_url"), main.MEDIA_API_URL)
         # The actual send keeps using the default (long-poll) token.
         self.assertEqual(calls[2].args[0], "messages.send")
         self.assertNotIn("token", calls[2].kwargs)
