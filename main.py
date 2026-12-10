@@ -1349,20 +1349,78 @@ def _build_illustration_subject(session, peer_id, extra: str = "") -> str:
     return " ".join(p for p in parts if p).strip()[:400]
 
 
-def handle_illustration_command(peer_id, extra=""):
-    """Send a generated illustration of the current scene as a VK photo.
+def handle_illustration_command(peer_id, user_id=None, character_id=None, extra=""):
+    """Send an illustration of the current scene or a character portrait.
 
-    ``extra`` is an optional player-supplied subject that overrides framing
-    («/мастер иллюстрация дракон над воротами»). Without it the subject is
-    the location plus what is happening right now (active combat events or
-    the last narration), so the picture shows the scene, not just the place.
+    If ``character_id`` is given and the player has uploaded a portrait for
+    that character (see /персонаж фото), that photo is sent directly — no
+    generation is needed. Otherwise, when a character is known, the portrait
+    is generated from the character's race/gender (profil). Otherwise a scene
+    illustration is generated from the current location + what is happening.
     """
     try:
-        from app.illustrations import generate_illustration, render_local_png
+        from app.illustrations import (
+            generate_illustration,
+            render_local_png,
+            character_has_portrait,
+            character_portrait_path,
+            build_portrait_subject,
+        )
         from app.realm_service import get_service
 
         service = get_service()
         session = service._load_or_create_session(peer_id)
+
+        # --- Character portrait from profile --------------------------------
+        if character_id is not None and character_has_portrait(character_id):
+            path = character_portrait_path(character_id)
+            with open(path, "rb") as handle:
+                image = handle.read()
+            location = session.current_location
+            where = location.name if location is not None else "персонаж"
+            send_photo(
+                peer_id,
+                image,
+                f"🖼 {where} — портрет персонажа (из профиля)",
+            )
+            return
+
+        # --- Character portrait generated from race/gender ------------------
+        if character_id is not None and user_id is not None:
+            active = characters.get_active_character(user_id, peer_id=peer_id)
+            if active and int(active["id"]) == character_id:
+                raw_data = active.get("data")
+                char_data = (
+                    json.loads(raw_data)
+                    if isinstance(raw_data, str)
+                    else (raw_data or {})
+                )
+                subject = build_portrait_subject(char_data, extra)
+                kind = "portrait"
+                where = (
+                    session.current_location.name
+                    if session.current_location is not None
+                    else "персонаж"
+                )
+                result = generate_illustration(subject, kind=kind)
+                path = str(result.get("path") or "")
+                if path.endswith(".png"):
+                    with open(path, "rb") as handle:
+                        image = handle.read()
+                else:
+                    image = render_local_png(subject)
+                provider_note = (
+                    "сгенерировано" if result.get("provider") == "ai" else "локальная стилизация"
+                )
+                send_photo(
+                    peer_id,
+                    image,
+                    f"🎨 {where} — портрет {char_data.get('name', 'персонажа')} "
+                    f"({provider_note})",
+                )
+                return
+
+        # --- Scene illustration (default) -----------------------------------
         subject = _build_illustration_subject(session, peer_id, extra)
         if not subject:
             send_message(peer_id, "Сначала начни приключение: /мастер осмотрись.")
@@ -4080,7 +4138,11 @@ def main():
 
                 illustration_extra = _illustration_extra(player_message)
                 if illustration_extra is not None:
-                    handle_illustration_command(peer_id, illustration_extra)
+                    active = characters.get_active_character(user_id, peer_id=peer_id)
+                    character_id = int(active["id"]) if active else None
+                    handle_illustration_command(
+                        peer_id, user_id, character_id, illustration_extra
+                    )
                     continue
 
                 if player_message.casefold() in {"откат", "undo", "назад"}:

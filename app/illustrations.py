@@ -28,6 +28,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 ILLUSTRATIONS_DIR = ROOT / "data" / "illustrations"
+CHARACTER_PORTRAITS_DIR = ROOT / "data" / "character_portraits"
 
 _STYLES = {
     "fantasy": "rich fantasy book illustration, painterly, muted earthy palette",
@@ -244,6 +245,44 @@ def render_local_svg(subject: str, *, seed: str = "", width: int = 960, height: 
         f'font-family="Georgia,serif" font-size="{int(height * 0.055)}" fill="{css(light)}">{clean[:80]}</text>'
         "</svg>"
     )
+
+
+def character_portrait_path(character_id: int) -> Path | None:
+    """Возвращает путь к существующему портрету персонажа, если он загружен в профиль."""
+    path = CHARACTER_PORTRAITS_DIR / f"{character_id}.webp"
+    if path.is_file():
+        return path
+    return None
+
+
+def character_has_portrait(character_id: int) -> bool:
+    return character_portrait_path(character_id) is not None
+
+
+def build_portrait_subject(
+    character_data: dict[str, Any], extra: str = ""
+) -> str:
+    """Составляет описание персонажа для генерации портрета по расе и полу.
+
+    Использует поля ``race`` и ``gender`` из JSON-данных персонажа. Если пол
+    не указан, используется только раса — этого достаточно для 믿을ного
+    фэнтезийного портрета.
+    """
+    race = str(character_data.get("race", "")).strip()
+    gender = str(character_data.get("gender", "")).strip()
+    name = str(character_data.get("name", "персонаж")).strip()
+
+    parts: list[str] = []
+    if extra:
+        parts.append(extra.strip())
+    if gender:
+        parts.append(gender)
+    if race:
+        parts.append(f"{race} fantasy character")
+    else:
+        parts.append("fantasy character")
+    parts.append(f"named {name}, detailed character portrait, fantasy art style")
+    return ". ".join(p for p in parts if p).strip()
 
 
 def _generate_external(prompt: str) -> bytes | None:
