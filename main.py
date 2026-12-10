@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import time
 import concurrent.futures
 import random
@@ -1311,8 +1312,92 @@ def _illustration_extra(player_message: str) -> str | None:
     return None
 
 
+def _characters_on_scene(session) -> str:
+    """Собирает описание персонажей, которые сейчас на сцене (имя, раса, пол).
+
+    Используется для иллюстрации сцены, чтобы генератор картинок knew, кого
+    изображать. Брать данные из карточек персонажей (race, gender, name).
+    """
+    parts: list[str] = []
+    location = getattr(session, "current_location", None)
+    loc_name = getattr(location, "name", None) if location is not None else None
+
+    # Игровые персонажи (игроки)
+    chars = getattr(session, "characters", None) or {}
+    for char in chars.values():
+        name = getattr(char, "name", None)
+        if not name:
+            continue
+        data = getattr(char, "data", None) or {}
+        if not isinstance(data, dict):
+            data = {}
+        race = str(data.get("race", "")).strip()
+        gender = str(data.get("gender", "")).strip()
+        desc = name
+        if race:
+            desc += f" ({race}"
+            if gender:
+                desc += f", {gender}"
+            desc += ")"
+        parts.append(desc)
+
+    # NPC, которые находятся в текущей локации
+    npcs = getattr(session, "npcs", None) or {}
+    for npc in npcs.values():
+        name = getattr(npc, "name", None)
+        if not name:
+            continue
+        race_obj = getattr(npc, "race", None)
+        race = str(race_obj) if race_obj else ""
+        gender = str(getattr(npc, "gender", "")).strip()
+        npc_location = getattr(npc, "location_name", None)
+        if loc_name and npc_location and npc_location != loc_name:
+            continue
+        desc = name
+        if race:
+            desc += f" ({race}"
+            if gender:
+                desc += f", {gender}"
+            desc += ")"
+        parts.append(desc)
+
+    if not parts:
+        return ""
+    return "Персонажи на сцене: " + "; ".join(parts)
+
+
+_PUMPKIN_FESTIVAL_ASSETS: dict[str, str] = {
+    # локация → имя файла в data/adventures/pumpkin_festival/
+    "тыквенный холлоу": "town_map_shema.png",
+    "таверна": "tavern.jpg",
+    "склад мэра": "chest.jpg",
+    "подвал ратуши": "pole.png",
+    "дом бена": "painting_witch.jpg",
+    "ратуша": "town_map_shema.png",
+}
+
+
+def _find_pumpkin_festival_asset(location_name: str) -> str | None:
+    """Ищет готовый материал (карту/арт) из кампании «Фестиваль последней тыквы»
+    по имени локации. Возвращает путь к файлу или None."""
+    if not location_name:
+        return None
+    key = str(location_name).strip().casefold()
+    filename = _PUMPKIN_FESTIVAL_ASSETS.get(key)
+    if not filename:
+        return None
+    path = Path("data") / "adventures" / "pumpkin_festival" / filename
+    if path.is_file():
+        return str(path)
+    return None
+
+
 def _build_illustration_subject(session, peer_id, extra: str = "") -> str:
-    """Compose the prompt subject: current scene + what is happening now."""
+    """Compose the prompt subject: current scene + who is there + what is happening.
+
+    Персонажи берутся из их карточек (имя, раса, пол), чтобы генератор
+    картинок знал, кого изображать на сцене.
+    """
     parts: list[str] = []
     if extra:
         parts.append(extra.strip())
@@ -1323,6 +1408,10 @@ def _build_illustration_subject(session, peer_id, extra: str = "") -> str:
         items = list(getattr(location, "items_available", None) or [])
         if items:
             parts.append("На виду: " + ", ".join(items[:6]) + ".")
+
+    chars_desc = _characters_on_scene(session)
+    if chars_desc:
+        parts.append(chars_desc)
 
     happening = ""
     combat = getattr(session, "combat_state", None)
@@ -1349,83 +1438,41 @@ def _build_illustration_subject(session, peer_id, extra: str = "") -> str:
     return " ".join(p for p in parts if p).strip()[:400]
 
 
-def handle_illustration_command(peer_id, user_id=None, character_id=None, extra=""):
-    """Send an illustration of the current scene or a character portrait.
+def handle_illustration_command(peer_id, extra=""):
+    """Send an illustration of the current scene as a VK photo.
 
-    If ``character_id`` is given and the player has uploaded a portrait for
-    that character (see /персонаж фото), that photo is sent directly — no
-    generation is needed. Otherwise, when a character is known, the portrait
-    is generated from the character's race/gender (profil). Otherwise a scene
-    illustration is generated from the current location + what is happening.
+    Если для текущей локации есть готовый материал из кампании
+    «Фестиваль последней тыквы» (карта города, таверны и т.п.) — отправляет
+    его без генерации. Иначе рисует сцену из локации + персонажей + что
+    происходит.
     """
     try:
-        from app.illustrations import (
-            generate_illustration,
-            render_local_png,
-            character_has_portrait,
-            character_portrait_path,
-            build_portrait_subject,
-        )
+        from app.illustrations import generate_illustration, render_local_png
         from app.realm_service import get_service
 
         service = get_service()
         session = service._load_or_create_session(peer_id)
+        location = session.current_location
 
-        # --- Character portrait from profile --------------------------------
-        if character_id is not None and character_has_portrait(character_id):
-            path = character_portrait_path(character_id)
-            with open(path, "rb") as handle:
-                image = handle.read()
-            location = session.current_location
-            where = location.name if location is not None else "персонаж"
-            send_photo(
-                peer_id,
-                image,
-                f"🖼 {where} — портрет персонажа (из профиля)",
-            )
-            return
-
-        # --- Character portrait generated from race/gender ------------------
-        if character_id is not None and user_id is not None:
-            active = characters.get_active_character(user_id, peer_id=peer_id)
-            if active and int(active["id"]) == character_id:
-                raw_data = active.get("data")
-                char_data = (
-                    json.loads(raw_data)
-                    if isinstance(raw_data, str)
-                    else (raw_data or {})
-                )
-                subject = build_portrait_subject(char_data, extra)
-                kind = "portrait"
-                where = (
-                    session.current_location.name
-                    if session.current_location is not None
-                    else "персонаж"
-                )
-                result = generate_illustration(subject, kind=kind)
-                path = str(result.get("path") or "")
-                if path.endswith(".png"):
-                    with open(path, "rb") as handle:
-                        image = handle.read()
-                else:
-                    image = render_local_png(subject)
-                provider_note = (
-                    "сгенерировано" if result.get("provider") == "ai" else "локальная стилизация"
-                )
+        # --- Готовый материал из кампании «Фестиваль последней тыквы» -------
+        if location is not None:
+            asset_path = _find_pumpkin_festival_asset(location.name)
+            if asset_path:
+                with open(asset_path, "rb") as handle:
+                    image = handle.read()
                 send_photo(
                     peer_id,
                     image,
-                    f"🎨 {where} — портрет {char_data.get('name', 'персонажа')} "
-                    f"({provider_note})",
+                    f"🗺️ {location.name} — материал из кампании «Фестиваль "
+                    f"последней тыквы»",
                 )
                 return
 
-        # --- Scene illustration (default) -----------------------------------
+        # --- Генерация сцены (fallback) ------------------------------------
         subject = _build_illustration_subject(session, peer_id, extra)
         if not subject:
             send_message(peer_id, "Сначала начни приключение: /мастер осмотрись.")
             return
-        location = session.current_location
         result = generate_illustration(subject, kind="scene")
         path = str(result.get("path") or "")
         if path.endswith(".png"):
