@@ -54,10 +54,13 @@ _EXPLICIT_RE = re.compile(
     r"полов(?:ой|ые|ую|ая|ых)\s+(?:акт|связ\w+|орган\w+)|"
     r"траха\w*|трахн\w*|ебат\w*|ебут\w*|ебл(?:я|ю|и)\w*|ебя\w*|"
     r"пизд\w*|ху[йяе]\w*|"
+    # Sexual acts / obscenities not covered above (ru/uk)
+    r"сноша\w*|соитус|пидор\w*|педер\w*|пидр\w*|гомик|негр\w*|нацист\w*|"
     # English
     r"porn\w*|erotic\w*|orgasm\w*|masturbat\w*|penis\w*|vagina\w*|clitor\w*|"
     r"blowjob\w*|cunniling\w*|intercourse|sperm\w*|ejaculat\w*|nippl\w*|"
     r"pedophil\w*|rapist\w*|\brape\b|fuck\w*|\bcock\b|\bpussy\b|\btits\b|"
+    r"sodomy|bugger\w*|wank\w*|cumshot|creampie|gangbang|threesome|foursome|"
     r"\bboobs\b|"
     # French
     r"pornograph\w*|[ée]rotiqu\w*|orgasme\w*|p[ée]nis\w*|vagin\w*|"

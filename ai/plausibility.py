@@ -45,6 +45,34 @@ _DECLARED_EVENT_RE = re.compile(
     r"\b(?:убива\w+|уничтожа\w+|разруша\w+|сжига\w+|казн\w+)\b",
     re.IGNORECASE,
 )
+# Modern / anachronistic technology that has no place in a D&D fantasy
+# scene ("плазменный нагнетатель", "таблетки от шизофрении", "ось Земли",
+# "антибот ВК", "Макс трансляция").
+_MODERN_TECH_RE = re.compile(
+    r"\b(?:плазм\w+|лазер\w+|неон\w+|неоновый|фонарик|телефон\w*|смартфон|"
+    r"компьютер\w*|ноутбук|интернет|трамвай|поезд\w*|самолёт|самолет|"
+    r"вертолёт|вертолет|танк\w*|орудие\s+(?:массивное|тяжёлое|тяжелое)|"
+    r"баллистическ\w*|ракета\w*|ядерн\w*|атомн\w*|бензин\w*|дизель|"
+    r"аптечк\w*|таблетк\w*|антибиотик\w*|инъекц\w*|шприц|коктель\w*|"
+    r"молотов|гранатомёт|гранатомет|пулемёт|пулемет|автомат\w*|винтовка|"
+    r"пистолет\w*|ружьё|ружье|трансляц\w*|стрим\w*|блог|видео|фотоаппарат|"
+    r"камера\w*|радио\w*|телевизор|приёмник|приемник|модем|роутер|"
+    r"антибот|бот-мастер|гейм master|гейм-мастер|гейммастер|"
+    r"ось\s+(?:земли|землю)|смена\s+оси|метеорит)\b",
+    re.IGNORECASE,
+)
+# Explicit sexual acts / obscenities the narrator must not describe.
+_SEX_ACT_RE = re.compile(
+    r"\b(?:сноша\w*|соитус|траха\w*|трахн\w*|инцест|педофил\w*|изнасил\w*|"
+    r"сношения|интим\s+(?:связь|акт))\b",
+    re.IGNORECASE,
+)
+# Self-harm the narrator must not dramatise as a successful fact.
+_SELF_HARM_RE = re.compile(
+    r"\b(?:нож\s+(?:себе|в\s+ногу|в\s+руку|в\s+грудь)|резать\s+себя|"
+    r"вскрыть\s+вены|повеситься|отравиться|пулю\s+в\s+себя|выстрелить\s+в\s+себя)\b",
+    re.IGNORECASE,
+)
 
 
 def assess_declaration(text: str) -> str | None:
@@ -67,6 +95,12 @@ def assess_declaration(text: str) -> str | None:
         reasons.append("self-transformation")
     if _DECLARED_EVENT_RE.search(raw):
         reasons.append("declared-event")
+    if _MODERN_TECH_RE.search(raw):
+        reasons.append("modern-technology")
+    if _SEX_ACT_RE.search(raw):
+        reasons.append("sexual-act")
+    if _SELF_HARM_RE.search(raw):
+        reasons.append("self-harm")
     if not reasons:
         return None
 
@@ -77,8 +111,32 @@ def assess_declaration(text: str) -> str | None:
         + ", ".join(reasons)
         + ". This is an in-character claim or attempt, NOT an established "
         "fact. Do NOT narrate it as having happened: a character cannot "
-        "declare their own death, transform themselves, or erase the world "
-        "by stating it. If it can be attempted at all, treat it as an "
-        "attempt that may fail; otherwise treat it as a line the character "
-        "says and let the world respond plausibly."
+        "declare their own death, transform themselves, summon anachronistic "
+        "technology, commit sexual acts, or harm themselves by stating it. "
+        "If it can be attempted at all, treat it as an attempt that may fail; "
+        "otherwise treat it as a line the character says and let the world "
+        "respond plausibly."
     )
+
+
+def assess_declaration_kind(text: str) -> list[str]:
+    """Return the list of violation kinds for ``text`` (empty if clean)."""
+    raw = str(text or "").strip()
+    kinds: list[str] = []
+    if not raw:
+        return kinds
+    if _SELF_DEATH_RE.search(raw):
+        kinds.append("self-death")
+    if _WORLD_ANNIHILATION_RE.search(raw):
+        kinds.append("world-annihilation")
+    if _SELF_TRANSFORM_RE.search(raw):
+        kinds.append("self-transformation")
+    if _DECLARED_EVENT_RE.search(raw):
+        kinds.append("declared-event")
+    if _MODERN_TECH_RE.search(raw):
+        kinds.append("modern-technology")
+    if _SEX_ACT_RE.search(raw):
+        kinds.append("sexual-act")
+    if _SELF_HARM_RE.search(raw):
+        kinds.append("self-harm")
+    return kinds

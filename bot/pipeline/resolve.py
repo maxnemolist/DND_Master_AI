@@ -1488,13 +1488,56 @@ def resolve_improvise(
     caution = assess_declaration(f"{description} {action.raw_input or ''}")
     if caution is not None:
         logger.info(
-            "IMPROVISE impossible declaration flagged actor=%s", action.actor_name,
+            "IMPROVISE impossible declaration flagged actor=%s kinds=%s",
+            action.actor_name, caution,
         )
         return MechanicsOutcome(
-            summary=legacy_summary,
+            summary=(
+                f"{action.actor_name} объявляет нечто невероятное, но мир "
+                "не откликается — действие остаётся без последствий."
+            ),
             player_intent=intent,
             outcome_facts=caution,
         )
+
+    # PvP: lethal or sexual action against another living player character
+    # must go through the combat system, not a narration fact.
+    if action.target_name and session is not None:
+        chars = getattr(session, "characters", None)
+        if isinstance(chars, dict):
+            target_char = next(
+                (
+                    c
+                    for c in chars.values()
+                    if getattr(c, "name", None) == action.target_name
+                ),
+                None,
+            )
+            if target_char is not None and getattr(target_char, "is_alive", True):
+                pvp_text = f"{description} {action.raw_input or ''}"
+                if re.search(
+                    r"\b(?:убив\w+|убит\w*|зареза\w*|зареж\w*|уничтожи\w+|"
+                    r"сноша\w*|соитус|травмир\w+)\b",
+                    pvp_text,
+                    re.IGNORECASE,
+                ):
+                    logger.info(
+                        "IMPROVISE PvP lethal/sexual flagged actor=%s target=%s",
+                        action.actor_name, action.target_name,
+                    )
+                    return MechanicsOutcome(
+                        summary=(
+                            f"{action.actor_name} объявляет атаку на "
+                            f"«{action.target_name}», но такое не отыгрывается "
+                            "без боя — объявите `/бой начать ...`."
+                        ),
+                        player_intent=intent,
+                        outcome_facts=(
+                            f"PvP lethal/sexual action against player "
+                            f"{action.target_name} must go through combat; "
+                            "do not narrate death/injury as a fact."
+                        ),
+                    )
 
     skill = infer_skill_from_text(
         description, extra_texts=(action.raw_input,) if action.raw_input else (),
