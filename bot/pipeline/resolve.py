@@ -1434,6 +1434,63 @@ def resolve_search_action(
     )
 
 
+_SARCASTIC_REJECTIONS: dict[str, str] = {
+    "self-death": (
+        "О, конечно, ты просто объявил себя мёртвым — и мир всёмилостиво "
+        "подчинился твоему желанию. Труп на месте, сочувствуем."
+    ),
+    "world-annihilation": (
+        "Город разрушил твой один крик? Какое неожиданное развитие сюжета. "
+        "Развалины уже под ногами, верно?"
+    ),
+    "self-transformation": (
+        "Ты объявил себя башней/богом/всемогущим, и реальность дрогнула? "
+        "Как удобно — не нужно даже бросать кубик."
+    ),
+    "declared-event": (
+        "Ты наблюдаешь, как чудеса свершаются по твоему слову? Мир ждал "
+        "твоего сигнала, разумеется."
+    ),
+    "modern-technology": (
+        "Плазменный нагнетатель в фэнтези? Ты точно не перепутал вселенную? "
+        "О, прости — это же твой персональный канон."
+    ),
+    "sexual-act": (
+        "Ты объявил интим — и он свершился? Как удобно. Следующим делом "
+        "объяви себя королём и закончи игру."
+    ),
+    "self-harm": (
+        "Нож в ногу, а мир беспомощно смотрит, как ты калечишь себя ради "
+        "эффекта. Модель поведения: отчаянный актёр."
+    ),
+    "summoning": (
+        "По щелчку пальцев из ничего явился дракон/Ктулху/призрак. Мир "
+        "подождал твоего слова, разумеется."
+    ),
+    "burn-living": (
+        "Поджог живых целей объявлением — новый вид магии, которому не место "
+        "даже в самых тёмных подземельях."
+    ),
+    "poison-fluid": (
+        "Слюна прожигает пространство-время? У тебя, значит, не слюна, а "
+        "кислота из фильма. Интересно, стажёр какого бога ты?"
+    ),
+}
+
+
+def _sarcastic_rejection(actor_name: str, kind: str) -> str:
+    """Return an in-character sarcastic GM rejection for an impossible
+    player declaration."""
+    rejection = _SARCASTIC_REJECTIONS.get(
+        kind,
+        (
+            "Ты объявил невероятное, и мир…, ну, просто проигнорировал "
+            "тебя. Как неожиданно."
+        ),
+    )
+    return f"{actor_name}: «{rejection}»"
+
+
 def resolve_improvise(
     *,
     action: InterpretedAction,
@@ -1475,6 +1532,7 @@ def resolve_improvise(
 
     intent = build_player_intent(action)
     description = action.improvise_description or action.raw_input or ""
+    raw = f"{description} {action.raw_input or ''}".strip()
 
     legacy_summary = (
         f"{action.actor_name} импровизирует: {description}"
@@ -1483,21 +1541,30 @@ def resolve_improvise(
     # Impossible declarations ("я умираю", "превращаюсь в башню", "город
     # уничтожен") must not be accepted as established facts: flag them so
     # the narrator resolves them as an in-character claim/attempt.
-    from ai.plausibility import assess_declaration
+    from ai.plausibility import assess_declaration, assess_declaration_kind
 
-    caution = assess_declaration(f"{description} {action.raw_input or ''}")
+    caution = assess_declaration(raw)
+    kinds = assess_declaration_kind(f"{description} {action.raw_input or ''}")
     if caution is not None:
         logger.info(
             "IMPROVISE impossible declaration flagged actor=%s kinds=%s",
-            action.actor_name, caution,
+            action.actor_name, kinds,
         )
+        # The GM narrates with sarcasm: the player's declaration is treated
+        # as empty boasting, not as an established fact of the world.
+        summary = _sarcastic_rejection(action.actor_name, kinds[0] if kinds else "")
         return MechanicsOutcome(
-            summary=(
-                f"{action.actor_name} объявляет нечто невероятное, но мир "
-                "не откликается — действие остаётся без последствий."
-            ),
+            summary=summary,
             player_intent=intent,
-            outcome_facts=caution,
+            outcome_facts=(
+                f"PLAYER DECLARED: «{raw.replace(chr(34), chr(39))[:160]}» "
+                f"(types: {', '.join(kinds) if kinds else 'unknown'}). "
+                "This is NOT an established fact — it is the player's "
+                "in-character boast or attempt. Narrate the world/NPCs "
+                "reacting with sarcasm, disbelief or indifference. Do NOT "
+                "describe the declared outcome (summoning a dragon, setting "
+                "someone on fire, dying, etc.) as having happened."
+            ),
         )
 
     # PvP: lethal or sexual action against another living player character

@@ -70,6 +70,13 @@
 3. `bot/world_consequences.py::spawn_wanted_npcs` добавляет этих NPC в сессию и локацию с диспозицией HOSTILE.
 4. `app/realm_service.py` перед созданием ActionPipeline вызывает `check_wanted_threats` и, если есть угрозы, спавнит NPC и начинает бой через `app/vk_combat.start_combat` — игроки вынуждены сражаться со стражей/охотниками, а не продолжать мирное исследование.
 
+## Саркастичный мастер на невероятные заявления игроков (2026-12-10)
+
+Когда игрок заявляет нечто невероятное (призывает дракона/Ктулху/Люцифера, поджигает живых целей, говорит «я умираю», «город уничтожен», использует плазменный нагнетатель, слюной прожигает пространство и т.п.):
+- `ai/plausibility.py` детектит нарушение и возвращает тип (summoning, burn-living, poison-fluid, self-death, world-annihilation, modern-technology, sexual-act, self-harm, self-transformation, declared-event).
+- `bot/pipeline/resolve.py::resolve_improvise` возвращает **саркастичный отказ мастера** (каждый тип имеет свою реплику), а не принимает заявление как факт. В `outcome_facts` narrator получает инструкцию на русском: описать реакцию мира с сарказмом/недоверием, не описывать заявленное как произошедшее.
+
+
 ## Что исправлено в аудите 2026-12-06
 
 - `find_pdf_attachment` стал null-safe для `ext/title/doc`.
