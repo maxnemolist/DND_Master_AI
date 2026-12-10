@@ -21,6 +21,9 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from engine.character import AbilityScores, Race, Size
+from world.npc import NPC, NPCDisposition
+
 logger = logging.getLogger(__name__)
 
 MURDER_RELATIONSHIP_DELTA = -40
@@ -248,3 +251,114 @@ def register_murder(
         bool(report["alarm"]),
     )
     return report
+
+
+# ---------------------------------------------------------------------------
+# Wanted NPCs — guards / bounty hunters that show up when the alarm clock
+# fills up or the party's reputation collapses.
+# ---------------------------------------------------------------------------
+
+GUARD_TEMPLATES: tuple[tuple[str, int, int], ...] = (
+    # (name, hp, ac)
+    ("Стражник", 11, 16),
+    ("Стражник", 11, 16),
+    ("Капитан стражи", 22, 18),
+)
+BOUNTY_HUNTER_TEMPLATES: tuple[tuple[str, int, int], ...] = (
+    ("Охотник за головами", 18, 14),
+    ("Охотник за головами", 18, 14),
+    ("Глава охотников", 30, 16),
+)
+
+
+def _make_wanted_npc(name: str, location_name: str | None) -> NPC:
+    """Build a hostile guard/bounty-hunter NPC for a wanted encounter."""
+    return NPC(
+        name=name,
+        race=Race.HUMAN,
+        ability_scores=AbilityScores(STR=13, DEX=12, CON=12, INT=10, WIS=11, CHA=10),
+        hp=10, max_hp=10, ac=12, speed=30,
+        disposition=NPCDisposition.HOSTILE,
+        location_name=location_name,
+        goal="Задержать преступников.",
+    )
+
+
+def check_wanted_threats(
+    session: object,
+    campaign_id: str,
+    peer_id: int | None,
+    location: object | None,
+) -> list[dict]:
+    """Return a list of wanted threats that should confront the party.
+
+    Each entry: ``{"npcs": [names], "reason": str}``. Called at the start of
+    each player turn — if the alarm clock is full, guards arrive; if the
+    party's reputation is very low, bounty hunters may show up.
+    """
+    threats: list[dict] = []
+    if not campaign_id or location is None:
+        return threats
+
+    # --- Alarm clock full: town guards arrive ------------------------------
+    try:
+        from app import factions
+
+        factions.init_factions()
+        clocks = [
+            c for c in factions.list_clocks(campaign_id)
+            if c.get("name") == ALARM_CLOCK_NAME
+            and c.get("status") == "completed"
+        ]
+        if clocks:
+            threats.append({
+                "npcs": [name for name, _hp, _ac in GUARD_TEMPLATES],
+                "reason": (
+                    "Часы розыска заполнены — городская стража пришла "
+                    "задержать убийц."
+                ),
+            })
+    except Exception:
+        logger.debug("wanted threat check failed campaign=%s", campaign_id, exc_info=True)
+
+    # --- Very low reputation: bounty hunters -------------------------------
+    try:
+        from app import characters, relationships
+
+        active = characters.get_active_character(
+            int(peer_id or 0), peer_id=peer_id
+        ) if peer_id is not None else None
+        if active:
+            rep = relationships.get_reputation(
+                int(peer_id), int(active["id"]), peer_id=peer_id,
+            )
+            if rep["score"] <= -60:
+                threats.append({
+                    "npcs": [name for name, _hp, _ac in BOUNTY_HUNTER_TEMPLATES],
+                    "reason": (
+                        "Ваша репутация слишком низкая — на вас наемлены "
+                        "охотники за головами."
+                    ),
+                })
+    except Exception:
+        logger.debug("bounty hunter check failed campaign=%s", campaign_id, exc_info=True)
+
+    return threats
+
+
+def spawn_wanted_npcs(
+    session: object,
+    location: object,
+    npcs: dict[str, NPC],
+    npc_names: list[str],
+) -> None:
+    """Hydrate wanted NPCs into the session and location so they can fight."""
+    location_name = getattr(location, "name", None)
+    for name in npc_names:
+        npc = _make_wanted_npc(name, location_name)
+        npcs[name] = npc
+        if location is not None:
+            present = list(getattr(location, "npcs_present", None) or [])
+            if name not in present:
+                present.append(name)
+                location.npcs_present = present

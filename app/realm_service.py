@@ -40,6 +40,7 @@ from world.campaign import Campaign
 from world.location import Location
 
 from app import characters
+from bot.world_consequences import check_wanted_threats, spawn_wanted_npcs
 
 logger = logging.getLogger(__name__)
 
@@ -1927,6 +1928,32 @@ class RealmVKService:
             )
             if talk_hint:
                 return talk_hint
+
+            # Wanted consequences: if the alarm clock is full or reputation
+            # is very low, guards/bounty hunters show up and start combat.
+            wanted_threats = check_wanted_threats(
+                session, str(session.campaign.id), peer_id, session.current_location,
+            )
+            if wanted_threats:
+                all_names: list[str] = []
+                for threat in wanted_threats:
+                    all_names.extend(threat["npcs"])
+                spawn_wanted_npcs(
+                    session, session.current_location, session.npcs, all_names,
+                )
+                reasons = "; ".join(t["reason"] for t in wanted_threats)
+                try:
+                    from app.vk_combat import start_combat
+
+                    return start_combat(peer_id, all_names)
+                except Exception:
+                    logger.exception(
+                        "Wanted combat start failed peer=%s", peer_id,
+                    )
+                    return (
+                        "⚠️ " + reasons + "\n"
+                        "Но бой не начался — повторите попытку."
+                    )
 
             # Stage 6 undo: snapshot the persisted pre-turn state so
             # `/мастер откат` can rewind this exploration turn. Best

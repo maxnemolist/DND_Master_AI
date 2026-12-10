@@ -60,6 +60,16 @@
 4. Регрессии: `tests/test_illustration_command.py`, `tests/test_language_drift.py` и всё существующее. Полный прогон: **827 passed, 252 subtests passed**.
 - Регрессии: `tests/test_world_consequences.py` (классификация мирных, исключение XP, murder-проводка, репутация/часы, абсурдные декларации), `tests/test_world_mutation.py`, `tests/test_vk_dialogue_targeting.py`, `tests/test_language_drift.py`, `tests/test_illustration_command.py`. Полный прогон: **827 passed, 252 subtests passed**.
 
+## Стражники и охотники за головами (реакция на преступления, 2026-12-10)
+
+Если игроки убивают мирных жителей или рушат их дома:
+1. `bot/world_consequences.py::register_murder` уже прокачивает часы «Розыск: убийство» (`factions`) и портит репутацию (`app.relationships`).
+2. Новое: `bot/world_consequences.py::check_wanted_threats` проверяет в начале каждого хода:
+   * если часы розыска **заполнены** — в город приходит городская стража (2× Стражник + Капитан стражи);
+   * если репутация партии **≤ −60** — наPlayers нанимают охотников за головами (2× Охотник за головами + Глава охотников).
+3. `bot/world_consequences.py::spawn_wanted_npcs` добавляет этих NPC в сессию и локацию с диспозицией HOSTILE.
+4. `app/realm_service.py` перед созданием ActionPipeline вызывает `check_wanted_threats` и, если есть угрозы, спавнит NPC и начинает бой через `app/vk_combat.start_combat` — игроки вынуждены сражаться со стражей/охотниками, а не продолжать мирное исследование.
+
 ## Что исправлено в аудите 2026-12-06
 
 - `find_pdf_attachment` стал null-safe для `ext/title/doc`.
