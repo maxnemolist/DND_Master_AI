@@ -708,8 +708,6 @@ def apply_choice(
 
 def format_pending(vk_user_id: int, character_id: int, *, campaign_id: str = "") -> str:
     pending = pending_choices(vk_user_id, character_id, campaign_id=campaign_id or None)
-    if campaign_id:
-        pending = pending_choices(vk_user_id, character_id, campaign_id=campaign_id)
     if not pending:
         return "Ожидающих улучшений характеристик нет. Они появятся на 4, 8, 12, 16 и 19 уровнях (у бойца раньше, у плута — на 10-м тоже)."
     lines = ["⬆ Доступны улучшения характеристик:"]
@@ -724,7 +722,6 @@ def format_pending(vk_user_id: int, character_id: int, *, campaign_id: str = "")
 
 def format_grants(class_raw: Any, subclass_raw: Any, from_level: int, to_level: int) -> str:
     """Human lines for features automatically granted between levels."""
-    names = granted_features(class_raw, subclass_raw, from_level, to_level)
     from engine.character import CLASS_FEATURES, SUBCLASS_FEATURES, resolve_subclass_key
 
     member = _class_enum(class_raw)

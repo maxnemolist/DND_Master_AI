@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -306,7 +307,8 @@ class BattleCommandRoutingTests(unittest.TestCase):
         state = CombatState(combatants=[hero, goblin], current_turn_index=0)
         # A party member who is not yet in the fight keeps the button visible.
         waiting = [{"user_id": 200, "name": "Опоздавший"}]
-        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
+        with patch.object(main, "_campaign_bound_for_peer", return_value=True), \
+                patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
                 patch.object(main.party, "get_party", return_value=waiting):
             keyboard = main.make_navigation_keyboard(peer_id=123)
         buttons = [button for row in keyboard["buttons"] for button in row]
@@ -333,7 +335,8 @@ class BattleCommandRoutingTests(unittest.TestCase):
         # Enemy acts first: the initiative button must still be offered to PCs.
         state = CombatState(combatants=[goblin, hero], current_turn_index=0)
         waiting = [{"user_id": 200, "name": "Опоздавший"}]
-        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
+        with patch.object(main, "_campaign_bound_for_peer", return_value=True), \
+                patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
                 patch.object(main.party, "get_party", return_value=waiting):
             keyboard = main.make_navigation_keyboard(peer_id=123)
         labels = [
@@ -350,7 +353,8 @@ class BattleCommandRoutingTests(unittest.TestCase):
         state = CombatState(combatants=[goblin, hero], current_turn_index=1)
         # The only party member is already in the initiative order.
         party_now = [{"user_id": 100, "name": "Hero"}]
-        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
+        with patch.object(main, "_campaign_bound_for_peer", return_value=True), \
+                patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
                 patch.object(main.party, "get_party", return_value=party_now):
             keyboard = main.make_navigation_keyboard(peer_id=123)
         labels = [
@@ -365,7 +369,8 @@ class BattleCommandRoutingTests(unittest.TestCase):
         hero = _player("Same Name", 20)
         state = CombatState(combatants=[hero], current_turn_index=0)
         waiting = [{"user_id": 200, "name": "Same Name"}]
-        with patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
+        with patch.object(main, "_campaign_bound_for_peer", return_value=True), \
+                patch.object(vk_combat, "_combat_state", return_value=(None, None, state)), \
                 patch.object(main.party, "get_party", return_value=waiting):
             keyboard = main.make_navigation_keyboard(peer_id=123)
         labels = [
@@ -387,6 +392,11 @@ class BattleCommandRoutingTests(unittest.TestCase):
         self.assertNotIn("⚔️ Присоединиться к бою", labels)
 
 
+@unittest.skipUnless(
+    importlib.util.find_spec("discord") is not None,
+    "bot.combat_turn_manager is the legacy Discord frontend; discord.py is "
+    "not part of requirements.txt for the VK runtime.",
+)
 class NonConsumingStreakTests(unittest.TestCase):
     def _manager(self):
         from bot.combat_turn_manager import TurnManager

@@ -1506,7 +1506,8 @@ class PersistentVKCombatKeyboardTests(unittest.TestCase):
         hero, _ = make_combatant("Hero", CombatSide.PLAYER)
         goblin, _ = make_combatant("Goblin", CombatSide.ENEMY)
         state = CombatState(combatants=[hero, goblin], current_turn_index=0)
-        with patch("main.vk_combat._combat_state", return_value=(None, None, state)):
+        with patch("main._campaign_bound_for_peer", return_value=True), \
+                patch("main.vk_combat._combat_state", return_value=(None, None, state)):
             keyboard = main.make_navigation_keyboard(peer_id=123)
         buttons = [
             button for row in keyboard["buttons"] for button in row
@@ -1523,7 +1524,8 @@ class PersistentVKCombatKeyboardTests(unittest.TestCase):
             if p.get("action") == "combat_attack"
         )
         self.assertEqual(attack_payload["target"], "Goblin")
-        with patch("main.vk_combat._combat_state", return_value=(None, None, state)):
+        with patch("main._campaign_bound_for_peer", return_value=True), \
+                patch("main.vk_combat._combat_state", return_value=(None, None, state)):
             self.assertEqual(
                 main.menu_command_from_message(
                     {"payload": attack_payload}, 123
@@ -1540,7 +1542,8 @@ class PersistentVKCombatKeyboardTests(unittest.TestCase):
         goblin, _ = make_combatant("Goblin", CombatSide.ENEMY)
         hero.action_budget.action_used = True
         state = CombatState(combatants=[hero, goblin], current_turn_index=0)
-        with patch("main.vk_combat._combat_state", return_value=(None, None, state)):
+        with patch("main._campaign_bound_for_peer", return_value=True), \
+                patch("main.vk_combat._combat_state", return_value=(None, None, state)):
             keyboard = main.make_navigation_keyboard(peer_id=123)
         payloads = [
             json.loads(button["action"]["payload"])
@@ -1558,7 +1561,8 @@ class PersistentVKCombatKeyboardTests(unittest.TestCase):
         hero, _ = make_combatant("Hero", CombatSide.PLAYER)
         goblin, _ = make_combatant("Goblin", CombatSide.ENEMY)
         state = CombatState(combatants=[hero, goblin], current_turn_index=0)
-        with patch("main.vk_combat._combat_state", return_value=(None, None, state)):
+        with patch("main._campaign_bound_for_peer", return_value=True), \
+                patch("main.vk_combat._combat_state", return_value=(None, None, state)):
             keyboard = main.make_digital_roll_keyboard(
                 "attack",
                 {"attacker": "Hero", "target": "Goblin", "weapon": "Longsword"},

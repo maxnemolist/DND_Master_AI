@@ -218,8 +218,14 @@ class AIClient:
         # Project content policy: every model call carries the no-erotica
         # instruction as a system message (idempotent).
         messages = ensure_content_policy(messages)
+        # An explicit ``timeout=None`` disables every httpx timeout, so a
+        # stalled provider would hang the caller forever (the VK Long Poll
+        # loop is single-threaded — one frozen request freezes every chat).
+        # Fall back to the client's own DEFAULT_TIMEOUT instead.
         request_timeout = (
-            httpx.Timeout(timeout, connect=10.0) if timeout is not None else None
+            httpx.Timeout(timeout, connect=10.0)
+            if timeout is not None
+            else httpx.USE_CLIENT_DEFAULT
         )
         start = time.monotonic()
 

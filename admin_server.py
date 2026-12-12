@@ -3870,7 +3870,10 @@ def normalize_dice20_export(payload: object) -> dict[str, Any]:
         "notes": str(source.get("notes") or ""),
         "spell_slots": runtime.get("spellSlots") if isinstance(runtime.get("spellSlots"), list) else [],
         "used_slots": runtime.get("usedSlots") if isinstance(runtime.get("usedSlots"), list) else [],
-        "hit_dice_used": runtime.get("hitDiceUsedPerClass") if isinstance(runtime.get("hitDiceUsedPerClass"), dict) else {},
+        # NOTE: ``hit_dice_used`` is set above from the sanitized ``hit_dice_used``
+        # local. A second entry here used to repeat the raw runtime value and,
+        # being later in the same dict literal, silently won — so the
+        # normalization (str keys, non-negative ints) never applied.
         "death_saves": runtime.get("deathSaves") if isinstance(runtime.get("deathSaves"), dict) else {},
         "weapon_masteries": _dice20_names(source.get("weaponMasteries")),
         "has_shield": bool(source.get("hasShield")),

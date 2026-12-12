@@ -277,6 +277,9 @@ def get_balance(vk_user_id: int, character_id: int, peer_id: int | None = None) 
         if state is None or state.get("gold") is None:
             return None
         return int(state["gold"])
+    # Как и в get_balance_cp: таблицу кошельков создаёт тот, кто первым
+    # к ней обратился, иначе запрос падает с «no such table».
+    init_economy()
     with connect() as db:
         row = db.execute(
             "SELECT balance_gp FROM character_wallets WHERE character_id=? AND vk_user_id=?",
@@ -737,6 +740,16 @@ def _journal_purchase(peer_id, npc_name, item_name, price_gp, price_cp=None) -> 
         pass  # the journal must never break a completed purchase
 
 
+def _quest_note_for_item(peer_id: int | None, item_name: str) -> str:
+    """Продвинуть цели «получить» купленным предметом (лучшее усилие)."""
+    if peer_id is None:
+        return ""
+    from app.quest_progress import record_and_format
+
+    note = record_and_format(int(peer_id), "collect", str(item_name))
+    return "\n\n" + note if note else ""
+
+
 def purchase(
     vk_user_id: int, character_id: int, offer_id: int, peer_id: int | None = None
 ) -> tuple[bool, str]:
@@ -815,6 +828,7 @@ def purchase(
         return True, (
             f"Покупка подтверждена: {offer['item_name']} у {offer['npc_name']}. "
             f"Списано {format_money_cp(price_cp)}. Остаток: {format_money_cp(new_balance_cp)}."
+            + _quest_note_for_item(peer_id, offer["item_name"])
         )
 
     # Existing characters may still carry their balance in the legacy JSON.
@@ -869,6 +883,7 @@ def purchase(
     return True, (
         f"Покупка подтверждена: {offer['item_name']} у {offer['npc_name']}. "
         f"Списано {format_money_cp(price_cp)}. Остаток: {format_money_cp(new_balance_cp)}."
+        + _quest_note_for_item(peer_id, offer["item_name"])
     )
 
 

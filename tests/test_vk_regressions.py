@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
+import main
 from ai.interpreter import _recover_declared_russian_move
 from app.characters import get_saving_throw_bonus
 from app.realm_service import (
@@ -286,6 +287,10 @@ class DigitalDiceButtonTests(unittest.TestCase):
             patch("main.characters.get_active_character", return_value=active),
             patch("main.characters.get_saving_throw_bonus", return_value=2),
             patch("main.resolve_skill_check", return_value=(10, False)) as resolve,
+            # Without these the roll is journalled into the real campaign.db
+            # of whatever checkout the suite runs in.
+            patch("main.get_pending_check", return_value=None),
+            patch("main.save_history"),
             patch("main.send_message") as send,
         ):
             handle_roll_command(100, 200, "/бросок спасбросок силы 8 15")
@@ -799,7 +804,12 @@ class SkillCheckTests(unittest.TestCase):
     def test_skill_check_is_detected_even_without_selected_character(self):
         with patch("main.characters.get_active_character", return_value=None):
             result = detect_required_check(100, 200, "Я крадусь мимо стражника.")
-        self.assertEqual(result, ("скрытность", 18, None, "Попытка остаться незамеченным"))
+        # Пятый элемент — собеседник социальной проверки; у физической
+        # проверки он пустой.
+        self.assertEqual(
+            result[:4], ("скрытность", 18, None, "Попытка остаться незамеченным")
+        )
+        self.assertEqual(main.pending_check_npc(result), "")
 
     def test_dm_skill_roll_request_is_saved_as_pending_check(self):
         active = {"id": 42}
@@ -856,7 +866,7 @@ class SkillCheckTests(unittest.TestCase):
                 100, 200, "Я бросаю спасбросок Силы."
             )
         self.assertEqual(
-            result,
+            result[:4],
             (
                 "save:strength",
                 12,
@@ -864,6 +874,7 @@ class SkillCheckTests(unittest.TestCase):
                 "Спасбросок по прямому запросу игрока",
             ),
         )
+        self.assertEqual(main.pending_check_npc(result), "")
 
     def test_saving_throw_bonus_comes_from_character_sheet(self):
         character = {

@@ -285,6 +285,7 @@ def init_pending_portrait_uploads():
 
 def save_pending_portrait_upload(user_id, peer_id, character_id):
     import sqlite3
+    init_pending_portrait_uploads()
     with sqlite3.connect(characters.DB_PATH) as db:
         db.execute(
             """INSERT OR REPLACE INTO pending_portrait_uploads
@@ -296,6 +297,7 @@ def save_pending_portrait_upload(user_id, peer_id, character_id):
 
 def get_pending_portrait_upload(user_id, peer_id):
     import sqlite3
+    init_pending_portrait_uploads()
     with sqlite3.connect(characters.DB_PATH) as db:
         row = db.execute(
             """SELECT character_id,
@@ -317,6 +319,7 @@ def get_pending_portrait_upload(user_id, peer_id):
 
 def clear_pending_portrait_upload(user_id, peer_id):
     import sqlite3
+    init_pending_portrait_uploads()
     with sqlite3.connect(characters.DB_PATH) as db:
         db.execute(
             "DELETE FROM pending_portrait_uploads WHERE vk_user_id=? AND peer_id=?",
@@ -345,17 +348,26 @@ def init_pending_checks():
         columns = {row[1] for row in db.execute("PRAGMA table_info(pending_checks)").fetchall()}
         if "created_at" not in columns:
             db.execute("ALTER TABLE pending_checks ADD COLUMN created_at DATETIME")
+        if "npc_name" not in columns:
+            # Социальная проверка помнит собеседника: исход броска меняет
+            # отношение именно этого NPC.
+            db.execute("ALTER TABLE pending_checks ADD COLUMN npc_name TEXT")
 
 
-def save_pending_check(user_id, peer_id, skill_key, dc, character_id, reason=""):
+def save_pending_check(
+    user_id, peer_id, skill_key, dc, character_id, reason="", npc_name="",
+):
     import sqlite3
     init_pending_checks()
     with sqlite3.connect(characters.DB_PATH) as db:
         db.execute("""
             INSERT OR REPLACE INTO pending_checks
-            (vk_user_id, peer_id, skill_key, dc, character_id, reason, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-        """, (user_id, peer_id, skill_key, dc, character_id, reason))
+            (vk_user_id, peer_id, skill_key, dc, character_id, reason, npc_name, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        """, (
+            user_id, peer_id, skill_key, dc, character_id, reason,
+            str(npc_name or ""),
+        ))
 
 
 def _pending_check_expired(created_at) -> bool:
@@ -374,17 +386,23 @@ def _pending_check_expired(created_at) -> bool:
 
 
 def get_pending_check(user_id, peer_id):
+    """Ожидающая проверка: ``(skill_key, dc, character_id, reason, npc_name)``.
+
+    Пятый элемент (собеседник социальной проверки) добавлен позже, поэтому
+    все потребители распаковывают кортеж срезом ``pending[:4]`` и читают
+    NPC через :func:`pending_check_npc`.
+    """
     import sqlite3
     init_pending_checks()
     with sqlite3.connect(characters.DB_PATH) as db:
         try:
             row = db.execute("""
-                SELECT skill_key, dc, character_id, reason, created_at
+                SELECT skill_key, dc, character_id, reason, created_at, npc_name
                 FROM pending_checks WHERE vk_user_id = ? AND peer_id = ?
             """, (user_id, peer_id)).fetchone()
         except sqlite3.OperationalError:
             row = db.execute("""
-                SELECT skill_key, dc, character_id, reason, NULL
+                SELECT skill_key, dc, character_id, reason, NULL, NULL
                 FROM pending_checks WHERE vk_user_id = ? AND peer_id = ?
             """, (user_id, peer_id)).fetchone()
         if row is None:
@@ -395,7 +413,14 @@ def get_pending_check(user_id, peer_id):
                 (user_id, peer_id),
             )
             return None
-        return row[:4]
+        return tuple(row[:4]) + (str(row[5] or ""),)
+
+
+def pending_check_npc(pending) -> str:
+    """Собеседник социальной проверки, если он был сохранён."""
+    if not pending or len(pending) < 5:
+        return ""
+    return str(pending[4] or "")
 
 
 def clear_pending_check(user_id, peer_id):
@@ -498,6 +523,91 @@ def resolve_skill_check(die, bonus, dc):
     return total, total >= dc
 
 
+# Места и строения: их нельзя положить в сумку. Проверяется только
+# ГЛАВНОЕ слово названия, поэтому «ключ от склепа» и «карта города»
+# проходят, а «склеп Рэйвенкрофтов» и «таверна Медный Ковш» — нет.
+_UNPORTABLE_HEADS = (
+    r"склеп|крипт|усыпальниц|мавзолей|саркофаг|могил|кладбищ|курган|"
+    r"таверн|трактир|корчм|постоял|дом\b|домик|изб|хат|здани|строени|"
+    r"замок|замк|крепост|башн|форт|цитадел|храм|собор|церк|часовн|монастыр|"
+    r"город|деревн|селени|посёлок|поселок|хутор|улиц|площад|рынок|базар|"
+    r"лес\b|роща|бор\b|поле\b|луг\b|гора|гор\b|скал|утёс|утес|пещер|"
+    r"река|рек\b|ручей|озер|озёр|море|болот|мост\b|дорог|тракт|тропа|"
+    r"подвал|погреб|чердак|этаж|комнат|зал\b|корридор|коридор|лестниц|"
+    r"колодец|колодц|шахт|рудник|каменолом|стен|ворот|врат|калитк|"
+    r"сад\b|огород|двор\b|конюшн|амбар|сара[йя]|мельниц|кузниц|лавк|склад"
+)
+_UNPORTABLE_WORD_RE = re.compile(rf"^(?:{_UNPORTABLE_HEADS})", re.IGNORECASE)
+_PORTABLE_WORD_RE = re.compile(
+    # Вещи, в названии которых место — лишь уточнение: «карта города»,
+    # «макет башни», «ключ от склепа», «купчая на дом».
+    r"^(?:карт|план|схем|макет|модел|рисун|чертёж|чертеж|ключ|отмычк|грамот|"
+    r"купч|свидетельств|документ|письм|записк|жетон|амулет|талисман|оберег|"
+    r"печат|медальон|перстень|кольц|фигурк|статуэтк|вод|земл|пыл|прах|"
+    r"камень|кирпич|щепк|горст)",
+    re.IGNORECASE,
+)
+# Предлог перед словом-местом превращает его в уточнение принадлежности:
+# «вода ИЗ колодца», «ключ ОТ склепа» — это предметы.
+_QUALIFIER_PREPOSITIONS = frozenset({
+    "от", "из", "изо", "с", "со", "в", "во", "у", "до", "к", "ко", "для",
+    "над", "под", "при", "за", "про", "около", "возле",
+})
+
+
+def _unportable_item_refusal(item_name):
+    """Отказ, если игрок пытается положить в сумку место или строение.
+
+    Возвращает текст отказа или ``None``, если предмет нормальный.
+
+    Правило: отказ, когда в названии есть слово-место, перед которым нет
+    предлога принадлежности, и при этом нет слова-предмета. Так «склеп
+    Рэйвенкрофтов» и «старая башня» отклоняются, а «ключ от склепа»,
+    «карта города» и «вода из колодца» проходят.
+    """
+    words = re.findall(r"[a-zа-яё]+", str(item_name or "").casefold().replace("ё", "е"))
+    if not words:
+        return None
+    if any(_PORTABLE_WORD_RE.match(word) for word in words):
+        return None
+    place = None
+    for index, word in enumerate(words):
+        if len(word) < 3 or not _UNPORTABLE_WORD_RE.match(word):
+            continue
+        if index > 0 and words[index - 1] in _QUALIFIER_PREPOSITIONS:
+            continue  # «из колодца» — уточнение, а не сам предмет
+        place = word
+        break
+    if place is None:
+        return None
+    # Падеж слова-места не склоняем — пример даём на нейтральном названии,
+    # иначе выходило «ключ от склеп».
+    return (
+        f"🎒 «{item_name}» в сумку не влезет: это место, а не предмет. "
+        "В инвентарь идут вещи, которые персонаж может унести.\n"
+        "Если имелся в виду предмет оттуда — назови сам предмет, например: "
+        "/персонаж предмет добавить ключ от склепа.\n"
+        "А попасть внутрь можно через /мастер <действие>."
+    )
+
+
+_COMMAND_PREFIX_RE = re.compile(r"^\s*([/!])[\s ]+")
+
+
+def normalize_command_prefix(text):
+    """Убрать пробел между слэшем и командой: «/ мастер …» → «/мастер …».
+
+    Частая опечатка при наборе с телефона (VK подставляет пробел после
+    слэша). Раньше такое сообщение не совпадало ни с одной командой и
+    молча игнорировалось — игрок повторял его вручную, считая, что бот
+    его не слышит. Правка касается только сообщений, начинающихся со
+    слэша или восклицательного знака, то есть явных попыток дать команду.
+    """
+    raw = str(text or "")
+    normalized = _COMMAND_PREFIX_RE.sub(r"\1", raw)
+    return normalized.strip() if normalized != raw else raw
+
+
 def parse_bounded_int(value, minimum=0, maximum=2_147_483_647):
     """Parse user-supplied integers without accepting huge or out-of-range values."""
     raw = str(value).strip()
@@ -517,7 +627,13 @@ def parse_bounded_int(value, minimum=0, maximum=2_147_483_647):
 
 
 def detect_required_check(user_id, peer_id, player_message):
-    """Detect Russian skill or saving-throw actions before the AI narrator."""
+    """Detect Russian skill or saving-throw actions before the AI narrator.
+
+    Returns ``(skill_key, dc, character_id, reason, npc_name)``. The fifth
+    element is the social-check counterpart (empty for everything else);
+    callers unpack ``pending[:4]`` and read it separately so the older
+    four-element contract keeps working.
+    """
     active = characters.get_active_character(user_id, peer_id=peer_id)
     character_id = active["id"] if active else None
 
@@ -534,12 +650,44 @@ def detect_required_check(user_id, peer_id, player_message):
             tier_dc_for_text(str(player_message or "")),
             character_id,
             "Спасбросок по прямому запросу игрока",
+            "",
         )
 
     check = infer_skill_check(player_message)
     if check is None or check.skill_key not in SKILL_FIELDS:
         return None
-    return check.skill_key, check.dc, character_id, check.reason
+    dc, reason, npc_name = _apply_social_attitude(
+        user_id, peer_id, player_message, check,
+    )
+    return check.skill_key, dc, character_id, reason, npc_name
+
+
+def _apply_social_attitude(user_id, peer_id, player_message, check):
+    """Сдвинуть КС социальной проверки по отношению названного NPC.
+
+    За столом уговорить дружелюбного торговца проще, чем враждебного
+    стражника: это таблица отношения из DMG, а не одна сложность на все
+    случаи. Возвращает ``(dc, reason, npc_name)``; при любой ошибке —
+    исходные значения, проверка не срывается.
+    """
+    try:
+        from app import social
+
+        if not social.is_social_skill(check.skill_key):
+            return check.dc, check.reason, ""
+        npc_name = social.social_target(peer_id, player_message)
+        if not npc_name:
+            return check.dc, check.reason, ""
+        disposition = social.npc_disposition(peer_id, user_id, npc_name)
+        dc = social.attitude_dc(check.dc, disposition)
+        reason = (
+            f"{check.reason}. Собеседник: {npc_name} "
+            f"({social.describe_attitude(disposition)})"
+        )
+        return dc, reason, npc_name
+    except Exception as error:
+        print(f"Не удалось учесть отношение NPC в социальной проверке: {error}")
+        return check.dc, check.reason, ""
 
 
 def correct_skill_bonus_in_answer(answer, active_character, skill_key):
@@ -640,13 +788,43 @@ def _extract_second_action(reason: str) -> str | None:
     return None
 
 
+def _apply_social_check_outcome(user_id, peer_id, npc_name, skill_key, success):
+    """Изменить отношение NPC по исходу социальной проверки."""
+    if not npc_name:
+        return ""
+    try:
+        from app import social
+
+        if not social.is_social_skill(skill_key):
+            return ""
+        return social.apply_social_outcome(
+            peer_id=peer_id, user_id=user_id, npc_name=npc_name,
+            skill_key=skill_key, success=bool(success),
+        )
+    except Exception as error:
+        print(f"Не удалось применить исход социальной проверки: {error}")
+        return ""
+
+
 def handle_roll_command(user_id, peer_id, text):
     parts = text.strip().lower().split()
 
     # Physical combat dice are handled before the general skill-check parser.
     if len(parts) >= 3 and parts[1] in {"атака", "урон"}:
         try:
-            values = [int(value) for value in parts[2:]]
+            # Parse here rather than letting int() raise: its message
+            # ("invalid literal for int() ...") was sent to the chat. The
+            # bounds below stay wide so the attack/damage range checks keep
+            # producing their own, more specific hints.
+            values = [
+                parse_bounded_int(value, -2_147_483_647, 2_147_483_647)
+                for value in parts[2:]
+            ]
+            if any(value is None for value in values):
+                raise ValueError(
+                    "Результаты броска указываются числами. "
+                    "Примеры: /бросок атака 15 или /бросок урон 6."
+                )
             if parts[1] == "атака":
                 if len(values) not in {1, 2} or any(not 1 <= value <= 20 for value in values):
                     raise ValueError("Для атаки укажи один или два результата d20 от 1 до 20.")
@@ -702,7 +880,7 @@ def handle_roll_command(user_id, peer_id, text):
             send_message(peer_id, "Сейчас нет ожидающей проверки.")
             return
 
-        skill_key, dc, character_id, reason = pending
+        skill_key, dc, character_id, reason = pending[:4]
         if active["id"] != character_id:
             send_message(peer_id, "Активный персонаж изменился. Проверь выбор персонажа.")
             return
@@ -716,7 +894,7 @@ def handle_roll_command(user_id, peer_id, text):
 
     elif len(parts) == 3 and get_pending_check(user_id, peer_id):
         pending = get_pending_check(user_id, peer_id)
-        skill_key, dc, character_id, reason = pending
+        skill_key, dc, character_id, reason = pending[:4]
         if active["id"] != character_id:
             send_message(peer_id, "Активный персонаж изменился. Проверь выбор персонажа.")
             return
@@ -768,6 +946,7 @@ def handle_roll_command(user_id, peer_id, text):
 
     total, success = resolve_skill_check(die, bonus, dc)
     result = "УСПЕХ" if success else "ПРОВАЛ"
+    social_npc_name = pending_check_npc(pending) if pending else ""
 
     if pending:
         clear_pending_check(user_id, peer_id)
@@ -788,6 +967,14 @@ def handle_roll_command(user_id, peer_id, text):
         f"d20: {die} {bonus:+d} = {total}\n"
         f"КС: {dc} — {result}"
     )
+    # Социальная проверка меняет отношение собеседника: убеждение сближает,
+    # пойманный обман отталкивает, запугивание добивается своего, но портит
+    # отношения. Это механический результат, а не описание модели.
+    social_note = _apply_social_check_outcome(
+        user_id, peer_id, social_npc_name, skill_key, success
+    )
+    if social_note:
+        result_line += "\n" + social_note
     # Rolls must be visible in the campaign history (they used to be
     # VK-only messages, so the check outcome appeared without any
     # recorded roll). Save before asking the master for consequences.
@@ -800,7 +987,8 @@ def handle_roll_command(user_id, peer_id, text):
             f"Игрок бросил физический d20 для проверки {skill_name}. "
             f"Причина: {reason}. Результат: {die} {bonus:+d} = {total}. "
             f"КС {dc}. {result}. Опиши последствия в текущей сцене. "
-            "Если в исходном действии игрока была вторая часть после проверки "
+            + (f"{social_note} Учитывай это новое отношение NPC. " if social_note else "")
+            + "Если в исходном действии игрока была вторая часть после проверки "
             "(например, движение или действие), выполни её в сцене, а не теряй."
         )
         try:
@@ -836,9 +1024,26 @@ def handle_digital_roll_command(user_id, peer_id, kind, button_payload=None):
         pending = get_pending_check(user_id, peer_id)
         active = characters.get_active_character(user_id, peer_id=peer_id)
         if not pending or not active:
-            send_message(peer_id, "Нет ожидающей проверки для цифрового броска. Начни действие заново.")
+            # Кнопка остаётся на клавиатуре VK до следующего сообщения с
+            # клавиатурой, поэтому её нажимают и когда бросать нечего.
+            # «Начни действие заново» в этот момент сбивало с толку:
+            # никакого действия игрок не начинал (живая партия 11.12.2026).
+            if not active:
+                send_message(
+                    peer_id,
+                    "🎲 Кубик бросать пока не нужно. Сначала выбери персонажа: "
+                    "/персонаж, затем /персонаж выбрать ID.",
+                )
+            else:
+                send_message(
+                    peer_id,
+                    "🎲 Сейчас бросать нечего — проверки не назначено. "
+                    "Кнопка появляется, когда я прошу бросок.\n"
+                    "Опиши действие: /мастер осматриваю комнату — и если "
+                    "понадобится проверка, я назначу её сам.",
+                )
             return
-        skill_key, dc, character_id, reason = pending
+        skill_key, dc, character_id, reason = pending[:4]
         if int(active["id"]) != int(character_id):
             send_message(peer_id, "Активный персонаж изменился. Выбери нужного персонажа и повтори действие.")
             return
@@ -1006,6 +1211,14 @@ def _combat_keyboard_rows(peer_id):
     """Build contextual combat controls for the always-visible VK keyboard."""
     if peer_id is None:
         return []
+    # Rendering the keyboard must stay read-only. `_combat_state` goes
+    # through `_load_or_create_session`, which *creates and binds* a
+    # placeholder campaign when the peer has none — so any bot reply in a
+    # fresh conversation (greeting, /помощь, an error) used to silently bind
+    # that chat to an empty "VK campaign <peer_id>". Without a campaign
+    # there is no combat to show anyway.
+    if not _campaign_bound_for_peer(peer_id):
+        return []
     try:
         _, _, state = vk_combat._combat_state(peer_id)
         if not state.is_active:
@@ -1064,6 +1277,27 @@ def _combat_keyboard_rows(peer_id):
     if initiative_button is not None:
         controls.append(initiative_button)
     rows.append(controls)
+
+    # Умирающий союзник — самый срочный выбор за столом: вынесем его
+    # спасение прямо на клавиатуру текущего игрока.
+    if can_act and not current.action_budget.action_used:
+        for ally in state.combatants:
+            if (
+                ally.side == vk_combat.CombatSide.PLAYER
+                and ally.is_alive
+                and ally.character.hp <= 0
+                and ally.name != current.name
+                and getattr(ally, "death_saves", None) is not None
+                and ally.death_saves.successes < 3
+            ):
+                rows.append([
+                    _text_button(
+                        f"🩹 Спасти {ally.name[:18]}",
+                        {"action": "menu", "command": f"/бой стабилизировать {ally.name}"},
+                        "positive",
+                    )
+                ])
+                break
 
     if can_act and not current.action_budget.action_used:
         enemies = [
@@ -1291,8 +1525,10 @@ def _campaign_locations(peer_id):
 
     service = get_service()
     session = service._load_or_create_session(peer_id)
-    locations = list(getattr(session, "locations", {}) or {}.values()) \
-        if isinstance(getattr(session, "locations", None), dict) else []
+    cached = getattr(session, "locations", None)
+    # ``list(dict)`` yields the location *names*; the map renderer needs the
+    # Location objects themselves.
+    locations = list(cached.values()) if isinstance(cached, dict) else []
     if not locations:
         try:
             from db.repositories.location_repo import LocationRepository
@@ -1785,6 +2021,12 @@ def handle_quest_command(user_id, peer_id, text):
     if not campaign_id:
         send_message(peer_id, "Нет активной кампании. Сначала создай или выбери кампанию: /кампания.")
         return
+    from app.quest_progress import (
+        ensure_objectives_for_quest,
+        format_objectives,
+        objectives_complete,
+    )
+
     if sub in {"список", "list", ""}:
         quests = list_quests(campaign_id, status="active")
         if not quests:
@@ -1800,6 +2042,11 @@ def handle_quest_command(user_id, peer_id, text):
                 + (f" — от {quest['giver_name']}" if quest["giver_name"] else "")
                 + reward
             )
+            # Цели ведёт бот: игрок видит прогресс, как в записях мастера.
+            try:
+                lines.extend(format_objectives(ensure_objectives_for_quest(quest)))
+            except Exception as error:
+                print(f"Не удалось показать цели задания {quest['id']}: {error}")
         send_message(peer_id, "\n".join(lines))
         return
     if sub in {"выполнить", "готово", "complete"}:
@@ -1814,6 +2061,38 @@ def handle_quest_command(user_id, peer_id, text):
         if quest["status"] != "active":
             send_message(peer_id, f"Задание [{quest_id}] «{quest['title']}» уже не активно.")
             return
+        # Мастер не закрывает задание на слово игрока: если у задания есть
+        # измеримые цели, их выполнение проверяется по фактам игры.
+        try:
+            objectives = ensure_objectives_for_quest(quest)
+            complete = objectives_complete(quest_id)
+        except Exception as error:
+            print(f"Не удалось проверить цели задания {quest_id}: {error}")
+            objectives, complete = [], None
+        if complete is True:
+            # Цели закрыты по фактам игры — мастер их уже видел, второе
+            # подтверждение не нужно.
+            send_message(
+                peer_id,
+                f"🧭 Цели задания «{quest['title']}» закрыты:\n"
+                + "\n".join(format_objectives(objectives)),
+            )
+            _complete_quest_with_reward(user_id, peer_id, quest)
+            _set_quest_confirmation(user_id, peer_id, quest_id, False)
+            return
+        # Цели не закрыты — честно показываем, чего не хватает, но не
+        # запираем игрока: вывод целей эвристический, а в живой игре
+        # задание могло закрыться не так, как его сформулировал NPC.
+        # Поэтому дальше идёт обычное двухэтапное подтверждение.
+        if complete is False:
+            send_message(
+                peer_id,
+                f"По моим записям задание [{quest_id}] «{quest['title']}» "
+                "ещё не закрыто:\n"
+                + "\n".join(format_objectives(objectives))
+                + "\nЦели отмечаются сами по ходу игры. Если задание всё же "
+                "выполнено, подтверди вручную ниже.",
+            )
         # Квесты с наградой требуют двухэтапного подтверждения, чтобы награда
         # не начислялась за простое ввод команды без реального выполнения.
         if quest["reward_xp"] or quest["reward_gold"]:
@@ -1839,8 +2118,8 @@ def handle_quest_command(user_id, peer_id, text):
         set_quest_status(quest_id, "completed")
         try:
             add_journal_entry(peer_id, "квест", f"Квест выполнен: {quest['title']}")
-        except Exception:
-            pass
+        except Exception as error:
+            print(f"Не удалось записать выполнение квеста в журнал: {error}")
         if quest.get("giver_name"):
             try:
                 from app.relationships import adjust_relationship, init_relationships
@@ -1912,12 +2191,25 @@ def handle_quest_command(user_id, peer_id, text):
                 pass
         send_message(peer_id, f"Задание [{quest_id}] «{quest['title']}» — провалено.")
         return
-    send_message(peer_id, "Команды заданий: /квест — список, /квест выполнить ID, /квест подтвердить ID, /квест отменить ID, /квест провал ID.")
+    send_message(
+        peer_id,
+        "🧭 ЗАДАНИЯ\n"
+        "/квест — активные задания и прогресс по целям\n"
+        "/квест выполнить ID — отчитаться о выполнении\n"
+        "/квест подтвердить ID — подтвердить награду (для заданий без целей)\n"
+        "/квест отменить ID — отменить подтверждение\n"
+        "/квест провал ID — отметить задание проваленным\n"
+        "Цели (победить/получить/добраться/поговорить) бот отмечает сам — "
+        "по ходу игры, а не по команде.",
+    )
 
 
 def _complete_quest_with_reward(user_id, peer_id, quest):
     """Начислить награду за квест и записать в журнал. Вызывается только после подтверждения."""
-    from app.campaign_memory import set_quest_status
+    # ``add_journal_entry`` раньше здесь не импортировался: вызов ниже падал
+    # с NameError, который глушил `except Exception: pass`, и ни одно
+    # выполненное задание не попадало в журнал кампании.
+    from app.campaign_memory import add_journal_entry, set_quest_status
 
     set_quest_status(quest["id"], "completed")
     notes = []
@@ -1936,8 +2228,8 @@ def _complete_quest_with_reward(user_id, peer_id, quest):
         notes.append(f"Золото: {message}" if ok else f"Золото не начислено: {message}")
     try:
         add_journal_entry(peer_id, "квест", f"Квест выполнен: {quest['title']}")
-    except Exception:
-        pass
+    except Exception as error:
+        print(f"Не удалось записать выполнение квеста в журнал: {error}")
     if active and quest.get("giver_name"):
         try:
             from app.relationships import adjust_relationship, init_relationships
@@ -2042,8 +2334,10 @@ def handle_help_command(user_id, peer_id, text):
         "/зелье [сумма] — выпить обычное зелье лечения (2d4+2)",
         "/факт список — журнал подтверждённых фактов мира",
         "/факт журнал [торговля|лут|слух|квест] — типизированные записи (покупки, добыча, слухи, квесты)",
-        "/квест — активные задания; /квест выполнить ID / /квест провал ID — закрыть задание с наградой",
+        "/квест — активные задания и прогресс по целям (победить/получить/добраться/поговорить отмечаются сами)",
+        "/квест выполнить ID — отчитаться о задании; /квест провал ID — отметить провал",
         "/отношение [ИМЯ] — отношения персонажа с NPC; /репутация — общая репутация и влияние на цены",
+        "Убеждение, обман и запугивание в /мастер — это проверки: сложность зависит от отношения NPC, а исход его меняет",
         "",
         "КАМПАНИИ:",
         "/кампания — текущая кампания и список доступных",
@@ -2067,7 +2361,8 @@ def handle_help_command(user_id, peer_id, text):
         "/бой отход — отход без атак по возможности (действие)",
         "/бой идти ЗОНА — переместиться в соседнюю боевую зону (не тратит действие)",
         "/бой клетка X Y — переместиться по тактической сетке (5 фт/клетка, тратит перемещение)",
-        "/бой помощь ИМЯ — помочь союзнику: следующая атака по цели с преимуществом",
+        "/бой помощь — полный список боевых команд; /бой помощь ИМЯ — действие Помощь (атака союзника с преимуществом)",
+        "/бой стабилизировать ИМЯ — Медицина КС 10: остановить спасброски от смерти умирающего союзника",
         "/бой захват ИМЯ — попытка захвата; бросок отправить через /бросок атака N",
         "/бой толчок ИМЯ — попытка сбить с ног; бросок отправить через /бросок атака N",
         "/бой вырваться — попытаться выйти из захвата; бросок отправить через /бросок атака N",
@@ -2323,6 +2618,32 @@ def _start_new_campaign_from_prompt(peer_id, prompt: str) -> str:
     return answer
 
 
+_NEW_CAMPAIGN_DENIED = (
+    "Начать новую кампанию поверх текущей может только администратор или "
+    "создатель этой беседы VK: прежняя кампания перестанет быть активной "
+    "для всей партии. Текущая кампания — /кампания."
+)
+
+
+def _may_replace_campaign(peer_id, user_id) -> bool:
+    """Можно ли этому игроку заменить активную кампанию беседы.
+
+    Замена кампании выключает текущую для всей партии, поэтому права
+    те же, что у `/кампания выбрать`. Первое создание (к беседе ничего не
+    привязано) и личные сообщения остаются открытыми: там нечего ломать
+    и некого защищать.
+    """
+    try:
+        conversation_id = int(peer_id)
+    except (TypeError, ValueError):
+        return False
+    if conversation_id < _VK_GROUP_CHAT_PEER_MIN:
+        return True
+    if not _campaign_bound_for_peer(conversation_id):
+        return True
+    return is_vk_conversation_admin(conversation_id, user_id)
+
+
 def _request_new_campaign(peer_id, user_id, prompt: str) -> str:
     """Start a new campaign immediately, or arm a confirmation when one exists."""
     key = (int(peer_id), int(user_id))
@@ -2330,10 +2651,14 @@ def _request_new_campaign(peer_id, user_id, prompt: str) -> str:
     if pending is not None:
         if time.monotonic() - pending["created_at"] <= _CAMPAIGN_SWITCH_TTL:
             _pending_new_campaigns.pop(key, None)
+            if not _may_replace_campaign(peer_id, user_id):
+                return _NEW_CAMPAIGN_DENIED
             return _start_new_campaign_from_prompt(peer_id, prompt)
         _pending_new_campaigns.pop(key, None)
     if not _campaign_bound_for_peer(peer_id):
         return _start_new_campaign_from_prompt(peer_id, prompt)
+    if not _may_replace_campaign(peer_id, user_id):
+        return _NEW_CAMPAIGN_DENIED
     _pending_new_campaigns[key] = {"prompt": prompt, "created_at": time.monotonic()}
     return (
         "Создать новую кампанию в этой беседе? Прежняя кампания и её факты "
@@ -2381,6 +2706,9 @@ def handle_campaign_command(user_id, peer_id, text):
                 send_message(peer_id, "Время подтверждения истекло. Запроси новую кампанию заново через /мастер.")
                 return
             _pending_new_campaigns.pop(key, None)
+            if not _may_replace_campaign(conversation_id, user_id):
+                send_message(peer_id, _NEW_CAMPAIGN_DENIED)
+                return
             send_message(peer_id, _start_new_campaign_from_prompt(conversation_id, pending["prompt"]))
             return
         send_message(peer_id, "Формат: /кампания новая подтвердить или /кампания новая отмена.")
@@ -2555,32 +2883,92 @@ def handle_campaign_command(user_id, peer_id, text):
     )
 
 
+def _battle_help_text():
+    """Полный список боевых команд, сгруппированный как лист действий.
+
+    За столом игрок видит свои варианты целиком: действие, бонусное
+    действие, перемещение, реакция. Раньше справка показывала примерно
+    половину реализованных команд, и тактические опции (захват, толчок,
+    помощь, готовность, стабилизация) оставались ненайденными.
+    """
+    return (
+        "⚔️ БОЙ: ЧТО МОЖНО СДЕЛАТЬ\n"
+        "\n▸ Бой и порядок хода\n"
+        "/бой начать Гоблин, Орк — попросить бота начать бой\n"
+        "/бой статус — инициатива, ХП, КЗ и состояния\n"
+        "/бой присоединиться — вступить в идущий бой и бросить инициативу\n"
+        "/бой пропустить — закончить свой ход\n"
+        "/бой завершить — завершить бой досрочно\n"
+        "\n▸ Действие\n"
+        "/бой атака Гоблин — атака основным оружием\n"
+        "/бой атака Гоблин|Кинжал — выбрать оружие\n"
+        "/бой заклинания — список доступных заклинаний\n"
+        "/бой заклинание Огненный снаряд|Гоблин — применить заклинание\n"
+        "/бой заклинание Волшебная стрела|Гоблин|2 — уровень ячейки\n"
+        "/бой захват Гоблин — захват (Атлетика против цели)\n"
+        "/бой толчок Гоблин — сбить с ног или оттолкнуть\n"
+        "/бой помощь Гоблин — помочь союзнику: его атака с преимуществом\n"
+        "/бой стабилизировать Гном — Медицина КС 10 для умирающего союзника\n"
+        "/бой защита — Dodge: атаки по тебе с помехой\n"
+        "/бой отход — Disengage: уйти без провоцированных атак\n"
+        "/бой готовность [меня|атака|каст|зона] — подготовить действие\n"
+        "\n▸ Бонусное действие и реакции\n"
+        "/бой вторая-атака Гоблин — Nick: атака лёгким оружием\n"
+        "/бой ярость — варвар: Rage\n"
+        "/бой дыхание — боец: Второе дыхание\n"
+        "/бой рывок — боец: Action Surge\n"
+        "/бой вдохновение Гном — бард: Bardic Inspiration\n"
+        "/бой руки Гном|10 — паладин: Наложение рук\n"
+        "/бой священное-оружие — паладин: Sacred Weapon\n"
+        "/бой отсечение — бард: Cutting Words (реакция)\n"
+        "/бой щит — реакция Shield после промаха врага\n"
+        "/бой контрзаклинание — реакция Counterspell (ячейка 3+)\n"
+        "/бой пропуск-реакции — отказаться от реакции\n"
+        "/бой присутствие Гоблин — варвар: Устрашающее присутствие\n"
+        "/бой восстановление 2 — друид: Natural Recovery\n"
+        "/бой проворство — вор: Fast Hands\n"
+        "/бой тело — монах: Целостность тела\n"
+        "/бой эликсир [Гном] — артифисер: Экспериментальный эликсир\n"
+        "\n▸ Перемещение и положение\n"
+        "/бой идти ЗОНА — перейти в другую зону боя\n"
+        "/бой клетка 3 2 — встать в клетку сетки\n"
+        "/бой встать — подняться из положения лёжа\n"
+        "/бой вырваться — выбраться из захвата\n"
+        "\n▸ Кубики\n"
+        "/бросок атака 15 — физический d20 (или кнопка автоброска)\n"
+        "/бросок атака 15 7 — два d20 при преимуществе/помехе\n"
+        "/бросок урон 6 — сумма костей урона"
+    )
+
+
 def handle_battle_command(user_id, peer_id, text):
     parts = text.strip().split(maxsplit=2)
     sub = parts[1].strip().lower() if len(parts) > 1 else "помощь"
     argument = parts[2].strip() if len(parts) > 2 else ""
-    if sub in {"помощь", "help"}:
-        send_message(
-            peer_id,
-            "⚔️ БОЕВЫЕ КОМАНДЫ\n"
-            "/бой начать Гоблин, Орк — попросить бота начать бой\n"
-            "/бой статус — посмотреть инициативу и ХП\n"
-            "/бой атака Гоблин — атаковать основным оружием\n"
-            "/бой заклинания — список известных и поддерживаемых заклинаний\n"
-            "/бой заклинание Огненный снаряд|Гоблин — применить заклинание\n"
-            "/бой заклинание Волшебная стрела|Гоблин|2 — выбрать уровень ячейки\n"
-            "/бросок атака 15 — физический d20 или кнопка цифрового броска\n"
-            "/бросок урон 6 — физический результат или кнопка цифрового броска\n"
-            "/бой контрзаклинание — реакция Counterspell (ячейка 3+)\n"
-            "/бой ярость — варвар: Rage бонусным действием\n"
-            "/бой отсечение — бард: Cutting Words −кость к атаке врага\n"
-            "/бой священное-оружие — паладин: Sacred Weapon +ХАР к атакам\n"
-            "/бой дыхание — боец: Второе дыхание бонусным действием\n"
-            "/бой защита — защита до следующего хода\n"
-            "/бой пропустить — закончить свой ход\n"
-            "⚔️ Присоединиться к бою — вступить в активный бой и бросить инициативу\n"
-            "/бой завершить — попросить бота завершить бой досрочно"
-        )
+    # «/бой помощь» без аргумента — справка, с именем цели — боевое
+    # действие Помощь (Help). Раньше ветка справки перехватывала обе
+    # формы, и действие Help было недостижимо.
+    if sub in {"помощь", "help"} and not argument:
+        send_message(peer_id, _battle_help_text())
+        return
+    if sub in {"помощь", "help", "помочь"}:
+        try:
+            send_message(peer_id, vk_combat.help_action(peer_id, user_id, argument))
+        except Exception as error:
+            send_message(peer_id, str(error))
+        return
+    if sub in {"стабилизировать", "перевязать", "stabilize"}:
+        if not argument:
+            send_message(
+                peer_id,
+                "Формат: /бой стабилизировать ИМЯ_СОЮЗНИКА "
+                "(проверка Медицины, КС 10 — останавливает спасброски от смерти).",
+            )
+            return
+        try:
+            send_message(peer_id, vk_combat.stabilize_ally(peer_id, user_id, argument))
+        except Exception as error:
+            send_message(peer_id, str(error))
         return
     if sub == "начать":
         # The bot is the game master. Any player may ask it to open an encounter.
@@ -2629,8 +3017,19 @@ def handle_battle_command(user_id, peer_id, text):
         fields = [part.strip() for part in argument.split("|")]
         spell_name = fields[0]
         target_name = fields[1] if len(fields) > 1 and fields[1] else None
+        slot_level = None
+        if len(fields) > 2 and fields[2]:
+            # Разбираем уровень ячейки до try: иначе int() отправлял игроку
+            # свой английский текст («invalid literal for int()...»).
+            slot_level = parse_bounded_int(fields[2], 1, 9)
+            if slot_level is None:
+                send_message(
+                    peer_id,
+                    "Уровень ячейки — число от 1 до 9. "
+                    "Пример: /бой заклинание Волшебная стрела|Гоблин|2.",
+                )
+                return
         try:
-            slot_level = int(fields[2]) if len(fields) > 2 and fields[2] else None
             ritual = len(fields) > 3 and fields[3].strip().casefold() == "ритуал"
             answer = vk_combat.cast_combat_spell(
                 peer_id, user_id, spell_name, target_name, slot_level, ritual=ritual
@@ -2876,12 +3275,6 @@ def handle_battle_command(user_id, peer_id, text):
         except Exception as error:
             send_message(peer_id, str(error))
         return
-    if sub in {"помощь", "help"}:
-        try:
-            send_message(peer_id, vk_combat.help_action(peer_id, user_id, argument))
-        except Exception as error:
-            send_message(peer_id, str(error))
-        return
     if sub in {"захват"}:
         try:
             send_message(peer_id, vk_combat.grapple(peer_id, user_id, argument))
@@ -3059,7 +3452,7 @@ def ask_master(peer_id, user_id, player_message, skip_check_detection=False):
         active_for_check = characters.get_active_character(user_id, peer_id=peer_id)
         pending = detect_required_check(user_id, peer_id, player_message)
     if pending:
-        skill_key, dc, character_id, reason = pending
+        skill_key, dc, character_id, reason = pending[:4]
         skill_name, bonus = (
             _check_label_and_bonus(active_for_check, skill_key)
             if active_for_check is not None else (None, None)
@@ -3103,7 +3496,10 @@ def ask_master(peer_id, user_id, player_message, skip_check_detection=False):
                 f"(КС {existing_dc}). Бросьте d20 и отправьте: /бросок <число>.",
             )
             return
-        save_pending_check(user_id, peer_id, skill_key, dc, character_id, reason)
+        save_pending_check(
+            user_id, peer_id, skill_key, dc, character_id, reason,
+            npc_name=pending_check_npc(pending),
+        )
         keyboard = make_digital_roll_keyboard("skill", {
             "skill_key": skill_key,
             "dc": dc,
@@ -3885,9 +4281,20 @@ def handle_character_command(user_id, peer_id, text):
         if len(parts) < 4 or parts[2].lower() not in {"добавить", "убрать"}:
             send_message(peer_id, "Формат: /персонаж предмет добавить зелье лечения")
             return
+        item_name = " ".join(parts[3:])
+        removing = parts[2].lower() == "убрать"
+        # В сумку нельзя положить место или строение: живая партия
+        # 11.12.2026 добавила себе «склеп Рэйвенкрофтов». Убрать из
+        # инвентаря разрешаем что угодно — иначе уже добавленное не
+        # получится вычистить.
+        if not removing:
+            refusal = _unportable_item_refusal(item_name)
+            if refusal:
+                send_message(peer_id, refusal)
+                return
         ok, result = characters.change_inventory(
-            user_id, active["id"], " ".join(parts[3:]),
-            remove=parts[2].lower() == "убрать",
+            user_id, active["id"], item_name,
+            remove=removing,
             peer_id=peer_id,
         )
         send_message(peer_id, result)
@@ -4052,6 +4459,13 @@ def _record_answered_turn(peer_id, user_id, text, now=None):
     if not key[2]:
         return
     answered_at = _time.time() if now is None else float(now)
+    # Only the last few minutes matter; without this the dict grew for the
+    # whole uptime of the bot (one entry per distinct player action).
+    for stale in [
+        existing for existing, seen_at in _RECENT_ANSWERED_TURNS.items()
+        if answered_at - seen_at > _RECENT_TURN_WINDOW_SECONDS
+    ]:
+        _RECENT_ANSWERED_TURNS.pop(stale, None)
     _RECENT_ANSWERED_TURNS[key] = answered_at
     if now is None:
         try:
@@ -4327,6 +4741,11 @@ def main():
                 if not text:
                     continue
 
+                # «/ мастер выкапываю сундук» — обычная опечатка с телефона.
+                # Раньше такая команда молча проваливалась в игнор, и игрок
+                # думал, что бот его не слышит (живая партия 11.12.2026).
+                text = normalize_command_prefix(text)
+
                 lower = text.lower()
 
                 if lower in {"/помощь", "!помощь", "/help", "!help"}:
@@ -4549,7 +4968,7 @@ def main():
                     )
 
                     if pending:
-                        skill_key, dc, character_id, reason = pending
+                        skill_key, dc, character_id, reason = pending[:4]
                         skill_name, bonus = (
                             _check_label_and_bonus(active, skill_key)
                             if active is not None else (None, None)
@@ -4591,6 +5010,7 @@ def main():
                             user_id, peer_id, skill_key, dc,
                             character_id,
                             f"{reason} Исходное действие игрока: {player_message}",
+                            npc_name=pending_check_npc(pending),
                         )
                         check_prompt = (
                             f"🎲 Проверка: {skill_name} "
@@ -4680,15 +5100,29 @@ def main():
                             _tq2.record_failure(queued[0]["id"], str(error))
                         except Exception:
                             pass
+                        # Техническая формулировка («ошибка модели попытка 1»)
+                        # читалась как «ты сломал бота»: живая партия
+                        # 11.12.2026 на этом месте закончила игру. Текст
+                        # должен снимать вину с игрока и называть верный
+                        # следующий шаг — очередь разыгрывается сама перед
+                        # следующим действием, вручную команда не нужна.
                         send_message(
                             peer_id,
-                            "Мастер временно недоступен (ошибка модели "
-                            f"попытка {attempts}). Твой ход сохранён в очередь "
-                            f"и не потерян.\nКогда модель снова будет доступна, "
-                            "отправь /мастер очередь — ход будет разыгран.",
+                            "⏳ Мастер задумался слишком долго — это со мной, "
+                            "а не с твоим действием.\n"
+                            "Ход сохранён и не потерян: просто напиши следующее "
+                            "действие через /мастер, и я разыграю оба по порядку. "
+                            "Или подожди минуту и отправь /мастер очередь.\n"
+                            f"(попытка {attempts}; если повторится — модель не "
+                            "отвечает, проверьте, запущен ли Ollama)",
                         )
                     else:
-                        send_message(peer_id, "Мастер временно недоступен. Попробуйте позже.")
+                        send_message(
+                            peer_id,
+                            "⏳ Мастер не смог ответить на этот ход — дело во "
+                            "мне, а не в твоём действии. Повтори его через "
+                            "минуту: /мастер <действие>.",
+                        )
 
         except (requests.RequestException, RuntimeError) as error:
             print(f"Ошибка соединения с VK: {error}")

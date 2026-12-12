@@ -8,7 +8,16 @@ from unittest.mock import patch
 import main
 
 
+# The festival artwork lives under the Git-ignored ``data/`` directory, so it
+# is absent from a fresh clone.
+_FESTIVAL_TOWN_MAP = Path("data/adventures/pumpkin_festival/town_map_orig.jpeg")
+
+
 class CampaignMapCommandTests(unittest.TestCase):
+    @unittest.skipUnless(
+        _FESTIVAL_TOWN_MAP.is_file(),
+        f"{_FESTIVAL_TOWN_MAP} is local campaign data, not tracked in Git.",
+    )
     def test_pumpkin_festival_sends_existing_town_map_image(self):
         session = SimpleNamespace(
             campaign=SimpleNamespace(name="Фестиваль Последней Тыквы"),

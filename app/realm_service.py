@@ -7,6 +7,7 @@ are used behind it. Discord cogs are deliberately never loaded here.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ import sqlite3
 import threading
 from typing import Any
 
-from ai.client import OllamaClient
+from ai.client import OllamaClient, OllamaUnavailableError
 from ai.content_policy import strip_explicit_content
 from ai.interpreter import Interpreter
 from ai.narrator import Narrator
@@ -318,16 +319,30 @@ def _journal_npc_dialogue(peer_id, npc_name, reveals, dialogue) -> int:
             try:
                 campaign_id = current_campaign_id(peer_id, db_path)
                 if campaign_id:
-                    create_quest(
+                    quest_id = create_quest(
                         campaign_id,
                         title=text,
                         giver_name=npc_name,
                         objective=text,
                         db_path=db_path,
                     )
+                    _derive_quest_objectives(quest_id, db_path)
             except Exception:
                 logger.exception("Quest creation from NPC dialogue failed; journal entry kept")
     return written
+
+
+def _derive_quest_objectives(quest_id: int, db_path: str) -> None:
+    """Разобрать выданное задание на измеримые цели (лучшее усилие)."""
+    try:
+        from app.campaign_memory import get_quest
+        from app.quest_progress import ensure_objectives_for_quest
+
+        quest = get_quest(int(quest_id), db_path=db_path)
+        if quest is not None:
+            ensure_objectives_for_quest(quest, db_path=db_path)
+    except Exception:
+        logger.warning("Quest objective derivation failed quest=%s", quest_id, exc_info=True)
 
 
 def _meeting_npc_from_text(session, player_message: str):
@@ -925,9 +940,15 @@ def _movement_progress_note(session, result, player_message: str, location_names
             destination, destination_at = name, at
     if not destination or destination.casefold() == current.casefold():
         return ""
+    # Нарратор при незавершённом переходе часто описывает прибытие как
+    # состоявшееся («Ты сидишь в таверне…»), и прежняя нейтральная
+    # формулировка читалась как второе, противоречащее утверждение
+    # (живая партия 11.12.2026). Помечаем примечание как поправку: из
+    # двух утверждений игрок должен понять, какое верно.
     return (
-        f"\n\nСейчас вы находитесь в месте «{current}» — это промежуточная "
-        f"точка пути к месту «{destination}». Нужно ещё одно действие, чтобы идти дальше."
+        f"\n\n⚠️ Уточнение: до места «{destination}» ты ещё не дошёл. "
+        f"Партия в месте «{current}» — это промежуточная точка пути. "
+        "Повтори действие, чтобы идти дальше."
     )
 
 
@@ -1053,7 +1074,15 @@ def _handle_vk_scene_pickup(
         "VK pickup committed peer=%s user=%s item=%r",
         getattr(session.campaign, "id", "unknown"), user_id, item_name,
     )
-    return f"🎒 «{item_name}» добавлен в инвентарь персонажа «{active_character['name']}»."
+    answer = f"🎒 «{item_name}» добавлен в инвентарь персонажа «{active_character['name']}»."
+    if peer_id is not None:
+        # Полученный предмет закрывает цель «получить» без отдельной команды.
+        from app.quest_progress import record_and_format
+
+        note = record_and_format(peer_id, "collect", item_name)
+        if note:
+            answer += "\n\n" + note
+    return answer
 
 
 async def _run_pipeline_locked(pipeline: ActionPipeline, session: GameSession, player_message: str):
@@ -1069,6 +1098,26 @@ async def _run_pipeline_locked(pipeline: ActionPipeline, session: GameSession, p
 # These actions are routed to the original VK handler until the full 2024
 # combat/dice adapter exists. This prevents RealmAI's internal RNG from
 # replacing the players' physical dice in attacks and spell resolution.
+DEFAULT_TURN_TIMEOUT_SECONDS = 900.0
+"""Предел ожидания одного хода исследования.
+
+Выше реального худшего случая (интерпретатор и нарратор со своими
+повторами), поэтому срабатывает только на зависании, а не на медленной
+модели. Переопределяется через ``REALM_VK_TURN_TIMEOUT_SECONDS``.
+"""
+
+
+def _turn_timeout_seconds() -> float:
+    try:
+        value = float(
+            os.getenv("REALM_VK_TURN_TIMEOUT_SECONDS", "")
+            or DEFAULT_TURN_TIMEOUT_SECONDS
+        )
+    except (TypeError, ValueError):
+        return DEFAULT_TURN_TIMEOUT_SECONDS
+    return value if value > 0 else DEFAULT_TURN_TIMEOUT_SECONDS
+
+
 _COMBAT_RE = re.compile(
     # Match complete action words, not arbitrary substrings: "дракон" and
     # "здравствуйте" must remain ordinary exploration/dialogue messages.
@@ -1270,6 +1319,71 @@ class RealmVKService:
         """Return (and clear) the peer's latest location change, if any."""
         changes = getattr(self, "_location_changes", None) or {}
         return changes.pop(int(peer_id), None)
+
+    def _record_location_change(
+        self, peer_id: int, previous_name: str | None, session: Any
+    ) -> None:
+        """Remember that this peer arrived somewhere new (map auto-attach)."""
+        current = getattr(session, "current_location", None)
+        if current is None or not previous_name or current.name == previous_name:
+            return
+        changes = getattr(self, "_location_changes", None)
+        if changes is None:
+            changes = self._location_changes = {}
+        changes[int(peer_id)] = current.name
+
+    def _await_turn(self, future: "concurrent.futures.Future", peer_id: int):
+        """Дождаться хода с ограничением по времени.
+
+        Ожидание без таймаута навсегда вешало однопоточный цикл Long Poll:
+        один застрявший запрос замораживал игру во всех беседах. Два
+        соседних вызова в этом же модуле уже ограничены (180 с и 90 с) —
+        здесь ограничение забыли.
+
+        Порог намеренно высокий: ход делает несколько обращений к модели,
+        каждое со своими повторами, поэтому это признак «застряло», а не
+        обычной задержки. При срабатывании ход снимается, чтобы освободить
+        ``session.action_lock``, а кэш сессии сбрасывается — частично
+        применённые изменения в памяти не должны расходиться с базой.
+        """
+        try:
+            return future.result(timeout=_turn_timeout_seconds())
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            logger.error(
+                "VK turn exceeded %.0fs and was cancelled peer=%s",
+                _turn_timeout_seconds(), peer_id,
+            )
+            self.invalidate_peer_session(peer_id)
+            raise OllamaUnavailableError(
+                "Мастер слишком долго не отвечает — ход снят. "
+                "Проверь доступность модели и повтори действие."
+            ) from None
+
+    @staticmethod
+    def _quest_notes_for_turn(
+        peer_id: int,
+        previous_name: str | None,
+        session: Any,
+        result: Any = None,
+    ) -> str:
+        """Учёт целей заданий по фактам хода: куда пришли и с кем говорили.
+
+        Мастер за столом сам отмечает «вы добрались до замка» — здесь то
+        же делает код, без команд от игрока. Никогда не бросает: учёт не
+        должен ломать ход.
+        """
+        from app.quest_progress import record_and_format
+
+        notes: list[str] = []
+        current = getattr(session, "current_location", None)
+        if current is not None and current.name != previous_name:
+            notes.append(record_and_format(peer_id, "arrive", current.name))
+        npc_name = str(getattr(result, "npc_name", "") or "")
+        if npc_name:
+            notes.append(record_and_format(peer_id, "talk", npc_name))
+        joined = "\n".join(note for note in notes if note)
+        return f"\n\n{joined}" if joined else ""
 
     def create_manual_snapshot(self, peer_id: int, user_id: int, label: str = "") -> str:
         """`/мастер снимок`: checkpoint the current campaign state."""
@@ -1867,6 +1981,27 @@ class RealmVKService:
             if _orientation and session.current_location is not None:
                 return self._describe_current_scene(session.current_location)
 
+            # Stage 6 undo: snapshot the persisted pre-turn state so
+            # `/мастер откат` can rewind this exploration turn. Taken before
+            # the first path that can change the world — a deterministic
+            # move, a staged meeting or a scene pickup all persist state and
+            # return early, so a snapshot placed after them rewound the
+            # *previous* turn instead of this one. Best effort: a snapshot
+            # failure must never break the turn.
+            try:
+                from app.snapshots import create_snapshot, init_snapshots
+
+                init_snapshots()
+                create_snapshot(
+                    peer_id, user_id, self.db_factory,
+                    label=str(player_message)[:120],
+                )
+            except Exception:
+                logger.warning(
+                    "Turn snapshot failed peer=%s; turn continues without undo",
+                    peer_id, exc_info=True,
+                )
+
             # Explicit meetings («мы встретились с Эддой у стены и пошли
             # к причалу») are dialogue turns anchored at a place: move
             # first if a destination is implied, stage the NPC into the
@@ -1889,11 +2024,21 @@ class RealmVKService:
                 # Pure movement declarations resolve through the whole graph
                 # ("я иду к замку" from Травница routes via Воронец) without
                 # spending an interpreter call that may still come back empty.
+                location_before_move = (
+                    session.current_location.name
+                    if session.current_location is not None else None
+                )
                 move_answer = self._try_deterministic_move(
                     session, actor_name, player_message,
                 )
                 if move_answer is not None:
-                    return move_answer
+                    # Deterministic moves are the main movement path in VK;
+                    # without this the auto-attached map after a location
+                    # change only ever fired for pipeline-driven moves.
+                    self._record_location_change(peer_id, location_before_move, session)
+                    return move_answer + self._quest_notes_for_turn(
+                        peer_id, location_before_move, session,
+                    )
 
             pickup_answer = _handle_vk_scene_pickup(
                 session,
@@ -1957,23 +2102,6 @@ class RealmVKService:
                         "Но бой не начался — повторите попытку."
                     )
 
-            # Stage 6 undo: snapshot the persisted pre-turn state so
-            # `/мастер откат` can rewind this exploration turn. Best
-            # effort — a snapshot failure must never break the turn.
-            try:
-                from app.snapshots import create_snapshot, init_snapshots
-
-                init_snapshots()
-                create_snapshot(
-                    peer_id, user_id, self.db_factory,
-                    label=str(player_message)[:120],
-                )
-            except Exception:
-                logger.warning(
-                    "Turn snapshot failed peer=%s; turn continues without undo",
-                    peer_id, exc_info=True,
-                )
-
             pipeline = ActionPipeline(
                 interpreter=session.interpreter,
                 narrator=session.narrator,
@@ -1992,7 +2120,7 @@ class RealmVKService:
                 _run_pipeline_locked(pipeline, session, player_message),
                 self._async_loop,
             )
-            result = future.result()
+            result = self._await_turn(future, peer_id)
 
             if isinstance(result, ActionPipelineResult):
                 # State references may be replaced during movement/encounter
@@ -2014,15 +2142,10 @@ class RealmVKService:
                 ):
                     from bot.scene_hydration import hydrate_scene
                     hydrate_scene(session, db_factory=self.db_factory)
-                if (
-                    session.current_location is not None
-                    and previous_location_name
-                    and session.current_location.name != previous_location_name
-                ):
-                    changes = getattr(self, "_location_changes", None)
-                    if changes is None:
-                        changes = self._location_changes = {}
-                    changes[int(peer_id)] = session.current_location.name
+                self._record_location_change(peer_id, previous_location_name, session)
+                quest_notes = self._quest_notes_for_turn(
+                    peer_id, previous_location_name, session, result,
+                )
                 # Journal what the NPC actually revealed (rumors/quests)
                 # into the VK fact journal; without this, dialogue hooks
                 # exist only as chat text and /факт журнал stays empty.
@@ -2064,7 +2187,7 @@ class RealmVKService:
                 ))
                 if (result.is_question or action_type.lower() == "look") and asks_about_scene:
                     if session.current_location is not None:
-                        return self._describe_current_scene(session.current_location)
+                        return self._describe_current_scene(session.current_location) + quest_notes
                     return (
                         "Пока не удалось создать стартовую сцену: модель не вернула корректное описание. "
                         "Проверь, что локальный Ollama запущен и модель из OLLAMA_MODEL загружена, затем повтори вопрос."
@@ -2081,7 +2204,7 @@ class RealmVKService:
                         )
                     except Exception:
                         logger.debug("movement progress note failed", exc_info=True)
-                    answer = _break_repetition_loop(peer_id, answer, session)
+                    answer = _break_repetition_loop(peer_id, answer, session) + quest_notes
                 return answer
             if isinstance(result, UnknownEntityResult):
                 # Existing VK world facts can contain entities that are not

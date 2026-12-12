@@ -1592,9 +1592,25 @@ def _initiative_text(state: CombatState, peer_id: int) -> str:
                 expected = "бросок атаки: /бросок атака N"
             lines.append(f"Сейчас ход: {current.name}. Ожидается: {expected}.")
         elif current.side == CombatSide.PLAYER:
+            dying = [
+                item.name for item in state.combatants
+                if item.side == CombatSide.PLAYER
+                and item.is_alive
+                and item.character.hp <= 0
+                and getattr(item, "death_saves", None) is not None
+                and item.death_saves.successes < 3
+                and item.name != current.name
+            ]
+            urgent = (
+                f" СРОЧНО: {', '.join(dying)} умирает — "
+                f"/бой стабилизировать {dying[0]}."
+                if dying else ""
+            )
             lines.append(
                 f"Сейчас ход: {current.name} (игрок). Ожидается действие: "
-                "/бой атака ИМЯ, /бой заклинание ..., /бой защита, /бой отход, /бой помощь ИМЯ, /бой захват/толчок ИМЯ или /бой пропустить."
+                "/бой атака ИМЯ, /бой заклинание ..., /бой защита, /бой отход, "
+                "/бой помощь ИМЯ, /бой захват/толчок ИМЯ или /бой пропустить. "
+                "Все команды: /бой помощь." + urgent
             )
         else:
             lines.append(f"Сейчас ход противника: {current.name}.")
@@ -1618,10 +1634,16 @@ def _initiative_text(state: CombatState, peer_id: int) -> str:
             and combatant.character.hp <= 0
             and death_saves is not None
         ):
-            death_saves_text = (
-                f" • спасброски смерти: успехи {death_saves.successes}, "
-                f"промахи {death_saves.failures}"
-            )
+            if death_saves.successes >= 3:
+                death_saves_text = " • 🩹 стабилизирован (без сознания)"
+            else:
+                # Умирающему можно помочь: партия должна видеть и счёт
+                # спасбросков, и то, как именно вмешаться.
+                death_saves_text = (
+                    f" • ☠️ УМИРАЕТ, спасброски смерти: успехи "
+                    f"{death_saves.successes}, промахи {death_saves.failures} — "
+                    f"/бой стабилизировать {combatant.name}"
+                )
         grid_text = ""
         if getattr(combatant, "grid_x", None) is not None and getattr(combatant, "grid_y", None) is not None:
             grid_text = f" • клетка [{combatant.grid_x},{combatant.grid_y}]"
@@ -1856,8 +1878,6 @@ _SPELL_NAME_ALIASES = {
     "удержание личности": "Hold Person",
     "туманный шаг": "Misty Step",
     "духовное оружие": "Spiritual Weapon",
-    "огненный шар": "Fireball",
-    "молния": "Lightning Bolt",
     "контрзаклинание": "Counterspell",
     "возрождение": "Revivify",
 }
@@ -2419,6 +2439,8 @@ def process_attack_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
         return process_spell_attack_roll(peer_id, user_id, rolls)
     if pending and pending[0] == int(user_id) and pending[1] in {"grapple", "shove", "escape"}:
         return process_contested_roll(peer_id, user_id, rolls)
+    if pending and pending[0] == int(user_id) and pending[1] == "stabilize":
+        return process_stabilize_roll(peer_id, user_id, rolls)
     if not pending or pending[0] != int(user_id) or pending[1] != "attack":
         raise ValueError("Нет ожидающего броска атаки для этого игрока.")
     service, session, state = _combat_state(peer_id)
@@ -3074,6 +3096,109 @@ def help_action(peer_id: int, user_id: int, target_name: str) -> str:
         peer_id, service, session,
         f"🤝 {actor.name} помогает против {target.name}: следующая атака союзника по этой цели — с преимуществом.",
     )
+
+
+def _medicine_bonus(character) -> int:
+    return _skill_bonus(character, "WIS", "medicine", "медицина")
+
+
+STABILIZE_DC = 10
+"""Проверка Медицины для стабилизации умирающего (SRD 5e)."""
+
+
+def stabilize_ally(peer_id: int, user_id: int, target_name: str) -> str:
+    """Начать стабилизацию умирающего союзника (Медицина, КС 10).
+
+    За столом это один из самых частых и самых важных ходов: пока
+    союзник на 0 ХП кидает спасброски от смерти, кто-то тратит действие
+    и зажимает рану. Раньше в VK этого действия не было вовсе — партия
+    могла только смотреть, как товарищ умирает.
+    """
+    service, session, state = _combat_state(peer_id)
+    if _get_pending(peer_id):
+        raise ValueError("Сначала заверши ожидаемый бросок: отправь результат через /бросок атака N.")
+    actor = _require_current_player(peer_id, user_id, state)
+    _require_action_capable(actor)
+    if actor.action_budget.action_used:
+        raise ValueError("Действие уже потрачено в этом ходу.")
+    target = _find_combatant(state, target_name)
+    if target is None:
+        raise ValueError(
+            f"В бою нет участника «{target_name}». Посмотри список: /бой статус."
+        )
+    if target.name == actor.name:
+        raise ValueError("Стабилизировать можно только другого участника боя.")
+    if not target.is_alive:
+        raise ValueError(f"{target.name} уже мёртв — стабилизация не поможет.")
+    if target.character.hp > 0:
+        raise ValueError(f"{target.name} в сознании: стабилизация не нужна.")
+    if target.death_saves.successes >= 3:
+        raise ValueError(f"{target.name} уже стабилизирован.")
+    _set_pending(
+        peer_id, user_id, "stabilize",
+        {"attacker": actor.name, "target": target.name, "kind": "stabilize"},
+        campaign_id=str(session.campaign.id),
+        combat_id=str(state.combat_id),
+    )
+    bonus = _medicine_bonus(actor.character)
+    return (
+        f"🩹 {actor.name} зажимает рану {target.name}: проверка Медицины "
+        f"(бонус {bonus:+d}, КС {STABILIZE_DC}).\n"
+        "Брось один d20 и отправь результат: /бросок атака 12"
+    )
+
+
+def process_stabilize_roll(peer_id: int, user_id: int, rolls: list[int]) -> str:
+    """Разрешить проверку Медицины: успех останавливает спасброски от смерти."""
+    pending = _get_pending(peer_id)
+    if not pending or pending[0] != int(user_id) or pending[1] != "stabilize":
+        raise ValueError("Нет ожидающей проверки стабилизации для этого игрока.")
+    service, session, state = _combat_state(peer_id)
+    if not _pending_matches(peer_id, pending, session, state):
+        raise ValueError("Ожидающий бросок относится к другой кампании или бою. Начни действие заново.")
+    if len(rolls) != 1 or any(not isinstance(value, int) or value < 1 or value > 20 for value in rolls):
+        raise ValueError("Для стабилизации нужен один результат d20 от 1 до 20.")
+    payload = pending[2]
+    actor = _require_current_player(peer_id, user_id, state)
+    if actor.name != payload["attacker"]:
+        raise ValueError("Активный участник боя изменился. Начни действие заново.")
+    target = _find_combatant(state, str(payload["target"]))
+    _clear_pending(peer_id)
+    if target is None or not target.is_alive:
+        consume_action(actor)
+        return _finish_player_turn(
+            peer_id, service, session,
+            f"❌ {actor.name} не успевает помочь: {payload['target']} уже не спасти.",
+        )
+    bonus = _medicine_bonus(actor.character)
+    total = rolls[0] + bonus
+    consume_action(actor)
+    if total >= STABILIZE_DC:
+        # Три успеха спасбросков — это и есть «стабилизирован»: движок
+        # перестаёт кидать за него кубик, персонаж остаётся без сознания.
+        target.death_saves.successes = 3
+        target.death_saves.failures = 0
+        record_combat_event(
+            state,
+            f"{actor.name} стабилизирует {target.name} (Медицина {total} против КС {STABILIZE_DC}).",
+        )
+        message = (
+            f"🩹 {actor.name} стабилизирует {target.name}: "
+            f"{rolls[0]} {bonus:+d} = {total} против КС {STABILIZE_DC}. "
+            "Спасброски от смерти прекращаются, союзник без сознания на 0 ХП."
+        )
+    else:
+        record_combat_event(
+            state,
+            f"{actor.name} не смог стабилизировать {target.name} "
+            f"(Медицина {total} против КС {STABILIZE_DC}).",
+        )
+        message = (
+            f"❌ {actor.name} не справляется с раной {target.name}: "
+            f"{rolls[0]} {bonus:+d} = {total} против КС {STABILIZE_DC}. "
+            "Союзник продолжает кидать спасброски от смерти."
+        )
+    return _finish_player_turn(peer_id, service, session, message)
 
 
 def _prepare_contested_action(peer_id: int, user_id: int, target_name: str, kind: str) -> str:
@@ -4138,6 +4263,28 @@ def _journal_combat_loot(peer_id: int, summary) -> None:
         pass  # the journal must never break combat finalisation
 
 
+def _quest_progress_for_defeats(peer_id: int, enemy_names: list[str]) -> str:
+    """Закрыть цели «победить» по именам павших противников."""
+    if not enemy_names:
+        return ""
+    try:
+        from app.campaign_memory import current_campaign_id
+        from app.quest_progress import format_progress_notes, record_progress
+
+        campaign_id = current_campaign_id(int(peer_id), db_path=str(DB_PATH))
+        if not campaign_id:
+            return ""
+        updates: list[dict] = []
+        for name in enemy_names:
+            updates.extend(
+                record_progress(campaign_id, "defeat", str(name), db_path=str(DB_PATH))
+            )
+        return format_progress_notes(updates)
+    except Exception:  # noqa: BLE001 — учёт заданий не должен ломать финал боя
+        logger.warning("Quest progress after combat failed peer=%s", peer_id, exc_info=True)
+        return ""
+
+
 def _finalize_if_needed(service, session, peer_id: int) -> str:
     state = session.combat_state
     if state is None:
@@ -4161,6 +4308,11 @@ def _finalize_if_needed(service, session, peer_id: int) -> str:
         f"Побеждённые противники: {', '.join(real_enemies) or 'нет'}.",
         f"Опыт каждому выжившему: {summary.xp_earned}.",
     ]
+    # Учёт заданий ведёт бот, а не игрок: павшие противники закрывают
+    # цели вида «победить» без отдельной команды.
+    quest_note = _quest_progress_for_defeats(peer_id, real_enemies)
+    if quest_note:
+        lines.append(quest_note)
     if innocents:
         lines.append(
             "☠️ Убийство мирных: " + ", ".join(innocents) + " — свидетели "

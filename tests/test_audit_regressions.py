@@ -540,7 +540,11 @@ class NewCampaignConfirmationTests(unittest.TestCase):
         self.main._pending_new_campaigns.clear()
 
     def test_bound_peer_requires_confirmation_then_repeat_confirms(self):
+        # Замена уже привязанной кампании доступна администратору беседы
+        # (как и /кампания выбрать): она выключает кампанию для всей партии.
         with patch.object(self.main, "_campaign_bound_for_peer", return_value=True), patch.object(
+            self.main, "is_vk_conversation_admin", return_value=True
+        ), patch.object(
             self.main, "_start_new_campaign_from_prompt", return_value="Новая сцена"
         ) as start:
             first = self.main._request_new_campaign(2000000001, 100, "начинаем новую кампанию")

@@ -122,8 +122,11 @@ The panel stores non-secret model settings in ignored \`data/ai_provider.json\`.
 - `/мастер очередь` — replay turns queued during a model outage (older queued turns also replay automatically before a new `/мастер` action)
 - `/бой начать NPC1, NPC2` — ask the bot to start an encounter
 - **Присоединиться к бою** — a contextual keyboard button for other party members; pressing it rolls initiative and adds only that character to the active encounter
-- `/бой статус` — show initiative, HP and AC
+- `/бой помощь` — the full list of combat commands, grouped by action / bonus action / movement / reaction
+- `/бой статус` — show initiative, HP and AC; a dying ally is flagged with the command that saves them
 - `/бой атака ИМЯ_NPC` — request an attack with the equipped main-hand weapon
+- `/бой помощь ИМЯ_NPC` — the Help action: an ally's next attack on that target has advantage
+- `/бой стабилизировать ИМЯ_СОЮЗНИКА` — spend your action on a Medicine (DC 10) check to stop a dying ally's death saves; a contextual **🩹 Спасти** keyboard button appears while an ally is dying
 - `/бросок атака 15` — submit the physical d20 result (two values when advantage/disadvantage applies)
 - `/бросок урон 6` — submit the physical weapon-damage dice total
 - `/бой защита` / `/бой пропустить` — defend or end the current turn
@@ -135,7 +138,61 @@ The panel stores non-secret model settings in ignored \`data/ai_provider.json\`.
 - `/персонаж восстановить` / `/персонаж восстановить ID` — list archived characters or restore one (campaign state is preserved; select the hero again afterwards)
 - `/факт список` — show canon facts
 - `/факт журнал [торговля|лут|слух|квест]` — show the typed campaign journal (completed purchases are recorded automatically)
+- `/квест` — active quests with per-objective progress; `/квест выполнить ID` — report a quest in; `/квест провал ID` — mark it failed
 - `/бросок 13` — submit a physical d20 result for an outstanding check
+
+A stray space after the slash is repaired before routing: `/ мастер выкапываю сундук`
+is handled as `/мастер выкапываю сундук` instead of being silently dropped (it is a
+common phone typo). Only messages that already begin with `/` or `!` are touched.
+
+Physical effort asks for an Athletics check: digging («выкапываю сундук», «раскапываю
+могилу») always, and forcing a heavy object («ломаю сундук топором», «отжимаю люк»,
+«сдвигаю плиту») when the object is named. Negated actions and light actions
+(«ломаю печать на письме») still request no roll, and lockpicking stays Sleight of Hand.
+
+## Quest objectives tracked by the bot
+
+A quest handed out by an NPC is parsed deterministically into measurable
+objectives, so the table does not have to self-report progress:
+
+- `победить` — an enemy named in the quest falls in combat;
+- `получить` — the item is picked up in a scene or bought from a merchant;
+- `добраться` — the party reaches the named location;
+- `поговорить` — the named NPC speaks to the party.
+
+Russian wording is parsed by code, never by a model: «Убей 5 волков в лесу»
+becomes one `победить` objective with a count of 5, and «Убить трёх гоблинов
+и принести их знамя» becomes two. Counts accept digits and words («трёх»).
+Matching tolerates Russian inflection (`волков` ↔ `Серый волк`,
+`старого замка` ↔ `Старый замок`) but rejects merely similar words
+(`волков` ≠ `Волшебник`).
+
+`/квест` shows each objective with `⬜`/`✅` and a counter. When every
+objective is closed, `/квест выполнить ID` pays the reward immediately —
+the bot already saw the work done. When objectives are still open, the bot
+shows its records and asks for an explicit confirmation instead of paying
+out silently; the heuristic never permanently blocks a reward. A quest whose
+wording carries no measurable objective («Помоги жителям деревни») keeps the
+original two-step confirmation flow unchanged.
+
+## Social checks against NPC attitude
+
+Persuasion, Deception, Intimidation and Performance declared through
+`/мастер` are resolved as checks whose DC depends on the NPC's attitude to
+the acting character (DMG attitude scale), and whose outcome moves that
+attitude:
+
+- hostile +5, unfriendly +3, neutral 0, friendly −3, allied −5, snapped back
+  onto the canonical 5/8/10/12/15/18 scale;
+- a successful Persuasion warms the relationship, a caught lie costs more
+  than a successful one gains, and Intimidation gets compliance while
+  damaging the relationship either way;
+- the relationship score already drives merchant prices and reputation, so a
+  social win has mechanical consequences beyond the scene.
+
+The NPC is identified by name among those present in the scene. If the line
+names nobody present, or names two NPCs at once, the attitude modifier is not
+applied and the check keeps its inferred difficulty.
 
 ## Bot as the game master
 
@@ -156,7 +213,7 @@ Important limits: the catalogue is broader than the automated rules. Imported ab
 ## Character, wallet and trade commands
 
 - `/персонаж состояние` — view current HP, wallet balance and purchased items
-- `/персонаж предмет добавить НАЗВАНИЕ` / `убрать НАЗВАНИЕ` — manage your inventory list
+- `/персонаж предмет добавить НАЗВАНИЕ` / `убрать НАЗВАНИЕ` — manage your inventory list. A place or building is refused ("склеп Рэйвенкрофтов", "старая башня"): the decision looks at the name's head word, so "ключ от склепа", "карта города" and "вода из колодца" are still accepted. `убрать` accepts anything, so an already-stored entry can be cleaned up
 - `/кошелёк` — view the wallet and overall reputation
 - `/торговля список` — list merchant offers; prices are dynamic (reputation with that NPC ±25%, +5% scarcity per previous purchase of the same item, capped)
 - `/торговля купить ID` — buy an offered item, debit gold and add it to the purchased-items list (completed trades warm relations with the merchant)

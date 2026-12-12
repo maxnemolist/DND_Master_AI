@@ -1417,22 +1417,6 @@ def parse_character(pdf_data):
         if feature_section:
             features = feature_section.group(1).strip()[:2500]
 
-    details = {
-        "skills": skills,
-        "saving_throws": saving_throws,
-        "attacks": attacks,
-        "initiative": initiative,
-        "speed": speed,
-        "proficiency_bonus": proficiency_bonus,
-        "passive_perception": passive_perception,
-        "hit_dice": hit_dice,
-        "languages": languages,
-        "equipment": equipment,
-        "features": features,
-        "racial_traits": racial_traits,
-        "feats": feats,
-    }
-
     parser_warnings = []
     if not armor_class:
         parser_warnings.append("Класс защиты не распознан.")
