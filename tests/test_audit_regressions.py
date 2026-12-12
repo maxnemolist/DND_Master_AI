@@ -567,7 +567,13 @@ class NewCampaignConfirmationTests(unittest.TestCase):
             "prompt": "начинаем новую кампанию",
             "created_at": time.monotonic(),
         }
-        with patch.object(self.main, "send_message") as send, patch.object(
+        # Keep the test hermetic: the real campaign.db may already bind this
+        # peer, which would make the confirmation require admin rights. The
+        # sibling tests above patch the same seam; do it here too instead of
+        # reading whatever the working database happens to contain.
+        with patch.object(
+            self.main, "_campaign_bound_for_peer", return_value=False
+        ), patch.object(self.main, "send_message") as send, patch.object(
             self.main, "_start_new_campaign_from_prompt", return_value="Новая сцена"
         ) as start:
             self.main.handle_campaign_command(100, 2000000001, "/кампания новая подтвердить")
