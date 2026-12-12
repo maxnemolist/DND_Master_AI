@@ -1,25 +1,20 @@
-"""Illustration generation for characters, NPCs and adventure covers.
+"""Illustration rendering for characters, NPCs and adventure covers.
 
-Two backends, chosen honestly:
-
-* ``ai`` — an OpenAI-compatible ``/images/generations`` endpoint, used only
-  when ``REALM_IMAGE_API_KEY`` (and optionally ``REALM_IMAGE_BASE_URL`` /
-  ``REALM_IMAGE_MODEL``) is configured in the environment.
-* ``local`` — a deterministic offline render (Pillow raster for portraits,
-  SVG for scenes) seeded by the subject text. This is a stylized
-  placeholder illustration, always labelled ``local`` in the result — it
-  never pretends to be a neural generation.
+A single backend: a deterministic offline render (Pillow raster for
+portraits, SVG for scenes) seeded by the subject text. It is a stylized
+placeholder, always labelled ``local`` in the result, and never pretends
+to be a neural generation. AI image backends (an OpenAI-compatible
+``/images/generations`` endpoint, VEGA/Seedream and ComfyUI) were removed
+on request.
 
 ``generate_illustration`` returns metadata plus the file path; the panel
-serves files from ``ILLUSTRATIONS_DIR`` and can also adopt a generated
-raster as a character portrait through the existing portrait pipeline.
+serves files from ``ILLUSTRATIONS_DIR`` and can adopt the raster as a
+character portrait through the existing portrait pipeline.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
-import os
 import random
 import re
 import urllib.parse
@@ -29,6 +24,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 ILLUSTRATIONS_DIR = ROOT / "data" / "illustrations"
 CHARACTER_PORTRAITS_DIR = ROOT / "data" / "character_portraits"
+
 
 _STYLES = {
     "fantasy": "rich fantasy book illustration, painterly, muted earthy palette",
@@ -52,77 +48,12 @@ def build_illustration_prompt(
     )
 
 
-def _image_provider() -> str:
-    """Which illustration backend is active.
-
-    ``REALM_IMAGE_PROVIDER`` wins when set (``vega`` / ``openai`` / ``local``).
-    Otherwise an OpenAI-compatible key (``REALM_IMAGE_API_KEY``) opts into
-    ``openai``; a VEGA key (``VEGA_API_KEY``) opts into ``vega``; nothing
-    configured stays ``local``.
-    """
-    explicit = os.getenv("REALM_IMAGE_PROVIDER", "").strip().casefold()
-    if explicit in {"vega", "openai", "comfyui", "local"}:
-        return explicit
-    if os.getenv("REALM_IMAGE_API_KEY", "").strip():
-        return "openai"
-    if os.getenv("VEGA_API_KEY", "").strip():
-        return "vega"
-    return "local"
-
-
-def _vega_image_config() -> dict[str, str]:
-    """VEGA/Seedream image settings, with ``REALM_IMAGE_*`` overrides."""
-    return {
-        "api_key": (
-            os.getenv("REALM_IMAGE_API_KEY", "").strip()
-            or os.getenv("VEGA_API_KEY", "").strip()
-        ),
-        "base_url": (
-            os.getenv("REALM_IMAGE_BASE_URL", "").strip().rstrip("/")
-            or os.getenv("VEGA_BASE_URL", "").strip().rstrip("/")
-            or "https://api.vega.chat/api/v1"
-        ),
-        "model": (
-            os.getenv("REALM_IMAGE_MODEL", "").strip()
-            or os.getenv("SEEDREAM_MODEL", "").strip()
-            or "bytedance-seed/seedream-4.5"
-        ),
-    }
-
-
 def illustration_available() -> dict[str, Any]:
-    """Describe the active illustration backend."""
-    provider = _image_provider()
-    if provider == "comfyui":
-        config = _comfy_config()
-        return {
-            "external_configured": True,
-            "provider": "comfyui",
-            "base_url": config["base_url"],
-            "model": config["model"],
-        }
-    if provider == "vega":
-        config = _vega_image_config()
-        configured = bool(config["api_key"])
-        return {
-            "external_configured": configured,
-            "provider": "vega",
-            "base_url": config["base_url"] if configured else "",
-            "model": config["model"] if configured else "",
-        }
-    if provider == "openai":
-        api_key = os.getenv("REALM_IMAGE_API_KEY", "").strip()
-        model = os.getenv("REALM_IMAGE_MODEL", "").strip() or "dall-e-3"
-        base_url = (
-            os.getenv("REALM_IMAGE_BASE_URL", "").strip().rstrip("/")
-            or "https://api.openai.com/v1"
-        )
-        return {
-            "external_configured": bool(api_key),
-            "provider": "openai",
-            "base_url": base_url if api_key else "",
-            "model": model if api_key else "",
-        }
+    """Describe the illustration backend.
+
+    Only the deterministic local renderer remains; AI image backends
+    (OpenAI-compatible, VEGA, ComfyUI) were removed on request.
+    """
     return {
         "external_configured": False,
         "provider": "local",
@@ -285,221 +216,6 @@ def build_portrait_subject(
     return ". ".join(p for p in parts if p).strip()
 
 
-def _generate_external(prompt: str) -> bytes | None:
-    """OpenAI-compatible image generation; None when unavailable/fails."""
-    config = illustration_available()
-    if not config["external_configured"]:
-        return None
-    import httpx
-
-    try:
-        response = httpx.post(
-            f"{config['base_url']}/images/generations",
-            headers={
-                "Authorization": f"Bearer {os.getenv('REALM_IMAGE_API_KEY', '').strip()}",
-                "Content-Type": "application/json",
-            },
-            json={"model": config["model"], "prompt": prompt, "n": 1, "size": "1024x1024"},
-            timeout=120.0,
-            trust_env=False,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        items = payload.get("data") or []
-        if not items:
-            return None
-        first = items[0]
-        encoded = first.get("b64_json")
-        if encoded:
-            return _ensure_png(base64.b64decode(encoded))
-        url = str(first.get("url") or "")
-        if url.startswith(("https://", "http://")):
-            downloaded = httpx.get(url, timeout=60.0, trust_env=False)
-            downloaded.raise_for_status()
-            return _ensure_png(downloaded.content)
-    except Exception:
-        return None
-    return None
-
-
-def _ensure_png(raw: bytes) -> bytes:
-    """Re-encode arbitrary image bytes as PNG.
-
-    VEGA/Seedream returns JPEG even when asked for PNG, and the VK photo
-    upload path labels the payload ``image/png`` — so normalise here.
-    """
-    if raw[:8] == b"\x89PNG\r\n\x1a\n":
-        return raw
-    try:
-        from PIL import Image
-
-        with Image.open(io.BytesIO(raw)) as image:
-            buffer = io.BytesIO()
-            image.convert("RGB").save(buffer, format="PNG")
-            return buffer.getvalue()
-    except Exception:
-        return raw
-
-
-def _generate_vega(prompt: str) -> bytes | None:
-    """VEGA/Seedream text-to-image; None when unavailable or on failure.
-
-    VEGA exposes an OpenAI-style payload on ``/images`` (not
-    ``/images/generations``) and returns ``data[0].b64_json``. Seedream 4.5
-    rejects small canvases, so the default resolution is ``2K``.
-    """
-    config = _vega_image_config()
-    if not config["api_key"]:
-        return None
-    import httpx
-
-    resolution = os.getenv("REALM_IMAGE_RESOLUTION", "").strip() or "2K"
-    try:
-        response = httpx.post(
-            f"{config['base_url']}/images",
-            headers={
-                "Authorization": f"Bearer {config['api_key']}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": config["model"],
-                "prompt": prompt,
-                "resolution": resolution,
-                "output_format": "png",
-                "n": 1,
-            },
-            timeout=240.0,
-            trust_env=False,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        items = payload.get("data") or []
-        if not items:
-            return None
-        first = items[0]
-        encoded = first.get("b64_json")
-        if encoded:
-            return _ensure_png(base64.b64decode(encoded))
-        url = str(first.get("url") or "")
-        if url.startswith(("https://", "http://")):
-            downloaded = httpx.get(url, timeout=60.0, trust_env=False)
-            downloaded.raise_for_status()
-            return _ensure_png(downloaded.content)
-    except Exception:
-        return None
-    return None
-
-
-_COMFY_NEGATIVE = (
-    "blurry, deformed hands, extra fingers, missing fingers, bad anatomy, "
-    "low quality, oversaturated, watermark, text, logo"
-)
-
-_COMFY_DEFAULT_MODEL = "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors"
-
-
-def _comfy_config() -> dict[str, str]:
-    """Local ComfyUI settings (free, offline)."""
-    return {
-        "base_url": (
-            os.getenv("COMFY_BASE_URL", "").strip().rstrip("/")
-            or os.getenv("REALM_IMAGE_BASE_URL", "").strip().rstrip("/")
-            or "http://127.0.0.1:8188"
-        ),
-        "model": (
-            os.getenv("COMFY_MODEL", "").strip()
-            or os.getenv("REALM_IMAGE_MODEL", "").strip()
-            or _COMFY_DEFAULT_MODEL
-        ),
-    }
-
-
-def _generate_comfyui(prompt: str, *, kind: str = "scene") -> bytes | None:
-    """Local ComfyUI SDXL text-to-image; None when unavailable or on failure.
-
-    Submits a minimal txt2img workflow to ``/prompt``, polls ``/history``
-    and downloads the result from ``/view``. Free and offline — the local
-    counterpart of the VEGA/OpenAI backends.
-    """
-    import random
-    import time
-    import uuid
-
-    import httpx
-
-    config = _comfy_config()
-    base = config["base_url"]
-    if str(kind).casefold() == "portrait":
-        width, height = 832, 1216
-    else:
-        width, height = 1216, 832
-    workflow = {
-        "1": {"class_type": "CheckpointLoaderSimple",
-              "inputs": {"ckpt_name": config["model"]}},
-        "2": {"class_type": "CLIPTextEncode",
-              "inputs": {"text": prompt, "clip": ["1", 1]}},
-        "3": {"class_type": "CLIPTextEncode",
-              "inputs": {"text": _COMFY_NEGATIVE, "clip": ["1", 1]}},
-        "4": {"class_type": "EmptyLatentImage",
-              "inputs": {"width": width, "height": height, "batch_size": 1}},
-        "5": {"class_type": "KSampler",
-              "inputs": {
-                  "seed": random.randrange(0, 2**63 - 1),
-                  "steps": 28, "cfg": 7.0, "sampler_name": "dpmpp_2m",
-                  "scheduler": "karras", "denoise": 1.0,
-                  "model": ["1", 0], "positive": ["2", 0],
-                  "negative": ["3", 0], "latent_image": ["4", 0],
-              }},
-        "6": {"class_type": "VAEDecode",
-              "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
-        "7": {"class_type": "SaveImage",
-              "inputs": {"filename_prefix": "dnd", "images": ["6", 0]}},
-    }
-    try:
-        with httpx.Client(
-            timeout=httpx.Timeout(600.0, connect=30.0), trust_env=False
-        ) as client:
-            submitted = client.post(
-                f"{base}/prompt",
-                json={"prompt": workflow, "client_id": uuid.uuid4().hex},
-            )
-            submitted.raise_for_status()
-            prompt_id = submitted.json().get("prompt_id")
-            if not prompt_id:
-                return None
-            image_info: dict[str, Any] | None = None
-            for _ in range(300):
-                history = client.get(
-                    f"{base}/history/{prompt_id}", timeout=httpx.Timeout(30.0)
-                )
-                history.raise_for_status()
-                entry = (history.json() or {}).get(prompt_id)
-                if isinstance(entry, dict):
-                    for node_output in (entry.get("outputs") or {}).values():
-                        images = (node_output or {}).get("images") or []
-                        if images and images[0].get("filename"):
-                            image_info = images[0]
-                            break
-                if image_info:
-                    break
-                time.sleep(2.0)
-            if not image_info:
-                return None
-            view = client.get(
-                f"{base}/view",
-                params={
-                    "filename": image_info.get("filename", ""),
-                    "subfolder": image_info.get("subfolder", ""),
-                    "type": image_info.get("type", "output"),
-                },
-                timeout=httpx.Timeout(180.0),
-            )
-            view.raise_for_status()
-            return _ensure_png(view.content)
-    except Exception:
-        return None
-
-
 def generate_illustration(
     subject: str,
     *,
@@ -509,11 +225,11 @@ def generate_illustration(
     kind: str = "scene",
     directory: Path | None = None,
 ) -> dict[str, Any]:
-    """Generate (or render locally) an illustration file and describe it.
+    """Render a local illustration file and describe it.
 
     Returns ``{path, filename, url, prompt, provider, kind, subject}``.
-    ``provider`` is ``"ai"`` only for a real external generation and
-    ``"local"`` for the deterministic offline render.
+    ``provider`` is always ``"local"``: the deterministic offline render
+    (PNG for portraits, SVG for scenes).
     """
     clean_subject = " ".join(str(subject or "").strip().split())[:400]
     if not clean_subject:
@@ -526,36 +242,23 @@ def generate_illustration(
     ).hexdigest()[:12]
     slug = _slug(clean_subject)
 
-    provider_choice = _image_provider()
-    if provider_choice == "vega":
-        raw = _generate_vega(prompt)
-    elif provider_choice == "comfyui":
-        raw = _generate_comfyui(prompt, kind=kind)
-    elif provider_choice == "openai":
-        raw = _generate_external(prompt)
-    else:
-        raw = None
-    if raw:
-        filename = f"{slug}-{digest}.png"
-        path = target_dir / filename
-        path.write_bytes(raw)
-        provider = "ai"
-    elif str(kind).casefold() == "portrait":
+    if str(kind).casefold() == "portrait":
         filename = f"{slug}-{digest}.png"
         path = target_dir / filename
         path.write_bytes(render_local_png(clean_subject, seed=seed or clean_subject))
-        provider = "local"
     else:
         filename = f"{slug}-{digest}.svg"
         path = target_dir / filename
-        path.write_text(render_local_svg(clean_subject, seed=seed or clean_subject), encoding="utf-8")
-        provider = "local"
+        path.write_text(
+            render_local_svg(clean_subject, seed=seed or clean_subject),
+            encoding="utf-8",
+        )
     return {
         "path": str(path),
         "filename": filename,
         "url": f"/illustrations/{urllib.parse.quote(filename)}",
         "prompt": prompt,
-        "provider": provider,
+        "provider": "local",
         "kind": str(kind or "scene"),
         "subject": clean_subject,
     }

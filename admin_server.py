@@ -734,7 +734,7 @@ function renderCharacterSheet(c){
   try{
    const r=await api('/api/characters/'+c.id+'/illustration',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
    const fresh=await api('/api/characters/'+c.id);selectedCharacterData=fresh.character;renderCharacterSheet(selectedCharacterData);
-   status('character-status',r.provider==='ai'?'Иллюстрация сгенерирована моделью и сохранена как портрет.':'Локальная иллюстрация сохранена как портрет. Для нейросетевой генерации задай REALM_IMAGE_API_KEY в .env.','ok');
+   status('character-status','Локальная иллюстрация сохранена как портрет.','ok');
   }catch(e){status('character-status',e.message,'error');generateIllustration.disabled=false;}
  };
  document.querySelectorAll('[data-lu]').forEach(btn=>btn.onclick=async()=>{
@@ -4710,8 +4710,6 @@ def generate_character_illustration(character_id: int, payload: dict[str, Any]) 
         f"уровень {detail.get('level')}" if detail.get("level") else "",
         detail.get("background"),
     ) if str(part or "").strip())
-    from app.illustrations import illustration_available
-
     style = str(payload.get("style") or "portrait")[:60]
     meta = generate_illustration(
         subject, style=style, mood=str(payload.get("mood") or "")[:200],
@@ -4724,7 +4722,6 @@ def generate_character_illustration(character_id: int, payload: dict[str, Any]) 
         "portrait_url": saved["portrait_url"],
         "provider": meta["provider"],
         "prompt": meta["prompt"],
-        "external_configured": illustration_available()["external_configured"],
     }
 
 

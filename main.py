@@ -1805,9 +1805,8 @@ def handle_illustration_command(peer_id, extra=""):
                 image = handle.read()
         else:
             image = render_local_png(subject)
-        provider_note = "сгенерировано" if result.get("provider") == "ai" else "локальная стилизация"
         where = location.name if location is not None else "сцена"
-        send_photo(peer_id, image, f"🎨 {where} ({provider_note})")
+        send_photo(peer_id, image, f"🎨 {where} (локальная стилизация)")
     except Exception as error:
         print(f"Ошибка иллюстрации: {error}")
         send_message(peer_id, "Не удалось создать иллюстрацию сцены.")
